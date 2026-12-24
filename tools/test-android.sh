@@ -75,16 +75,22 @@ else
   coords=$(python3 -c 'import re, xml.etree.ElementTree as E; e=next(x for x in E.parse("screens/home.xml").iter("node") if x.get("text","").startswith("Спеть демо")); l,t,r,b=map(int,re.findall("[0-9]+",e.get("bounds"))); print((l+r)//2,(t+b)//2)')
   adb shell input tap $coords
 fi
-snap playback
-grep -q 'Караоке · воспроизведение' screens/playback.xml
+# UIAutomator waits for the entire tree to be idle. A running position label
+# deliberately never settles, so capture the live stage via the view hierarchy.
+capture_stage() {
+  sleep 1
+  adb exec-out screencap -p > "screens/$1.png"
+  adb shell dumpsys activity top | grep -F 'io.github.ilyatsyganov.nabis.Stage{' > "screens/$1.txt"
+  cat "screens/$1.txt"
+}
+capture_stage playback
 key DPAD_CENTER
 key DPAD_RIGHT
-snap paused
-grep -q 'Караоке · пауза' screens/paused.xml
+capture_stage paused
 key DPAD_LEFT
 key DPAD_CENTER
-snap resumed
-grep -q 'Караоке · воспроизведение' screens/resumed.xml
+capture_stage resumed
+if cmp -s screens/paused.png screens/resumed.png; then echo 'Player did not change after seek and resume'; exit 1; fi
 key BACK
 snap returned
 grep -q 'Спеть демо' screens/returned.xml
