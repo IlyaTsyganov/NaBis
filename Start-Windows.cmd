@@ -5,6 +5,10 @@ chcp 65001 >nul
 set "PYTHONUTF8=1"
 set "UV_HTTP_TIMEOUT=150"
 title Na Bis - Karaoke
+if exist "NaBis.exe" (
+  start "" "%~dp0NaBis.exe"
+  exit /b 0
+)
 if not exist ".venv\Scripts\python.exe" goto setup
 if exist ".venv\nabis-ready" goto run
 :setup

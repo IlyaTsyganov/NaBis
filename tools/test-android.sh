@@ -11,21 +11,29 @@ else
 fi
 sudo setfacl -m "u:$USER:rw" /dev/kvm
 sdkmanager --install 'build-tools;35.0.0' 'platforms;android-35' "$image" > "$RUNNER_TEMP/sdk.log"
-echo no | avdmanager create avd --name test --package "$image" --device "$profile"
-emulator -avd test -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -camera-back none > "$RUNNER_TEMP/avd.log" 2>&1 &
+export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+echo no | avdmanager create avd --name test --package "$image" --device "$profile" --path "$ANDROID_AVD_HOME/test.avd"
+test -f "$ANDROID_AVD_HOME/test.avd/config.ini"
+printf 'avd.ini.encoding=UTF-8\npath=%s/test.avd\ntarget=%s\n' "$ANDROID_AVD_HOME" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/test.ini"
+emulator -list-avds | grep -x test
+echo "Starting $profile"
+emulator -avd test -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader -camera-back none > "$RUNNER_TEMP/avd.log" 2>&1 &
 emu=$!
-trap 'tail -20 "$RUNNER_TEMP/avd.log"; adb logcat -d -s AndroidRuntime:E | tail -40; adb emu kill || true' EXIT
+trap 'tail -20 "$RUNNER_TEMP/avd.log"; timeout 5 adb logcat -d -s AndroidRuntime:E | tail -40 || true; timeout 5 adb emu kill || true' EXIT
 python3 tools/android.py
 keytool -genkeypair -alias test -keystore "$RUNNER_TEMP/test.p12" -storepass testonly -keyalg RSA -validity 1 -dname CN=Test
 apksigner sign --ks "$RUNNER_TEMP/test.p12" --ks-pass pass:testonly dist/unsigned.apk
 for i in {1..100}; do
   kill -0 "$emu"
-  if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+  if [[ "$(timeout 3 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
   sleep 2
 done
-adb shell input keyevent KEYCODE_WAKEUP
+echo "Verifying device"
+timeout 6 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
-adb install -r dist/unsigned.apk
+timeout 50 adb install -r dist/unsigned.apk
+echo "Checking interface"
 adb shell am start -W -n io.github.ilyatsyganov.nabis/.MainActivity
 snap() {
   sleep .5
