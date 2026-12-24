@@ -73,6 +73,7 @@ let options = pref.get('opts', {
   fallback: true,
   studio: true,
 });
+if (window.NaBisWindows) options.minus = false;
 const languages = {
   auto: 'Авто',
   ru: 'Русский',
@@ -281,6 +282,7 @@ async function control(op, id = '', value = null, extra = {}) {
   await poll();
 }
 let polling = false;
+let quickStart = null;
 async function poll() {
   if (polling || !live) return;
   polling = true;
@@ -305,6 +307,17 @@ async function poll() {
     }
     render();
     for (let event of data.events) await receive(event);
+    if (quickStart) {
+      const request = quickStart;
+      const job = data.jobs.find(j => j.id === request.id);
+      if (request.version !== loadNo || song || display || data.tv || !job ||
+          job.cancel || job.state === 'error') {
+        quickStart = null;
+      } else if (job.state === 'done' && byId[request.id]) {
+        quickStart = null;
+        if ($('shade').hidden) await guard(playSong)(request.id);
+      }
+    }
   } catch (e) {
     $('connectState').className = 'error';
     $('connectState').textContent = e.message;
@@ -353,7 +366,7 @@ click('options', () => {
     `<form class="stack" id="opts">
  ${check('onlineHints', 'Подсказки из интернета при вводе', pref.get('onlineHints', true))}
  ${check('studio', 'Для ссылок и роликов YouTube искать студийный звук отдельно', options.studio !== false)}
- ${check('minus', 'Сначала искать готовый минус', options.minus)}${check('fallback', 'При ошибке искать ту же песню в другом сервисе', options.fallback !== false)}${check('video', 'Показывать клип, если доступен', options.video)}${check('queue', 'Добавлять готовые песни в очередь', options.queue)}${languagesHTML()}<p>В студийном режиме клип используется только для изображения. Если клип недоступен, появится динамический фон. Отключи студийный режим, чтобы взять звук прямо из выбранного ролика.</p><button class="accent">Сохранить</button></form>`,
+ ${window.NaBisWindows ? '<p>Голос и минус выделяются из одной записи. Поиск готового минуса отключён.</p>' : check('minus', 'Сначала искать готовый минус', options.minus)}${check('fallback', 'При ошибке искать ту же песню в другом сервисе', options.fallback !== false)}${check('video', 'Показывать клип, если доступен', options.video)}${check('queue', 'Добавлять готовые песни в очередь', options.queue)}${languagesHTML()}<p>В студийном режиме клип используется только для изображения. Если клип недоступен, появится динамический фон. Отключи студийный режим, чтобы взять звук прямо из выбранного ролика.</p><button class="accent">Сохранить</button></form>`,
   );
   $('opts').onsubmit = (e) => {
     e.preventDefault();
@@ -361,7 +374,7 @@ click('options', () => {
     options = {
       studio: d.has('studio'),
       video: d.has('video'),
-      minus: d.has('minus'),
+      minus: !window.NaBisWindows && d.has('minus'),
       fallback: d.has('fallback'),
       queue: d.has('queue'),
       lang: d.get('lang'),
@@ -376,9 +389,14 @@ function fileInput(n, label, accept, req = false) {
 }
 click('upload', () => {
   const aud = '.wav,.flac,.mp3,.ogg,.m4a,.mp4,.webm,.aac,.aiff,.opus';
+  const quick = window.NaBisWindows && !song && !display && !data.tv;
   modal(
     'Свой трек',
-    `<form class="stack" id="files">
+    `${quick ? `<button id="quickPick" class="accent">${icon('play')}Выбрать файл и спеть</button>
+ <input hidden type="file" id="quickFile" accept="${aud},.m4v,.mkv,.mov,.avi">
+ <p>Выбери запись с голосом. Когда минус и текст будут готовы, песня начнётся автоматически.</p>
+ <details id="manualFiles"><summary>Свой текст, минус и другие настройки</summary>` : ''}
+ <form class="stack" id="files">
  <div class="split"><label><span>Исполнитель</span><input name="artist" value="${esc($('query').dataset.artist || '')}" maxlength="120"></label><label><span>Название</span><input name="title" value="${esc($('query').dataset.title || '')}" maxlength="140"></label></div>
  ${fileInput('audio', 'Запись с вокалом · аудио или видео', aud + ',.m4v,.mkv,.mov,.avi', true)}
  <small>Если загрузишь ролик, звук пойдёт на разделение, а изображение останется фоном.</small>
@@ -390,8 +408,30 @@ click('upload', () => {
  ${check('save', 'Сохранить после подготовки')}
  <small>Без галочки песня доступна до закрытия программы.</small>
  <small>До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC. Если отключить поиск, модели всё равно могут потребовать разовой загрузки.</small>
- <button class="accent">Подготовить</button></form>`,
+ <button class="accent">Подготовить</button></form>${quick ? '</details>' : ''}`,
   );
+  if (quick) {
+    const picker = $('quickFile'), button = $('quickPick');
+    click('quickPick', () => picker.click());
+    picker.onchange = guard(async () => {
+      const file = picker.files[0];
+      if (!file) return;
+      const version = loadNo;
+      picker.value = '';
+      button.disabled = true;
+      const body = new FormData();
+      body.append('audio', file);
+      try {
+        const job = await api('upload', body);
+        if ($('quickFile') !== picker) return;
+        quickStart = {id: job.id, version};
+        dismiss();
+        await poll();
+        $('working').scrollIntoView({block: 'nearest'});
+        notify('Готовлю песню');
+      } finally { button.disabled = false; }
+    });
+  }
   $('files').onsubmit = guard(async (e) => {
     e.preventDefault();
     const form = e.target,
@@ -542,6 +582,7 @@ main.addEventListener(
       const job = data.jobs.find((x) => x.id === id);
       if (job) {
         $('upload').click();
+        if ($('manualFiles')) $('manualFiles').open = true;
         $('files').elements.artist.value = job.artist;
         $('files').elements.title.value = job.title;
       }
@@ -594,6 +635,10 @@ let hudTimer,
 audio.volume = volume;
 slider($('volume'), volume * 100);
 let vocalLevel = 0, vocalBuffering = false;
+function connectWindowsSound() {
+  window.NaBisWindows?.attach(audio, voice, () =>
+    notify('Обработка баса недоступна. Включено исходное звучание.'));
+}
 function pauseVocal() {
   voice.muted = true;
   voice.pause();
@@ -601,6 +646,7 @@ function pauseVocal() {
 function clearVocal() {
   pauseVocal();
   vocalLevel = 0;
+  window.NaBisWindows?.balance(0);
   vocalBuffering = false;
   if (voice.hasAttribute('src')) {
     voice.removeAttribute('src');
@@ -651,6 +697,7 @@ function syncVocal() {
 function setVocal(value) {
   if (!song?.vocal || !Number.isFinite(value)) return;
   vocalLevel = clamp(value, 0, 1);
+  window.NaBisWindows?.balance(vocalLevel);
   slider($('vocal'), Math.round(vocalLevel * 100));
   $('vocalPercent').textContent = $('vocal').value + '%';
   if (!vocalLevel) pauseVocal();
@@ -705,6 +752,7 @@ function minimize() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 function stopSong() {
+  if (window.NaBisWindows) document.title = 'На бис';
   loadNo++;
   clearVocal();
   audio.pause();
@@ -747,6 +795,7 @@ async function playSong(id) {
   $('resume').hidden = true;
   // Set the source while the user's gesture is still active, including on mobile Safari.
   const meta = api('track/' + id);
+  connectWindowsSound();
   audio.src = '/media/' + id + '/music.mp3';
   const start = audio.play().then(
     () => true,
@@ -761,6 +810,7 @@ async function playSong(id) {
   }
   if (ver !== loadNo) return;
   song = track;
+  if (window.NaBisWindows) document.title = [song.artist, song.title].filter(Boolean).join(' — ');
   $('vocalControl').hidden = !song.vocal;
   lineIndex = -1;
   const shifts = (song.temporary ? temporaryShifts.get(id) : pref.get('shifts.' + id, [0, 0])) || [
@@ -935,6 +985,7 @@ click('display', async () => {
     return;
   }
   // Unlock audio from the click before receiving remote commands.
+  connectWindowsSound();
   audio.muted = true;
   audio.src = '/media/demo/music.mp3';
   const unlock = audio
@@ -1062,6 +1113,11 @@ function drawCue(t) {
   if (!song) return;
   const progress = song.duration > 0 ? clamp(t / song.duration, 0, 1) : 0;
   $('songProgress').firstElementChild.style.transform = 'scaleX(' + progress + ')';
+  if (window.NaBisWindows) {
+    window.NaBisWindows.draw(song, t + lyricsShift, lineIndex === -1, showCounter);
+    lineIndex = 0;
+    return;
+  }
   const rows = song.lines;
   let now = t + lyricsShift;
   if (!rows.length) {

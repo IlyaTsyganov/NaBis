@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from difflib import SequenceMatcher
 
@@ -439,6 +440,7 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                                   lambda f, s: progress(f * (.48 if use_ctc else .93), s))
             del model
             label = origin + " + Whisper"
+            hints = None
             if use_ctc:
                 try:
                     import word_timing
@@ -452,6 +454,8 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                             warnings.append(f"По звукам речи уточнено {count} из {total} слов. "
                                             "У остальных время приблизительное.")
                         missed = 0
+                    elif count:
+                        hints = improved
                 except (RuntimeError, ValueError, ImportError, OSError, UserError) as exc:
                     progress(.93, "Проверяю метки Whisper")
                     print("ru-golos:", exc)
@@ -464,7 +468,19 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                     warnings.append(f"По совпадению вокала восстановлены пропущенные строки ({extra}).")
             if missed:
                 warnings.append(f"Приблизительная подсветка в {missed} из {len(rows)} строк.")
-            return compact(data, duration), label
+            lines = compact(data, duration)
+            if not manual and isolated and os.name == "nt" and os.environ.get("NABIS_WINDOWS_PLAYER") == "1":
+                import windows_timing
+                progress(.98, "Сверяю повторы и атаки вокала")
+                if hints:
+                    hints = compact(hints, duration)
+                    if len(hints) != len(lines):
+                        hints = None
+                refined = windows_timing.polish(lines, samples, hints)
+                if refined != lines:
+                    lines = refined
+                    label += " · уточнение по вокалу"
+            return lines, label
         data, mismatch = recognize(model, samples, language, progress, plain)
         if mismatch:
             warnings.append(

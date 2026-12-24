@@ -12,7 +12,10 @@ root = Path(__file__).resolve().parents[1]
 base = Path(sys.base_prefix)
 site = Path(sys.prefix) / "Lib/site-packages"
 version = f"{sys.version_info.major}{sys.version_info.minor}"
-output = root / "dist/NaBis-1.6.0-Windows-x64.zip"
+output = root / "dist/NaBis-1.6.1-Windows-x64.zip"
+kim_source = os.environ.get("NABIS_KIM_SOURCE")
+if kim_source:
+    output = root / "dist/NaBis-Kim-Vocal-2-Windows-x64.zip"
 
 
 def build(dst):
@@ -23,6 +26,10 @@ def build(dst):
     for path in (root / "tools/smoke.py", *root.glob("*.py")):
         shutil.copy2(path, app)
     shutil.copytree(root / "web", app / "web")
+    if kim_source:
+        from kim_model import bundle
+
+        bundle(Path(kim_source), app)
     shutil.copy2(root / "README.md", dst)
     for path in (base / "python.exe", base / "LICENSE.txt", *base.glob("*.dll")):
         shutil.copy2(path, runtime)

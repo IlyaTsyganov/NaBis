@@ -20,6 +20,7 @@ import webbrowser
 from collections import deque
 from pathlib import Path
 
+import audio_engine
 import discovery
 import external
 import lyrics
@@ -30,7 +31,7 @@ import uvicorn
 import videos
 from audio_engine import UserError
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from storage import Storage
@@ -38,6 +39,7 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
+WINDOWS_PLAYER = os.name == "nt" and os.environ.get("NABIS_WINDOWS_PLAYER") == "1"
 HOME = Path(os.environ.get("NABIS_HOME", Path.home() / ".nabis"))
 STORE = Storage(HOME)
 TRACKS = STORE.library
@@ -103,6 +105,7 @@ def summary(song):
     return {k: v for k, v in song.items() if k not in ("lines", "notes", "video")} | {
         "clip": bool(song["video"]),
         "text": bool(song["lines"]),
+        "reusable": reusable_recording(song),
     }
 
 
@@ -158,6 +161,8 @@ def worker():
 
 
 def start_job(uid, item, files, opts):
+    if WINDOWS_PLAYER:
+        opts["minus"] = False
     if opts.get("lang") not in (
         "auto",
         "ru",
@@ -253,6 +258,29 @@ def serve(host, port):
     return uvicorn.Server(config)
 
 
+def watch_launcher(server):
+    """Keep the desktop lifetime pipe private to this process."""
+    stream = sys.stdin
+    if os.name == "nt":
+        # A Windows child can block during startup just by querying stdin
+        # while our watcher is reading the same pipe. Keep a private reader
+        # for the launcher and give all child processes a harmless stdin.
+        fd = stream.fileno()
+        stream = os.fdopen(os.dup(fd), "rb", buffering=0)
+        with open(os.devnull, "rb", buffering=0) as empty:
+            os.dup2(empty.fileno(), fd)
+
+    def wait_for_exit():
+        try:
+            stream.readline()
+        finally:
+            if stream is not sys.stdin:
+                stream.close()
+            server.should_exit = True
+
+    threading.Thread(target=wait_for_exit, daemon=True).start()
+
+
 def share(host):
     with LOCK:
         if lan:
@@ -345,7 +373,12 @@ async def guard(req: Request, call_next):
 
 
 @app.get("/")
-def page():
+def page(req: Request):
+    if WINDOWS_PLAYER and local(req):
+        page = (WEB / "index.html").read_text(encoding="utf-8")
+        page = page.replace('<div id="wordLine"><div></div></div>', '')
+        return HTMLResponse(page.replace('<script src="/main.js">',
+            '<script src="/windows.js"></script><script src="/main.js">'))
     return FileResponse(WEB / "index.html")
 
 
@@ -404,6 +437,17 @@ def library_search(body: dict):
     return discovery.local_search(body.get("query"), records)
 
 
+def reusable_recording(song):
+    # Keep old takes in the library, but do not silently substitute one
+    # when a link is opened in a build with a different separator.
+    kind = str(song.get("audio", ""))
+    if not WINDOWS_PLAYER:
+        return True
+    if kind.startswith("Минус · "):
+        return kind == "Минус · " + audio_engine.separator_name()
+    return not kind.startswith("Готовый минус")
+
+
 @app.post("/api/search")
 def search(body: dict):
     # Older, already-open clients send separate artist and title fields.
@@ -431,7 +475,7 @@ def search(body: dict):
     if video_id:
         # Reopening a link works offline if that exact upload was already prepared.
         with LOCK:
-            saved = [s for s in songs.values() if s.get("youtube_id") == video_id
+            saved = [s for s in songs.values() if s.get("youtube_id") == video_id and reusable_recording(s)
                      and s.get("studio", True) == body.get("studio", True)]
             if saved:
                 song = max(saved, key=lambda s: s.get("created", 0))
@@ -447,7 +491,7 @@ def search(body: dict):
     if ref:
         target = external.url(*ref)
         with LOCK:
-            saved = [s for s in songs.values() if s.get("external_url") == target]
+            saved = [s for s in songs.values() if s.get("external_url") == target and reusable_recording(s)]
             if saved:
                 song = max(saved, key=lambda s: s.get("created", 0))
                 return [dict(summary(song), ready=True, why="name", externalUrl=target,
@@ -669,6 +713,8 @@ def poll(body: dict):
 
 @app.get("/{asset}")
 def asset_file(asset: str):
+    if WINDOWS_PLAYER and asset in ("windows.js", "bass.js"):
+        return FileResponse(WEB / asset, media_type="text/javascript")
     if asset == "Manrope.ttf":
         return FileResponse(WEB / "fonts" / asset)
     if asset not in ("main.js", "search.js", "style.css", "logo.svg"):
@@ -689,12 +735,7 @@ if __name__ == "__main__":
         print("На бис  |  " + url + "\nОставь окно открытым. Для остановки нажми Ctrl+C.", flush=True)
     server = serve("127.0.0.1", port)
     if args.desktop:
-        # Both launchers own the input pipe. EOF also stops an orphaned host.
-        def watch_launcher():
-            sys.stdin.readline()
-            server.should_exit = True
-
-        threading.Thread(target=watch_launcher, daemon=True).start()
+        watch_launcher(server)
     if args.desktop or not args.no_browser:
 
         def launch():
