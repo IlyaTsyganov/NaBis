@@ -10,6 +10,17 @@ else
   profile="pixel_4"
 fi
 sudo setfacl -m "u:$USER:rw" /dev/kvm
+if [[ "$1" == tv && "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
+  # API 36 requires a 7.2 GB userdata image even with a smaller partition
+  # requested. This disposable Java-only job does not need any preloaded NDK.
+  df -h "$RUNNER_TEMP"
+  for ndk in "$ANDROID_HOME"/ndk/*; do
+    if [[ -f "$ndk/source.properties" ]]; then
+      sdkmanager --uninstall "ndk;$(basename "$ndk")" > "$RUNNER_TEMP/ndk.log"
+    fi
+  done
+  df -h "$RUNNER_TEMP"
+fi
 sdkmanager --install 'build-tools;35.0.0' 'platforms;android-35' "$image" > "$RUNNER_TEMP/sdk.log" || { tail -c 1200 "$RUNNER_TEMP/sdk.log"; exit 1; }
 export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
 mkdir -p "$ANDROID_AVD_HOME"
