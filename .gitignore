@@ -19,3 +19,8 @@ local.properties
 *.zip
 *.pem
 *.key
+*.ipa
+*.mobileprovision
+*.p8
+xcuserdata/
+DerivedData/
