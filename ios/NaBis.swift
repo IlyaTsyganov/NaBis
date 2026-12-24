@@ -292,6 +292,7 @@ struct Lyrics: View {
         let longest=max(1,max(widthOf(text,ref),widthOf(next,ref)))
         let size=min(horizontal ? 50.0 : 36.0, (width-4)*40/longest)
         let font=UIFont.systemFont(ofSize:size,weight:.bold)
+        let filled=progress(line,font)
         VStack(spacing:horizontal ? 9 : 18) {
             ZStack {
                 if wait>0 {
@@ -306,8 +307,19 @@ struct Lyrics: View {
                 .overlay(alignment:.leading) {
                     Text(text).foregroundStyle(lime).fixedSize()
                         .mask(alignment:.leading) {
-                            Rectangle().frame(width:progress(line,font))
+                            Rectangle().frame(width:filled)
                         }
+                }
+                .overlay(alignment:.bottomLeading) {
+                    if !text.isEmpty {
+                        Rectangle().fill(.white.opacity(0.28))
+                            .frame(height:2)
+                            .overlay(alignment:.leading) {
+                                Rectangle().fill(lime).frame(width:filled)
+                            }
+                            .clipped()
+                            .offset(y:4)
+                    }
                 }
             Text(next).fixedSize()
         }
@@ -366,6 +378,12 @@ struct Stage: View {
                 try? orientation.write(to:URL.documentsDirectory.appending(path:"stage.txt"),atomically:true,encoding:.utf8)
             }
             #endif
+        }
+        .background {
+            RadialGradient(colors:[Color(red:0.25,green:0.20,blue:0.37),
+                Color(red:0.125,green:0.106,blue:0.21),Color(red:0.063,green:0.063,blue:0.094)],
+                center:UnitPoint(x:0.74,y:0.14),startRadius:0,endRadius:800)
+                .ignoresSafeArea()
         }
         .overlay {
             VStack(spacing:0) {
@@ -485,7 +503,15 @@ struct ContentView: View {
             precondition(Score("[00:04.99]A",8).cue(1).2==0)
             p.score=score; p.time=3.76; p.duration=32; p.name="Весь город поёт"; p.stage=true
             if CommandLine.arguments.contains("--landscape-test") {
-                p.original=try! AVAudioPlayer(contentsOf:Bundle.main.url(forResource:"demo",withExtension:"mp3")!)
+                let source=Bundle.main.url(forResource:"demo",withExtension:"mp3")!
+                let backing=URL.temporaryDirectory.appending(path:"test.caf")
+                try! makeBacking(source,backing)
+                p.scratch=backing
+                p.main=try! AVAudioPlayer(contentsOf:backing)
+                p.original=try! AVAudioPlayer(contentsOf:source)
+                precondition(abs(p.main!.duration-p.original!.duration)<0.15)
+                p.vocal=0.25
+                precondition(p.main?.volume==0.75 && p.original?.volume==0.25)
                 p.vocal=0
                 p.score=Score("[00:07.060]"+score.rows[0].text+"\n[00:10.060]"+score.rows[1].text,32)
                 precondition(p.score.cue(p.time).2>3 && p.original?.volume==0)
