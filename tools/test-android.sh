@@ -3,14 +3,14 @@ set -euo pipefail
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/35.0.0:$PATH"
 mkdir -p screens
 if [[ "$1" == tv ]]; then
-  image="system-images;android-30;android-tv;x86"
+  image="system-images;android-36;android-tv;x86_64"
   profile="tv_1080p"
 else
   image="system-images;android-30;default;x86_64"
   profile="pixel_4"
 fi
 sudo setfacl -m "u:$USER:rw" /dev/kvm
-sdkmanager --install 'build-tools;35.0.0' 'platforms;android-35' "$image" > "$RUNNER_TEMP/sdk.log"
+sdkmanager --install 'build-tools;35.0.0' 'platforms;android-35' "$image" > "$RUNNER_TEMP/sdk.log" || { tail -c 1200 "$RUNNER_TEMP/sdk.log"; exit 1; }
 export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
 mkdir -p "$ANDROID_AVD_HOME"
 echo no | avdmanager create avd --name test --package "$image" --device "$profile" --path "$ANDROID_AVD_HOME/test.avd"

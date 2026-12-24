@@ -23,6 +23,8 @@ def run(tool, *args):
 
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
+    if os.name == "nt" and not str(jar).isascii():
+        jar = shutil.copy2(jar,tmp/"android.jar")
     assets = tmp/"assets"
     shutil.copytree(root/"android/assets",assets)
     for src in ("demo.mp3","fonts/Manrope.ttf","fonts/OFL.txt"):

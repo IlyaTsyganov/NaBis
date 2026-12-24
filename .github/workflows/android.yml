@@ -1,5 +1,12 @@
 name: Android playback controls
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        type: choice
+        description: Device under test
+        options: [both, tv, phone]
+        default: both
 permissions:
   contents: read
 jobs:
@@ -9,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: [tv, phone]
+        device: ${{ fromJSON(inputs.device == 'tv' && '["tv"]' || inputs.device == 'phone' && '["phone"]' || '["tv","phone"]') }}
     steps:
       - uses: actions/checkout@v6
         with:
