@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>На бис · Караоке</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css">
+<meta name="theme-color" content="#111114"></head>
+<body>
+<header><div class="frame bar">
+ <a class="brand" href="/"><img src="/logo.svg" alt="">на бис</a>
+ <nav id="controls" hidden>
+ <button class="sub" id="network" data-icon="wifi">Подключить<span class="wide"> устройство</span></button>
+ <button class="sub" id="display" data-icon="tv">Экран ТВ</button>
+ <button class="round dim" data-icon="help" id="help" aria-label="Как пользоваться"></button>
+ </nav>
+</div></header>
+<main class="frame" hidden>
+<section id="remote" hidden>
+ <div class="row"><i data-icon="tv"></i><div class="stretch"><strong id="remoteTitle"></strong><small id="remoteTime"></small></div>
+ <button class="round" data-icon="play" id="remoteToggle" aria-label="Пауза или воспроизведение"></button>
+ <button class="round" data-icon="skip" id="remoteNext" aria-label="Следующий трек"></button>
+ <button class="round dim" data-icon="settings" id="remoteSettings" aria-label="Настройки ТВ"></button>
+ </div>
+ <input type="range" min="0" max="1000" value="0" id="remoteSeek" aria-label="Перемотка на телевизоре">
+</section>
+<div class="hero">
+ <section id="browse">
+  <h1>Что споём<span>?</span></h1>
+  <form id="search" role="search" autocomplete="off">
+   <div class="query-top">
+    <label class="query-label" for="query">Название, слова, исполнитель или ссылка на песню</label>
+    <button class="sub" type="button" id="sites">Другие сайты ↗</button>
+   </div>
+   <div class="lookup">
+    <div class="fields">
+     <div class="input-wrap">
+      <input id="query" type="text" inputmode="search" enterkeyhint="search" role="combobox" aria-controls="suggestions" aria-expanded="false" aria-autocomplete="list" aria-haspopup="listbox" maxlength="2048" required placeholder="Найти песню или вставить ссылку" autocomplete="off" spellcheck="false">
+      <button id="emptyQuery" type="button" class="round" data-icon="close" aria-label="Очистить поиск" hidden></button>
+     </div>
+     <button class="accent search" id="find" data-icon="search" aria-label="Найти"><span>Найти</span></button>
+    </div>
+    <div id="hintPanel" hidden>
+      <div id="suggestions" role="listbox" aria-label="Подходящие песни"></div>
+      <div id="hintNote" hidden></div>
+    </div>
+   </div>
+   <div id="lookupStatus" class="reader" role="status" aria-live="polite"></div>
+   <div class="tools">
+    <label class="source" data-icon="music"><select aria-label="Источник" id="source"></select><i data-icon="down"></i></label>
+    <button class="sub" type="button" data-icon="settings" id="options">Параметры</button>
+   </div>
+  </form>
+ </section>
+ <section class="demo">
+  <div class="rings"></div><div class="vinyl"><div class="label"><div class="studio">НА БИС</div><div class="pin"></div><div class="studio">СТЕРЕО</div></div></div>
+  <div class="spark"></div><div class="spark small"></div>
+  <div class="dinfo"><div class="kicker">ДЕМО &nbsp;·&nbsp; 0:32</div><h2>Весь город<br>поёт</h2>
+  <button id="demo" data-icon="play">Спеть демо</button></div>
+ </section>
+</div>
+<section id="results" class="block" hidden><div class="heading"><h2 id="matchTitle">Результаты поиска</h2><button class="round dim" id="clear" data-icon="close" aria-label="Закрыть результаты"></button></div>
+ <div id="siteResults" hidden></div>
+ <div id="keepChoice" hidden>
+  <label class="check"><input type="checkbox" id="keepTrack" autocomplete="off">Сохранить после подготовки</label>
+  <small>Без галочки песня доступна до закрытия программы.</small>
+ </div><div id="matches" aria-live="polite"></div></section>
+<section id="working" class="block" hidden><div class="heading"><h2>Подготовка</h2></div><div id="jobs"></div></section>
+<div class="lower">
+ <section>
+  <div class="heading"><h2>Мои песни</h2><span class="count" id="size">0</span><button class="sub right" data-icon="upload" id="upload">Свой файл</button></div>
+  <div id="library"></div>
+ </section>
+ <section>
+  <div class="heading"><h2>Очередь</h2><span class="count" id="qlen">0</span><button hidden class="sub right" data-icon="play" id="startQueue">Запустить</button></div>
+  <div id="queue"></div>
+ </section>
+</div>
+<footer><span id="connectState"></span><span class="shortcuts"><kbd>Пробел</kbd> Пауза <kbd>F</kbd> На весь экран</span></footer>
+</main>
+<section id="gate" hidden>
+ <h1>Код входа</h1><p>Введи шесть цифр из окна «Подключить устройство» на компьютере.</p>
+ <form id="login"><input type="text" inputmode="numeric" name="pin" id="pin" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required><button class="accent">Войти</button></form>
+</section>
+<section id="stage" hidden tabindex="-1">
+ <canvas id="sky" width="1000" height="600"></canvas>
+ <video id="film" playsinline muted preload="auto" hidden></video>
+ <div id="dimming"></div>
+ <div id="cue"><div id="counter"></div><div id="current"></div><div id="wordLine"><div></div></div><div id="upcoming"></div></div>
+ <div id="waiting" hidden><div class="brand"><img src="/logo.svg" alt="">на бис</div><h2>Экран подключён</h2><p>Выбери песню на телефоне или компьютере.</p></div>
+ <div class="hud top">
+  <button class="round glass" data-icon="down" id="min" aria-label="Свернуть"></button>
+  <div class="stretch"><strong id="now"></strong><small id="by"></small></div>
+  <label class="vocalControl glass" id="vocalControl" hidden>
+   <span>Вокал</span>
+   <input type="range" min="0" max="100" step="1" value="0" id="vocal" aria-label="Громкость вокала">
+   <output for="vocal" id="vocalPercent">0%</output>
+  </label>
+  <button class="glass" id="savePlaying" hidden>Сохранить</button>
+  <button id="waitingFull" class="round glass" data-icon="expand" hidden aria-label="Развернуть экран"></button>
+  <button class="glass" id="endTV" hidden data-icon="tv">Отключить экран</button>
+  <button id="stop" class="round glass" data-icon="close" aria-label="Остановить"></button>
+ </div>
+ <div class="hud bottom">
+  <div class="progress"><time id="clock">0:00</time><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Перемотка"><time id="total">0:00</time></div>
+  <div class="transport">
+   <div><button class="round" id="mute" data-icon="sound" aria-label="Звук"></button><input id="volume" type="range" min="0" max="100" value="90" aria-label="Громкость"></div>
+   <div><button class="round" id="repeat" data-icon="replay" aria-label="Сначала"></button>
+    <button class="round accent big" data-icon="play" id="play" aria-label="Пауза или воспроизведение"></button>
+    <button class="round" id="next" data-icon="skip" aria-label="Следующая песня"></button></div>
+   <div><button class="round" id="tune" data-icon="settings" aria-label="Синхронизация"></button><button class="round" data-icon="expand" id="full" aria-label="На весь экран"></button></div>
+  </div>
+ </div>
+ <button id="resume" class="accent" hidden data-icon="play">Начать воспроизведение</button>
+</section>
+<audio id="sound" preload="auto"></audio>
+<audio id="voiceTrack" preload="none"></audio>
+<div id="mini" hidden><div class="frame row"><button id="restore" class="sub stretch" data-icon="up"></button><button class="round accent" id="miniPlay" data-icon="play" aria-label="Пауза или воспроизведение"></button><button class="round" id="miniNext" data-icon="skip" aria-label="Следующая песня"></button><button class="round" id="miniStop" data-icon="close" aria-label="Остановить"></button></div></div>
+<div class="shade" id="shade" hidden>
+ <section id="popup" role="dialog" aria-modal="true" aria-labelledby="modalName">
+  <div class="heading"><h2 id="modalName"></h2><button class="round dim right" data-icon="close" id="close" aria-label="Закрыть"></button></div>
+  <div id="content"></div>
+ </section>
+</div>
+<div id="toast" role="status" hidden></div>
+<script src="/main.js"></script>
+<script src="/search.js"></script>
+</body></html>

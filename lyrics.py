@@ -1,0 +1,486 @@
+"""LRC / Enhanced LRC, forced word alignment, and a speech recognition fallback."""
+
+from __future__ import annotations
+
+import re
+from difflib import SequenceMatcher
+
+import numpy as np
+from audio_engine import FILES, MODELS, THREADS, UserError, model_file
+
+STAMP = r"(\d{1,3}):(\d\d(?:[.,:]\d{1,3})?)"
+LINE = re.compile(r"\[" + STAMP + r"\]")
+WORD = re.compile(r"<" + STAMP + r">")
+OFFSET = re.compile(r"\[offset\s*:\s*([+-]?\d+)\]", re.IGNORECASE)
+GAP = re.compile(r"^[♪♫♬…\s.\-—]*$")
+
+
+def seconds(m):
+    return round(int(m[1]) * 60 + float(m[2].replace(",", ".").replace(":", ".")), 3)
+
+
+def stamp(t):
+    ms = round(max(0, t) * 1000)
+    return f"{ms // 60000:02d}:{(ms // 1000) % 60:02d}.{ms % 1000:03d}"
+
+
+def lrc(lines):
+    out = []
+    for row in lines:
+        if not row:
+            continue
+        text = f"[{stamp(row[0][1])}]"
+        for i, (w, a, b) in enumerate(row):
+            text += f"<{stamp(a)}>{w} "
+            if i + 1 == len(row) or row[i + 1][1] - b > 0.001:
+                text += f"<{stamp(b)}>"
+        out.append(text)
+    return "\n".join(out) + "\n"
+
+
+def parse(text, duration):
+    off = OFFSET.search(text)
+    shift = -int(off[1]) / 1000 if off else 0
+    timed = []
+    plain = []
+    for row in text.lstrip("\ufeff").splitlines():
+        tags = list(LINE.finditer(row))
+        value = LINE.sub("", row).strip()
+        if not tags:
+            if value and not value.startswith("[") and not GAP.fullmatch(value):
+                plain.append(value)
+            continue
+        for tag in tags:
+            start = max(0, seconds(tag) + shift)
+            if start >= duration:
+                continue
+            marks = list(WORD.finditer(value))
+            body = WORD.sub("", value).strip()
+            if GAP.fullmatch(body):
+                body = ""
+            exact = []
+            if marks and not value[: marks[0].start()].strip():
+                for j, mark in enumerate(marks):
+                    nxt = marks[j + 1] if j + 1 < len(marks) else None
+                    piece = value[mark.end() : nxt.start() if nxt else None].strip()
+                    if piece:
+                        exact.append(
+                            [piece, seconds(mark) + shift, seconds(nxt) + shift if nxt else None]
+                        )
+            timed.append((start, body, exact))
+    timed.sort(key=lambda t: t[0])
+    rows = []
+    for i, (start, body, exact) in enumerate(timed):
+        if not body:
+            continue
+        end = timed[i + 1][0] if i + 1 < len(timed) else duration
+        if end - start < 0.05:
+            continue
+        if exact and exact[-1][-1] is None:
+            exact[-1][-1] = min(end, exact[-1][1] + 1.0)
+        if exact and not all(
+            0 <= a < b <= duration + 0.2 and (j == 0 or exact[j - 1][2] <= a)
+            for j, (_, a, b) in enumerate(exact)
+        ):
+            exact = []
+        rows.append((start, end, body, exact))
+    return rows, plain
+
+
+def groups(words):
+    row = []
+    for i, w in enumerate(words):
+        if row and (
+            sum(len(t[0]) + 1 for t in row) + len(w[0]) > 32
+            or len(row) >= 8
+            or w[1] - row[-1][2] > 0.85
+            or w[1] - row[0][1] > 5.2
+        ):
+            # Keep two or three words together at the end of long phrases.
+            split = (
+                -2
+                if (i == len(words) - 1 and len(row) > 4 and w[1] - row[-1][2] < 0.55)
+                else len(row)
+            )
+            yield row[:split]
+            row = row[split:]
+        row.append(w)
+    if row:
+        yield row
+
+
+def balanced(words):
+    """Keep rapid lines readable without changing a single word timestamp."""
+    parts = list(groups(words))
+    for i in range(len(parts)-1, 0, -1):
+        left, right = parts[i-1:i+1]
+        if right[0][1] - left[-1][2] > .85:
+            continue
+        if min(right[-1][2]-right[0][1], left[-1][2]-left[0][1]) >= 1.05:
+            continue
+        phrase = left + right
+        if len(phrase) < 4:
+            continue
+
+        def cost(j):
+            durations = (phrase[j-1][2]-phrase[0][1], phrase[-1][2]-phrase[j][1])
+            length = max(len(" ".join(w[0] for w in part)) for part in (phrase[:j], phrase[j:]))
+            return (6 * max(0, 1.1-min(durations)) + abs(durations[1]-durations[0])
+                    + .45 * max(0, length-33) - .2 * bool(re.search(r"[.,!?;:]$", phrase[j-1][0])))
+
+        cut = min(range(2, len(phrase)-1), key=cost)
+        if cost(cut) < cost(len(left)):
+            parts[i-1:i+1] = [phrase[:cut], phrase[cut:]]
+    return parts
+
+
+def compact(rows, duration):
+    out = []
+    last = 0.0
+    for row in rows:
+        new = []
+        for w, a, b in row:
+            if not np.isfinite(a + b):
+                continue
+            a = round(float(max(last, a)), 3)
+            b = round(float(min(duration, max(a + 0.025, b))), 3)
+            if b <= a or not w.strip():
+                continue
+            new.append([w.strip(), a, b])
+            last = b
+        out.extend(balanced(new))
+    return out
+
+
+def approximate(a, b, text):
+    words = text.split()
+    weights = np.array([max(2, len(w.strip(",.!?"))) ** 0.72 for w in words])
+    bound = np.r_[0, np.cumsum(weights) / weights.sum()]
+    end = min(b, a + max(1.2, len(words) * 0.56 + len(text) * 0.04))
+    return [
+        [w, a + (end - a) * bound[i], a + (end - a) * bound[i + 1]] for i, w in enumerate(words)
+    ]
+
+
+def load_model(note):
+    for key in FILES:
+        if key.startswith("base/"):
+            model_file(key, note)
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(
+        str(MODELS / "base"),
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=THREADS,
+        local_files_only=True,
+    )
+
+
+def language_for(text, choice):
+    if choice != "auto":
+        return choice
+    if re.search("[іїєґІЇЄҐ]", text):
+        return "uk"
+    if re.search("[А-Яа-яЁё]", text):
+        return "ru"
+    if re.search("[ぁ-んァ-ン]", text):
+        return "ja"
+    if re.search("[\u4e00-\u9fff]", text):
+        return "zh"
+    if re.search("[가-힣]", text):
+        return "ko"
+    return "en"
+
+
+def voice_window(samples, begin, end, *, leading):
+    """Trim long silent spans at DTW boundaries using 20 ms vocal energy."""
+    i = max(0, round(begin * 16000))
+    n = (min(len(samples), round(end * 16000)) - i) // 320
+    if n < 8:
+        return begin if leading else end
+    rms = np.sqrt(np.mean(samples[i:i + 320*n].reshape(-1, 320)**2, axis=1))
+    # Guard against continuous sound and a low noise floor in instrumental breaks.
+    peak = np.percentile(rms, 90)
+    if peak < .0005:
+        return begin if leading else end
+    active = np.convolve((rms > .13 * peak).astype(int), [1, 1, 1], mode="same") >= 2
+    hits = np.flatnonzero(active)
+    if len(hits) < 2:
+        return begin if leading else end
+    if leading:
+        # A long gap may include the tail of the preceding word.
+        gaps = np.flatnonzero(np.diff(hits) >= 13)
+        first = hits[gaps[-1] + 1] if len(gaps) and hits[-1] - hits[gaps[-1]+1] >= 3 else hits[0]
+        return begin + max(0, int(first)-2) * .02
+    return min(end, begin + (int(hits[-1])+4) * .02)
+
+
+def align_group(model, tokenizer, samples, block, lower_bound=0):
+    """Align the exact supplied tokens using Whisper cross-attention and DTW.
+    Time windows have independent anchors, so one bad chorus cannot shift the next."""
+    start = max(lower_bound, block[0][0] - 5.5)
+    stop = min(len(samples) / 16000, block[-1][1] + 2.5, block[-1][0] + 10, start + 29.85)
+    audio = samples[int(start * 16000) : int(stop * 16000)]
+    if not len(audio):
+        return []
+    tokens = []
+    spans = []
+    for _, _, text, _ in block:
+        line = []
+        for word in text.split():
+            at = len(tokens)
+            tokens += tokenizer.encode(" " + word)
+            line.append((word, at, len(tokens)))
+        spans.append(line)
+    if not 0 < len(tokens) < 425:
+        return []
+    feats = model.feature_extractor(audio)
+    encoded = model.encode(feats[:, :3000])
+    aligned = model.model.align(
+        encoded,
+        tokenizer.sot_sequence,
+        [tokens],
+        min(3000, len(audio) // 160),
+        median_filter_width=7,
+    )[0]
+    cuts = {}
+    for token, frame in aligned.alignments:
+        cuts.setdefault(token, start + frame / model.tokens_per_second)
+    out = []
+    for row, (a, b, _, _) in zip(spans, block):
+        part = []
+        for j, (word, l, r) in enumerate(row):
+            begin, end = cuts.get(l, a), cuts.get(r, min(b, stop))
+            if j == 0:
+                # The first token in a Whisper block is forced to frame zero.
+                # Leave room for an early entrance or a long instrumental intro.
+                if l == 0 and start > 0:
+                    begin = max(begin, min(a, end - max(.45, len(word)*.14)))
+                if end - begin > .38:
+                    begin = voice_window(samples, begin, end, leading=True)
+            if j == len(row) - 1 or end - begin > .9:
+                end = min(end, begin + max(1.4, len(word) * .28))
+                end = voice_window(samples, begin, end, leading=False)
+            part.append([word, begin, end])
+        if (not part or abs(part[0][1] - a) > 5.55 or part[-1][1] > b + 3.5
+                or part[-1][2] - part[0][1] < .07 * len(part)
+                or any(y < x for _, x, y in part)):
+            out.append(None)
+        else:
+            out.append(part)
+    return out
+
+
+def repair_boundaries(part):
+    """Share a short span around collapsed tokens, preserving surrounding anchors."""
+    changed = False
+    for i, word in enumerate(part):
+        if word[2] - word[1] >= .055:
+            continue
+        changed = True
+        lo = hi = i
+        while part[hi][2] - part[lo][1] < .075 * (hi - lo + 1):
+            if not lo and hi == len(part) - 1:
+                break
+            left = part[lo-1][2] - part[lo-1][1] if lo else -1
+            right = part[hi+1][2] - part[hi+1][1] if hi+1 < len(part) else -1
+            if left >= right:
+                lo -= 1
+            else:
+                hi += 1
+        start, end = part[lo][1], part[hi][2]
+        # Propagate the minimum spacing only as far as necessary.
+        for j in range(lo, hi):
+            boundary = min(end - (hi-j)*.065, max(part[j][1]+.065, part[j+1][1]))
+            part[j][2] = part[j+1][1] = boundary
+    return changed
+
+
+def forced(model, rows, samples, language, progress):
+    from faster_whisper.tokenizer import Tokenizer
+
+    lang = language_for(" ".join(t[2] for t in rows), language)
+    tok = Tokenizer(
+        model.hf_tokenizer, model.model.is_multilingual, task="transcribe", language=lang
+    )
+    idx = 0
+    out = []
+    missed = 0
+    while idx < len(rows):
+        if rows[idx][3]:
+            out.append(rows[idx][3])
+            idx += 1
+            continue
+        stop = idx + 1
+        while (
+            stop < len(rows)
+            and rows[stop][0] - rows[idx][0] < 15
+            and not rows[stop][3]
+            and rows[stop][0] - rows[stop - 1][0] < 10
+            and stop - idx < 8
+        ):
+            stop += 1
+        # Overlap a line so a window boundary never dictates its first word.
+        prefix = int(idx > 0 and not rows[idx-1][3] and
+                     rows[idx][0] - rows[idx-1][0] < 5 and
+                     rows[stop-1][0] - rows[idx-1][0] <= 16)
+        # Include the next line as right context for the last sung syllable.
+        suffix = int(stop < len(rows) and not rows[stop][3] and
+                     rows[stop][0] - rows[stop-1][0] <= 5 and
+                     rows[stop][0] - rows[idx-prefix][0] < 20)
+        floor = 0
+        if out:
+            floor = max(0, out[-1][0 if prefix else -1][1] - .35)
+        block = rows[idx-prefix:stop+suffix]
+        progress(idx / len(rows), "Сверяю слова с голосом")
+        try:
+            aligned = align_group(model, tok, samples, block, floor)
+        except (ValueError, RuntimeError, IndexError):
+            aligned = []
+        for j, row in enumerate(block[:len(block)-suffix]):
+            if j < prefix:
+                continue
+            result = aligned[j] if j < len(aligned) else None
+            if result and out and result[-1][2] <= out[-1][-1][1]:
+                result = None
+            if result and out and result[0][1] < out[-1][-1][1]:
+                start = out[-1][-1][1] + .07
+                right = next((k for k, w in enumerate(result)
+                              if w[1] >= start + k * .08), len(result))
+                end = result[right][1] if right < len(result) else result[-1][2]
+                if end - start >= right * .06:
+                    times = np.linspace(start, end, right + 1)
+                    for k in range(right):
+                        result[k][1:] = times[k:k+2].tolist()
+                    missed += 1
+                    repair_boundaries(result)
+                else:
+                    result = None
+                    missed += 1
+            elif not result or repair_boundaries(result):
+                missed += 1
+            out.append(result or approximate(*row[:3]))
+        idx = stop
+    # An edit or a break between windows can make the preceding syllable
+    # appear to last past the new phrase. Prefer the actual next onset.
+    for left, right in zip(out, out[1:]):
+        if left and right and left[-1][1] < right[0][1]:
+            left[-1][2] = min(left[-1][2], right[0][1])
+    return out, missed
+
+
+def recognize(model, samples, lang, progress, plain):
+    segments, _ = model.transcribe(
+        samples,
+        language=None if lang == "auto" else lang,
+        beam_size=4,
+        word_timestamps=True,
+        condition_on_previous_text=False,
+        temperature=0,
+        repetition_penalty=1.12,
+        vad_filter=False,
+        initial_prompt=" ".join(plain)[:160] if plain else None,
+    )
+    all_words = []
+    for seg in segments:
+        progress(min(1, seg.end * 16000 / len(samples)), "Распознаю слова по вокалу")
+        if seg.no_speech_prob > 0.80 or seg.avg_logprob < -1.35:
+            continue
+        for w in seg.words or []:
+            if w.end > w.start and w.word.strip():
+                all_words.append([w.word.strip(), w.start, w.end])
+    if not plain:
+        return list(groups(all_words)), False
+    # Match the user's untimed text against the recognized anchors.
+    norm = lambda s: re.sub(r"[^\w]+", "", s.casefold().replace("ё", "е"))
+    wanted = " ".join(plain).split()
+    if not all_words or len(wanted) > 5000:
+        return list(groups(all_words)), True
+    matcher = SequenceMatcher(
+        None, [norm(w) for w in wanted], [norm(w[0]) for w in all_words], autojunk=False
+    )
+    known = {}
+    for i, j, n in matcher.get_matching_blocks():
+        for k in range(n):
+            known[i + k] = all_words[j + k][1:]
+    if len(known) < len(wanted) * 0.36:
+        return list(groups(all_words)), True
+    idx = list(known)
+    anchors = [known[k][0] for k in idx]
+    if idx[0] != 0:
+        idx.insert(0, 0)
+        anchors.insert(0, max(0, anchors[0] - idx[1] * 0.4))
+    times = np.interp(
+        np.arange(len(wanted) + 1), idx + [len(wanted)], anchors + [all_words[-1][-1]]
+    )
+    result = []
+    i = 0
+    for line in plain:
+        part = []
+        for word in line.split():
+            part.append([word, *known.get(i, (times[i], times[i + 1]))])
+            i += 1
+        result.append(part)
+    return result, False
+
+
+def build(text, origin, samples, duration, language, progress, warnings, *, isolated=False):
+    rows, plain = parse(text, duration)
+    if rows and all(t[3] for t in rows):
+        return compact([r[3] for r in rows], duration), origin + " · метки слов"
+    try:
+        model = load_model(lambda msg: progress(0, msg))
+        if rows:
+            manual = any(r[3] for r in rows)
+            lang = language_for(" ".join(t[2] for t in rows), language)
+            use_ctc = not manual and lang == "ru"
+            data, missed = forced(model, rows, samples, language,
+                                  lambda f, s: progress(f * (.48 if use_ctc else .93), s))
+            del model
+            label = origin + " + Whisper"
+            if use_ctc:
+                try:
+                    import word_timing
+                    scores = word_timing.emissions(samples, lambda f, s: progress(.48 + .45*f, s))
+                    improved, count = word_timing.refine(data, scores, samples)
+                    total = sum(map(len, improved))
+                    if count >= max(2, total * .23):
+                        data = improved
+                        label += " + ru-golos"
+                        if count < total:
+                            warnings.append(f"По звукам речи уточнено {count} из {total} слов. "
+                                            "У остальных время приблизительное.")
+                        missed = 0
+                except (RuntimeError, ValueError, ImportError, OSError, UserError) as exc:
+                    progress(.93, "Проверяю метки Whisper")
+                    print("ru-golos:", exc)
+                    warnings.append("Уточнение русских слов недоступно. Оставлены метки Whisper.")
+            if not manual and isolated:
+                import word_timing
+                progress(.94, "Проверяю повторы припева")
+                data, extra = word_timing.restore_repeats(data, samples)
+                if extra:
+                    warnings.append(f"По совпадению вокала восстановлены пропущенные строки ({extra}).")
+            if missed:
+                warnings.append(f"Приблизительная подсветка в {missed} из {len(rows)} строк.")
+            return compact(data, duration), label
+        data, mismatch = recognize(model, samples, language, progress, plain)
+        if mismatch:
+            warnings.append(
+                "Не получилось уверенно сопоставить свой текст с вокалом. Показано распознавание."
+            )
+        if data:
+            return compact(data, duration), (
+                (origin or "Свой текст") + " + " if plain and not mismatch else ""
+            ) + "Whisper"
+    except (RuntimeError, UserError, ValueError, ImportError, OSError) as exc:
+        if rows:
+            warnings.append("Whisper недоступен. Время слов рассчитано приблизительно по строкам.")
+            return compact(
+                [r[3] or approximate(*r[:3]) for r in rows], duration
+            ), origin + " · по строкам"
+        warnings.append("Не удалось запустить распознавание. Можно подключить свой LRC.")
+        print("Whisper:", exc)
+    warnings.append("Слова не найдены. Готовый минус можно слушать или добавить к нему LRC.")
+    return [], "Без текста"

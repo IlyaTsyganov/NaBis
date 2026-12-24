@@ -1,0 +1,59 @@
+"""Verify the bundled runtime, native extensions and HTTP stack without media or logins."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+import av
+import ctranslate2
+import faster_whisper
+import onnxruntime
+import yt_dlp
+import ytmusicapi
+import certifi
+
+root = Path(__file__).resolve().parent
+sys.path.insert(0, str(root))
+import catalog
+
+for cmd in ([catalog.ffmpeg(), "-version"], [catalog.node_path(), "--version"],
+            [sys.executable, "-m", "yt_dlp", "--version"]):
+    print(subprocess.check_output(cmd, timeout=30).splitlines()[0])
+
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+with tempfile.TemporaryDirectory() as home:
+    env = dict(os.environ, NABIS_HOME=home, SSL_CERT_FILE=certifi.where())
+    with subprocess.Popen([sys.executable, "-E", "-s", "-B", "-X", "utf8", root / "server.py",
+                           "--port", str(port), "--no-browser", "--desktop"],
+                          stdin=subprocess.PIPE, env=env) as proc:
+        try:
+            url = f"http://127.0.0.1:{port}"
+            for attempt in range(80):
+                if proc.poll() is not None:
+                    raise RuntimeError(f"server exited {proc.returncode}")
+                try:
+                    status = json.load(urllib.request.urlopen(url + "/api/init", timeout=2))
+                    break
+                except OSError:
+                    time.sleep(.25)
+            else:
+                raise TimeoutError("server not ready")
+            assert status["host"] and set(status["services"]) == {"auto", "youtube", "yt", "sc"}
+            for path in ("/", "/main.js", "/search.js", "/style.css", "/Manrope.ttf"):
+                assert urllib.request.urlopen(url + path, timeout=4).read()
+            print("Local server OK", status["services"])
+        finally:
+            proc.stdin.close()
+            try:
+                assert proc.wait(12) == 0
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise
+    assert not list(Path(home).glob("work/nabis-*"))

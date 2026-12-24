@@ -1,0 +1,372 @@
+"""Audio processing for На бис. No access to a browser or to the user's accounts."""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import os
+import shutil
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+from scipy import fft, signal
+
+SR = 44100
+LIMIT = 12 * 60
+_local_models = Path(__file__).resolve().parent / "models"
+MODELS = Path(os.environ.get("NABIS_MODELS", _local_models if _local_models.is_dir()
+                             else Path.home() / ".nabis" / "models"))
+MDX = "UVR-MDX-NET-Inst_HQ_5.onnx"
+RU_CTC = "ru-golos.onnx"
+FILES = {
+    RU_CTC: "c92354a7c7d0493328c2a6157d2a7918d8dfef02354ae5bcf5e60781f6ed655f",
+    MDX: "811cb24095d865763752310848b7ec86aeede0626cb05749ab35350e46897000",
+    "base/config.json": "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a",
+    "base/vocabulary.txt": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+    "base/tokenizer.json": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+    "base/model.bin": "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9",
+}
+THREADS = max(1, min(6, (os.cpu_count() or 4) - 1))
+
+
+class UserError(Exception):
+    pass
+
+
+def model_file(key, note):
+    dst = MODELS / key
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_file() and verify(dst, FILES[key]):
+        return dst
+    if key == MDX:
+        url = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/" + MDX
+    elif key == RU_CTC:
+        url = (
+            "https://huggingface.co/onnx-community/wav2vec2-large-ru-golos-ONNX/resolve/"
+            "ba91b146009d5e0dec175d161a7eb1f769cf6fa3/onnx/model_quantized.onnx"
+        )
+    else:
+        url = (
+            "https://huggingface.co/Systran/faster-whisper-base/resolve/"
+            "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66/" + dst.name
+        )
+    tmp = dst.with_suffix(dst.suffix + ".part")
+    try:
+        with urllib.request.urlopen(url, timeout=90) as r, tmp.open("wb") as f:
+            while chunk := r.read(1024 * 1024):
+                f.write(chunk)
+                note(
+                    f"Загружаю модель {'вокала' if key == MDX else 'текста'} · {f.tell() // 1000000} МБ"
+                )
+        if not verify(tmp, FILES[key]):
+            raise UserError("Файл модели загружен не полностью. Повтори попытку.")
+        tmp.replace(dst)
+        return dst
+    except OSError as exc:
+        raise UserError(
+            "Не удалось загрузить модель с "
+            + ("GitHub" if key == MDX else "Hugging Face")
+            + ". Проверь соединение и место на диске."
+        ) from exc
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def verify(path, expected):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest() == expected
+
+
+def ffmpeg():
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except (ImportError, RuntimeError):
+        return shutil.which("ffmpeg") or "ffmpeg"
+
+
+def media_cmd(params, timeout=300):
+    args = [ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + list(
+        map(str, params)
+    )
+    try:
+        return subprocess.run(args, check=True, capture_output=True, timeout=timeout).stdout
+    except subprocess.CalledProcessError as e:
+        print(e.stderr.decode(errors="replace")[-350:], file=sys.stderr)
+        raise UserError(
+            "Не получилось прочитать или преобразовать файл. Проверь формат и наличие звука."
+        ) from e
+    except subprocess.TimeoutExpired as e:
+        raise UserError("Преобразование заняло слишком много времени.") from e
+
+
+def source(path):
+    # Local regular media files only, no playlists or network fetches from containers.
+    return [
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "mp3,ogg,wav,flac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,aac,asf,avi,aiff,mpegts,mpeg,opus",
+        "-i",
+        path,
+    ]
+
+
+def decode(path, directory, name="mix", rate=SR, channels=2, limit=LIMIT):
+    raw = Path(directory) / (name + ".pcm")
+    media_cmd(
+        [
+            *source(path),
+            "-vn",
+            "-sn",
+            "-dn",
+            "-t",
+            limit + 1,
+            "-ar",
+            rate,
+            "-ac",
+            channels,
+            "-f",
+            "f32le",
+            raw,
+        ]
+    )
+    ns = raw.stat().st_size // (4 * channels)
+    if ns < rate or ns > rate * limit:
+        raise UserError(f"Нужна запись длиной от 1 секунды до {limit // 60} минут.")
+    if os.name == "nt":
+        # A retained exception traceback can otherwise keep a mapped PCM file locked
+        # even after the job has finished. Only one preparation runs at a time.
+        data = np.fromfile(raw, dtype="<f4").reshape(ns, channels)
+        raw.unlink()
+        return data
+    return np.memmap(raw, mode="r", dtype="<f4", shape=(ns, channels))
+
+
+def encode(path, samples, *, subtract=None):
+    # A full length MP3 also works on browsers without AAC support.
+    def chunks():
+        for i in range(0, len(samples), SR * 10):
+            part = samples[i:i+SR*10]
+            yield part if subtract is None else part - subtract[i:i+len(part)]
+
+    top = max(1.0, max(float(np.max(np.abs(part))) for part in chunks()) / .985)
+    proc = subprocess.Popen(
+        [
+            ffmpeg(),
+            "-y",
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "f32le",
+            "-ac",
+            "2",
+            "-ar",
+            str(SR),
+            "-i",
+            "pipe:0",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "224k" if subtract is None else "160k",
+            str(path),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        for part in chunks():
+            proc.stdin.write((part / top).astype("<f4").tobytes())
+    finally:
+        proc.stdin.close()
+        if proc.wait():
+            raise UserError("Не удалось записать звук. Проверь место на диске.")
+
+
+def encode_clip(src, target):
+    media_cmd(
+        [
+            *source(src),
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-map_metadata",
+            "-1",
+            "-t",
+            LIMIT + 180,
+            "-vf",
+            "scale=w='min(iw,1280)':h='min(ih,720)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-threads",
+            min(4, THREADS),
+            "-crf",
+            "21",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            target,
+        ],
+        timeout=720,
+    )
+
+
+def separate(mix, directory, progress):
+    """UVR Inst HQ 5. Centered Hann STFT, 4 real/imag planes. Blend overlapping predictions."""
+    import onnxruntime as rt
+
+    model = model_file(MDX, lambda s: progress(0, s))
+    opts = rt.SessionOptions()
+    opts.intra_op_num_threads = THREADS
+    opts.inter_op_num_threads = 1
+    net = rt.InferenceSession(str(model), sess_options=opts, providers=["CPUExecutionProvider"])
+    name = net.get_inputs()[0].name
+    n, hop, frames = 5120, 1024, 256
+    win = signal.windows.hann(n, sym=False).astype("f")
+    span = (frames - 1) * hop
+    # Keep a generous context margin at both ends of each block.
+    border = 16 * hop
+    valid = span - 2 * border
+    overlap = 12 * hop
+    step = valid - overlap
+    ola = np.zeros(span + n, "f")
+    for j in range(frames):
+        ola[j * hop : j * hop + n] += win**2
+    fade = np.linspace(0, 1, overlap, dtype="f")[:, None]
+    backing = (np.empty_like(mix) if os.name == "nt" else
+               np.memmap(Path(directory) / "minus.pcm", dtype="<f4", mode="w+", shape=mix.shape))
+    for start in range(0, len(mix), step):
+        progress(start / len(mix), "Отделяю голос от музыки")
+        first = start - border - n // 2
+        block = np.zeros((2, span + n), "f")
+        a, b = max(first, 0), min(first + span + n, len(mix))
+        block[:, a - first : b - first] = mix[a:b].T
+        windows = np.lib.stride_tricks.sliding_window_view(block, n, axis=-1)[:, ::hop, :]
+        spec = fft.rfft(windows * win, axis=-1)[:, :, : n // 2]
+        inp = np.ascontiguousarray(
+            spec.view("f").reshape(2, frames, n // 2, 2).transpose(0, 3, 2, 1)
+        ).reshape(1, 4, n // 2, frames)
+        inp[:, :, :3, :] = 0
+        pred = net.run(None, {name: inp})[0].reshape(2, 2, n // 2, frames)
+        z = (pred[:, 0] + 1j * pred[:, 1]).transpose(0, 2, 1)
+        time = fft.irfft(z, n=n, axis=-1) * win
+        wave = np.zeros_like(block)
+        for j in range(frames):
+            wave[:, j * hop : j * hop + n] += time[:, j, :]
+        keep = min(valid, len(mix) - start)
+        sl = slice(n // 2 + border, n // 2 + border + keep)
+        out = (wave[:, sl] * 1.01 / ola[sl]).T
+        if start:
+            k = min(overlap, keep)
+            out[:k] = backing[start : start + k] * (1 - fade[:k]) + out[:k] * fade[:k]
+        backing[start : start + keep] = out
+        if start + keep == len(mix):
+            break
+    if isinstance(backing, np.memmap):
+        backing.flush()
+    return backing
+
+
+def mono(samples, rate, target=16000):
+    from math import gcd
+
+    g = gcd(rate, target)
+    return signal.resample_poly(samples.mean(axis=1), target // g, rate // g).astype("f")
+
+
+def fingerprint(audio, sr):
+    # Multi-band onset patterns at 100 Hz, insensitive to level and to speech over the music.
+    x = mono(audio, sr, 8000)
+    frames = np.lib.stride_tricks.sliding_window_view(x, 512)[::80]
+    band = np.empty((len(frames), 12), "f")
+    edges = [3, 6, 9, 13, 19, 27, 38, 53, 75, 105, 145, 199, 256]
+    win = np.hanning(512).astype("f")
+    for i in range(0, len(frames), 4096):
+        mag = np.abs(fft.rfft(frames[i : i + 4096] * win))
+        for k, (a, b) in enumerate(itertools.pairwise(edges)):
+            band[i : i + len(mag), k] = np.log1p(5 * mag[:, a:b].mean(axis=1))
+    diff = np.maximum(0, np.diff(band, axis=0))
+    return np.clip((diff - diff.mean(axis=0)) / (diff.std(axis=0) + 1e-5), -2, 5)
+
+
+def anchors(ref, other, max_shift=115):
+    """Find a piecewise mapping from song seconds to the corresponding clip seconds."""
+    ln = min(850, len(ref) // 3, len(other) // 3)
+    if ln < 65:
+        return []
+    sums = np.r_[0.0, np.cumsum((other.astype("d") ** 2).sum(axis=1))]
+    result = []
+    for pos in np.linspace(0, len(ref) - ln, min(60, max(3, len(ref) // 600 + 1)), dtype=int):
+        seg = ref[pos : pos + ln]
+        lo = max(0, pos - int(max_shift * 100))
+        hi = min(len(other), pos + ln + int(max_shift * 100))
+        if hi - lo < ln:
+            continue
+        corr = signal.fftconvolve(other[lo:hi], seg[::-1], axes=0, mode="valid").sum(axis=1)
+        power = sums[lo + ln : hi + 1] - sums[lo : hi + 1 - ln]
+        score = corr / np.sqrt(np.maximum(power * (seg * seg).sum(), 1e-5))
+        j = int(np.argmax(score))
+        if score[j] > 0.25:
+            result.append(
+                (round((pos + ln / 2) / 100, 3), (lo + j - pos) / 100, round(float(score[j]), 3))
+            )
+    return result
+
+
+def backing_offset(ref, back):
+    hits = anchors(ref, back, 8)
+    if not hits:
+        return None
+    d = float(np.median([a[1] for a in hits]))
+    agree = [a for a in hits if abs(a[1] - d) < 0.07]
+    if len(agree) < max(2, round(0.6 * len(hits))) or np.mean([a[2] for a in agree]) < 0.32:
+        return None
+    if len(ref) > 2000 and (agree[-1][0] - agree[0][0]) * 100 < len(ref) * 0.42:
+        return None
+    return d
+
+
+def clip_map(ref, other):
+    hits = anchors(ref, other)
+    # Reject isolated matches in repeated choruses. Keep edits as separate time offsets.
+    keep = [
+        (t, d) for t, d, q in hits if sum(abs(d - z) < 0.22 for _, z, _ in hits) >= 2 or q > 0.75
+    ]
+    if not keep:
+        return []
+    result = [[0, keep[0][1]]]
+    for (prev, _), (t, d) in itertools.pairwise(keep):
+        if abs(d - result[-1][1]) > 0.10:
+            result.append([round((prev + t) / 2, 2), d])
+    return result
+
+
+def adjust(back, delta, n):
+    start = round(delta * SR)
+    if start == 0 and len(back) == n:
+        return back
+    out = np.zeros((n, 2), "f")
+    k = min(n - max(-start, 0), len(back) - max(start, 0))
+    if k > 0:
+        out[max(-start, 0) : max(-start, 0) + k] = back[max(0, start) : max(0, start) + k]
+    return out
+
+
+def vocal16(mix, back):
+    chunks = []
+    for i in range(0, len(mix), SR * 12):
+        seg = mix[i : i + SR * 12]
+        if back is not None:
+            seg = seg - back[i : i + len(seg)]
+        chunks.append(mono(seg, SR))
+    return np.concatenate(chunks)
