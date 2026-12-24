@@ -1,0 +1,22 @@
+name: iPhone 15 Pro Max
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: bash tools/ios.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: iphone-15-pro-max
+          path: |
+            dist/*.ipa
+            dist/*.png
+          retention-days: 1
+          if-no-files-found: warn
