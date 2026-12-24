@@ -1,4 +1,4 @@
-# Сборка «На бис»
+# Сборка «На бис» 1.6.0
 
 Пользовательские файлы, ключи и скачанные модели не входят в исходники. Готовые установочные файлы находятся в [закрытых релизах](https://github.com/IlyaTsyganov/NaBis/releases).
 
@@ -15,19 +15,6 @@ py -3.11 -m venv .venv
 ```
 
 Сборщик проверяет комплектный Python, FFmpeg, Node.js и запуск сервера с временной библиотекой. ZIP появится в `dist`. Для проверки окна распакуй архив и запусти `NaBis.exe --self-test` с отдельной временной папкой в `NABIS_HOME`. Останови другие копии «На бис» до самопроверки.
-
-### Windows с Kim Vocal 2
-
-Для этой сборки положи исходную модель `Kim_Vocal_2.onnx` из набора UVR в локальную папку `models`. Модели в Git не хранятся. Выполни команды в том же окружении Windows после установки зависимостей проекта.
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install --only-binary=:all: onnx==1.17.0 protobuf==5.29.6
-$env:NABIS_KIM_SOURCE = (Resolve-Path .\models\Kim_Vocal_2.onnx).Path
-.\.venv\Scripts\python.exe tools\windows.py
-Remove-Item Env:\NABIS_KIM_SOURCE
-```
-
-Сборщик проверит контрольную сумму исходной модели, уменьшит длину блока до 128 кадров и проверит результат. В архив `dist/NaBis-Kim-Vocal-2-Windows-x64.zip` войдёт модель для автономного разделения. Без `NABIS_KIM_SOURCE` собирается стандартная версия с MDX-Net.
 
 ## macOS на Apple Silicon
 
@@ -50,7 +37,6 @@ Remove-Item Env:\NABIS_KIM_SOURCE
 ```shell
 python -m unittest discover -s tests
 node tests/player.cjs
-node tests/windows.cjs
 javac -encoding UTF-8 -d build/classes android/src/Timeline.java android/TestTimeline.java
 java -ea -cp build/classes io.github.ilyatsyganov.nabis.TestTimeline
 ```

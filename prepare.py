@@ -264,7 +264,7 @@ def prepare(work, dest, item, files, options, report):
         if back is None:
             report(18, "Подготавливаю разделение вокала")
             back = audio.separate(mix, work, lambda f, s: report(18 + int(44 * f), s))
-            kind = "Минус · " + audio.separator_name()
+            kind = "Минус · MDX-Net"
             separated = True
         # A supplied instrumental may be remastered. Subtract only a stem
         # separated from this very recording, never an unrelated backing.

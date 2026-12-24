@@ -137,7 +137,6 @@
       const seen = new Set(),
         combined = [];
       for (const row of [...local, ...remote]) {
-        if (online && row.ready && (byId[row.id] || row).reusable === false) continue;
         if (!seen.has(identity(row))) {
           seen.add(identity(row));
           combined.push(row);
@@ -216,7 +215,7 @@
     }
     const meta = [r.artist, r.ready ? '' : r.album, r.duration ? time(r.duration) : ''].filter(Boolean);
     const origin = r.ready
-      ? [r.source, byId[r.id]?.audio].filter(Boolean).join(' · ')
+      ? r.source
       : [r.source, r.uploader ? (r.videoId ? 'Канал ' : 'Загрузил ') + r.uploader : '']
           .filter(Boolean)
           .join(' · ');

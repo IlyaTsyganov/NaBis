@@ -1173,13 +1173,11 @@ body.playing {
   margin-top: 2.5vh;
   min-height: 1.3em;
 }
-#current > span,
-.winPlayer #upcoming > span {
+#current > span {
   display: inline-block;
   position: relative;
 }
-#current > span:after,
-.winPlayer #upcoming > span:after {
+#current > span:after {
   content: attr(data-word);
   position: absolute;
   left: 0;
@@ -1190,24 +1188,6 @@ body.playing {
   clip-path: inset(0 var(--rest, 100%) 0 0);
   text-shadow: none;
   -webkit-text-fill-color: var(--lime);
-}
-.winPlayer #cue > :is(#current, #upcoming) {
-  height: 1.3em;
-  min-height: 1.3em;
-  max-width: 95vw;
-}
-.winPlayer #cue .preview {
-  opacity: .8;
-}
-.winPlayer .lyricRuler {
-  position: absolute;
-  visibility: hidden;
-  white-space: pre;
-  font-size: 100px;
-  font-weight: 800;
-  letter-spacing: -.032em;
-  word-spacing: .064em;
-  width: max-content;
 }
 #wordLine {
   height: clamp(3px, 0.54vh, 7px);

@@ -20,10 +20,6 @@ _local_models = Path(__file__).resolve().parent / "models"
 MODELS = Path(os.environ.get("NABIS_MODELS", _local_models if _local_models.is_dir()
                              else Path.home() / ".nabis" / "models"))
 MDX = "UVR-MDX-NET-Inst_HQ_5.onnx"
-KIM_FILE = "kim-vocal-2-128.onnx"
-KIM_PATH = Path(__file__).resolve().parent / "weights" / KIM_FILE
-KIM_SHA256 = "a449481d8763e49dcfd7444aa7c8370e3a0e9e1601df854d005b940361ff62fa"
-KIM_LABEL = "Kim Vocal 2"
 RU_CTC = "ru-golos.onnx"
 FILES = {
     RU_CTC: "c92354a7c7d0493328c2a6157d2a7918d8dfef02354ae5bcf5e60781f6ed655f",
@@ -82,11 +78,6 @@ def model_file(key, note):
 def verify(path, expected):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest() == expected
-
-
-def separator_name():
-    # A model is an optional build asset, independent of the shared model cache.
-    return KIM_LABEL if KIM_PATH.is_file() else "MDX-Net"
 
 
 def ffmpeg():
@@ -164,9 +155,6 @@ def encode(path, samples, *, subtract=None):
             yield part if subtract is None else part - subtract[i:i+len(part)]
 
     top = max(1.0, max(float(np.max(np.abs(part))) for part in chunks()) / .985)
-    bitrate = "160k" if subtract is not None else "224k"
-    if subtract is None and separator_name() == KIM_LABEL:
-        bitrate = "320k"
     proc = subprocess.Popen(
         [
             ffmpeg(),
@@ -185,7 +173,7 @@ def encode(path, samples, *, subtract=None):
             "-c:a",
             "libmp3lame",
             "-b:a",
-            bitrate,
+            "224k" if subtract is None else "160k",
             str(path),
         ],
         stdin=subprocess.PIPE,
@@ -234,33 +222,16 @@ def encode_clip(src, target):
 
 
 def separate(mix, directory, progress):
-    """Return a backing in the original sample domain, regardless of prediction type."""
+    """UVR Inst HQ 5. Centered Hann STFT, 4 real/imag planes. Blend overlapping predictions."""
     import onnxruntime as rt
 
-    predict_voice = separator_name() == KIM_LABEL
-    if predict_voice:
-        model = KIM_PATH
-        if not verify(model, KIM_SHA256):
-            raise UserError("Повреждена модель Kim Vocal 2. Распакуй приложение заново.")
-        n, bins, frames, gain = 7680, 3072, 128, 1.009
-    else:
-        model = model_file(MDX, lambda s: progress(0, s))
-        n, bins, frames, gain = 5120, 2560, 256, 1.01
-    hop = 1024
+    model = model_file(MDX, lambda s: progress(0, s))
     opts = rt.SessionOptions()
     opts.intra_op_num_threads = THREADS
     opts.inter_op_num_threads = 1
-    if predict_voice:
-        opts.enable_cpu_mem_arena = False
-        opts.enable_mem_pattern = False
-        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
     net = rt.InferenceSession(str(model), sess_options=opts, providers=["CPUExecutionProvider"])
     name = net.get_inputs()[0].name
-    if predict_voice:
-        # Fade in the voice estimate between 30 and 55 Hz. Keep sub-bass
-        # from this exact take, without a second filter or phase delay.
-        hz = np.arange(bins, dtype="f") * (SR / n)
-        voice_weight = .5 - .5 * np.cos(np.pi * np.clip((hz - 30) / 25, 0, 1))
+    n, hop, frames = 5120, 1024, 256
     win = signal.windows.hann(n, sym=False).astype("f")
     span = (frames - 1) * hop
     # Keep a generous context margin at both ends of each block.
@@ -275,24 +246,18 @@ def separate(mix, directory, progress):
     backing = (np.empty_like(mix) if os.name == "nt" else
                np.memmap(Path(directory) / "minus.pcm", dtype="<f4", mode="w+", shape=mix.shape))
     for start in range(0, len(mix), step):
-        progress(start / len(mix), "Отделяю голос · Kim Vocal 2" if predict_voice else "Отделяю голос от музыки")
+        progress(start / len(mix), "Отделяю голос от музыки")
         first = start - border - n // 2
         block = np.zeros((2, span + n), "f")
         a, b = max(first, 0), min(first + span + n, len(mix))
         block[:, a - first : b - first] = mix[a:b].T
         windows = np.lib.stride_tricks.sliding_window_view(block, n, axis=-1)[:, ::hop, :]
-        spec = fft.rfft(windows * win, axis=-1)[:, :, :bins]
+        spec = fft.rfft(windows * win, axis=-1)[:, :, : n // 2]
         inp = np.ascontiguousarray(
-            spec.view("f").reshape(2, frames, bins, 2).transpose(0, 3, 2, 1)
-        ).reshape(1, 4, bins, frames)
+            spec.view("f").reshape(2, frames, n // 2, 2).transpose(0, 3, 2, 1)
+        ).reshape(1, 4, n // 2, frames)
         inp[:, :, :3, :] = 0
-        pred = net.run(None, {name: inp})[0].reshape(2, 2, bins, frames)
-        if predict_voice:
-            if not np.isfinite(pred).all():
-                raise UserError("Не удалось отделить вокал. Проверь исходный файл.")
-            pred *= voice_weight[None, None, :, None]
-            # The network has a small bias even for all-zero frames.
-            pred[..., ~np.any(inp, axis=(0, 1, 2))] = 0
+        pred = net.run(None, {name: inp})[0].reshape(2, 2, n // 2, frames)
         z = (pred[:, 0] + 1j * pred[:, 1]).transpose(0, 2, 1)
         time = fft.irfft(z, n=n, axis=-1) * win
         wave = np.zeros_like(block)
@@ -300,11 +265,7 @@ def separate(mix, directory, progress):
             wave[:, j * hop : j * hop + n] += time[:, j, :]
         keep = min(valid, len(mix) - start)
         sl = slice(n // 2 + border, n // 2 + border + keep)
-        out = (wave[:, sl] * gain / ola[sl]).T
-        if predict_voice:
-            # Kim has no prediction above bin 3071. Subtract in the time
-            # domain to retain the original signal outside its bandwidth.
-            out = mix[start : start + keep] - out
+        out = (wave[:, sl] * 1.01 / ola[sl]).T
         if start:
             k = min(overlap, keep)
             out[:k] = backing[start : start + k] * (1 - fade[:k]) + out[:k] * fade[:k]
@@ -314,29 +275,6 @@ def separate(mix, directory, progress):
     if isinstance(backing, np.memmap):
         backing.flush()
     return backing
-
-
-def preserve_subbass(mix, backing):
-    """Keep the original low end when removing vocals from the same take.
-
-    Only return the sub-bass of the residual to the backing. Filtering in
-    both directions avoids a delay between the complementary paths. The
-    resulting backing is also used for vocal subtraction, exactly once.
-    """
-    if backing is mix or len(mix) < 128:
-        return backing
-    sos = signal.butter(8, 70, fs=SR, output="sos")
-    # Bound temporary storage and filter across block boundaries. Half a
-    # second of real input at each side is well beyond the IIR decay time.
-    result = np.empty_like(backing)
-    pad = SR // 2
-    for start in range(0, len(mix), 10 * SR):
-        end = min(start + 10 * SR, len(mix))
-        lo, hi = max(0, start - pad), min(len(mix), end + pad)
-        residual = mix[lo:hi] - backing[lo:hi]
-        low = signal.sosfiltfilt(sos, residual, axis=0, padlen=min(pad, len(residual) - 1))
-        result[start:end] = backing[start:end] + low[start-lo:end-lo]
-    return result
 
 
 def mono(samples, rate, target=16000):
