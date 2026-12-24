@@ -1,0 +1,24 @@
+name: Android playback controls
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [tv, phone]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run APK on emulator
+        run: bash tools/test-android.sh ${{ matrix.device }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: screens-${{ matrix.device }}
+          path: screens
+          retention-days: 1
