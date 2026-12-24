@@ -31,6 +31,9 @@ echo 'disk.dataPartition.size=1536M' >> "$ANDROID_AVD_HOME/test.avd/config.ini"
 printf 'avd.ini.encoding=UTF-8\npath=%s/test.avd\ntarget=%s\n' "$ANDROID_AVD_HOME" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/test.ini"
 emulator -list-avds | grep -x test
 echo "Starting $profile"
+# The TV image imports the test runner's ADB public key on first boot.
+adb start-server
+test -s "$HOME/.android/adbkey.pub"
 emulator -avd test -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader -camera-back none -partition-size 1536 -no-metrics > "$RUNNER_TEMP/avd.log" 2>&1 &
 emu=$!
 trap 'tail -20 "$RUNNER_TEMP/avd.log"; timeout 5 adb logcat -d -s AndroidRuntime:E NaBis:E MediaPlayer:E | tail -40 || true; timeout 5 adb emu kill || true' EXIT
