@@ -33,7 +33,8 @@ class BackingSource(unittest.TestCase):
         key = "abcdefghijk"
         old = dict(demo(), id="old", audio="Готовый минус · YouTube",
                    youtube_id=key, studio=True, created=20)
-        split = dict(old, id="split", audio="Минус · MDX-Net", created=10)
+        # A saved separation is reusable only with the model in this build.
+        split = dict(old, id="split", audio="Минус · " + server.audio_engine.separator_name(), created=10)
         with (
             patch.object(server, "WINDOWS_PLAYER", True),
             patch.object(server, "songs", {"old":old, "split":split}),

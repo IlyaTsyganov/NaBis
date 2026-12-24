@@ -18,6 +18,86 @@ def speech():
 
 
 class Timeline(unittest.TestCase):
+    @staticmethod
+    def displaced_phrase():
+        # A false window boundary puts the next pickup on a held syllable.
+        rows = [[["Наш", .10, 1.12], ["переход.", 1.12, 1.77]],
+                [["Снова", 1.77, 2.13]], [["мы", 4., 4.3], ["здесь", 4.3, 5.]]]
+        scores = np.zeros((260, len(wt.ALPHABET)), dtype='f')
+        for frame, token in [(8, "наш"), (95, "переход"), (183, "снова"), (203, "мы"), (218, "здесь")]:
+            for j, char in enumerate(token):
+                scores[frame + 3*j, wt.ALPHABET.index(char)] = 9
+            scores[frame - 2, 4] = 9
+        power = np.zeros(260, dtype='f')
+        power[5:61] = power[92:139] = power[180:250] = .15
+        return rows, scores, np.repeat(power, wt.HOP)
+
+    def test_phrase_follows_stem_across_a_false_window_boundary(self):
+        rows, scores, samples = self.displaced_phrase()
+        result = lyrics.sync_vocals(rows, samples, 5.2, scores)
+        self.assertEqual([[w[0] for w in r] for r in result],
+                         [["Наш", "переход."], ["Снова", "мы", "здесь"]])
+        self.assertAlmostEqual(result[0][1][1], 1.84)
+        self.assertAlmostEqual(result[0][1][2], 2.86)
+        self.assertEqual(result[1][0][1:], [3.6, 4.])
+        self.assertEqual(result[1][1:], rows[2])
+        self.assertEqual(rows[1][0][1:], [1.77, 2.13])
+        self.assertEqual(lyrics.sync_vocals(result, samples, 5.2, scores), result)
+        raw = lyrics.lrc(result)
+        self.assertEqual(lyrics.compact([r[3] for r in lyrics.parse(raw, 5.2)[0]], 5.2), result)
+
+    def test_no_distant_match_from_silence_or_one_stray_character(self):
+        rows, scores, samples = self.displaced_phrase()
+        self.assertEqual(wt.sync_phrases(rows, samples * 0, scores), rows)
+        scores[184:201] = 0
+        result = wt.sync_phrases(rows, samples, scores)
+        self.assertEqual(result[1], rows[1])
+        self.assertLessEqual(result[0][-1][2], result[1][0][1])
+
+    def test_quiet_pickup_moves_only_when_an_entrance_follows(self):
+        rows = [[["В", .5, .9]], [["пути", 3., 3.6]]]
+        samples = np.zeros(4 * wt.RATE, dtype='f')
+        samples[3*wt.RATE:] = .2
+        result = lyrics.sync_vocals(rows, samples, 4)
+        self.assertEqual(result, [[["В", 2.89, 3.], ["пути", 3., 3.6]]])
+        samples[wt.RATE//2:wt.RATE] = .2
+        self.assertEqual(lyrics.sync_vocals(rows, samples, 4), rows)
+
+    def test_new_alignment_runs_after_wrapping_and_reuses_scores(self):
+        rows, scores, samples = self.displaced_phrase()
+        with (patch("lyrics.load_model"), patch("lyrics.forced", return_value=(rows, 0)),
+              patch("word_timing.emissions", return_value=scores) as model,
+              patch("word_timing.refine", return_value=(rows, 5)),
+              patch("windows_timing.polish", return_value=rows)):
+            result, _ = lyrics.build("[00:00.10]Наш переход.", "LRC", samples, 5.2,
+                                     "ru", lambda *a: None, [], isolated=True)
+            model.assert_called_once()
+            self.assertEqual(result[1][0], ["Снова", 3.6, 4.])
+
+    def test_recognized_text_is_checked_only_on_an_isolated_stem(self):
+        rows, scores, samples = self.displaced_phrase()
+        with (patch("lyrics.load_model"), patch("lyrics.recognize", return_value=(rows, False)),
+              patch("word_timing.emissions", return_value=scores) as model):
+            mixed, _ = lyrics.build("", "", samples, 5.2, "auto", lambda *a: None, [])
+            model.assert_not_called()
+            self.assertEqual(mixed, rows)
+            result, _ = lyrics.build("", "", samples, 5.2, "auto", lambda *a: None, [], isolated=True)
+            model.assert_called_once()
+            self.assertEqual(result[1][0], ["Снова", 3.6, 4.])
+
+    def test_delayed_adjacent_words_can_move_back_together(self):
+        rows = [[["дальше", 1.65, 1.92], ["снова", 1.92, 2.4]]]
+        scores = np.zeros((150, len(wt.ALPHABET)), dtype='f')
+        for frame, token in [(44, "дальше"), (70, "снова")]:
+            for j, char in enumerate(token):
+                scores[frame + 3*j, wt.ALPHABET.index(char)] = 9
+        samples = np.zeros(3*wt.RATE, dtype='f')
+        samples[40*wt.HOP:95*wt.HOP] = .15
+        result = wt.sync_phrases(rows, samples, scores)
+        self.assertEqual([w[1] for w in result[0]], [.82, 1.34])
+        self.assertLessEqual(result[0][0][2], result[0][1][1])
+        self.assertLess(result[0][1][2], 2.)
+
     def test_short_word_and_punctuation_keep_their_neighbours(self):
         old = [[["Раз", 0., .18], ["-", .18, .24], ["два", .24, .45],
                 ["и", .45, .515], ["три", .515, .70], ["дальше", .70, 1.4]]]

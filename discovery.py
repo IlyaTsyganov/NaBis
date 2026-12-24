@@ -102,7 +102,7 @@ _lock = threading.Lock()
 _clients = threading.local()
 _pools = {
     k: ThreadPoolExecutor(2, thread_name_prefix="lookup-" + k)
-    for k in (*catalog.SERVICES, "dz", "lr", "apple", "youtube")
+    for k in (*catalog.SERVICES, "dz", "lr", "apple", "youtube", "youtube-backing")
 }
 
 
@@ -166,6 +166,8 @@ def confirm_words(phrase, item):
 
 def _work(query, service):
     try:
+        if service == "youtube-backing":
+            return videos.search_rows(query, instrumental=True)
         if service in ("dz", "lr", "apple"):
             return identify.references(query, service)
         return _read_catalog(query, service)
@@ -306,6 +308,19 @@ def _video_hints(query, progressive, strict=False):
         }
         for r in rows[:6]
     ], pending
+
+
+def youtube_backing(item):
+    # Separate from ordinary video rankings and from the preparation queue.
+    artist, title = videos.backing_credits(item)
+    name = (artist + " " + title).strip()
+    if not norm(title):
+        return None
+    query = name + (" минус" if re.search("[а-яё]", name, re.I) else " instrumental")
+    data, _ = _collect(query, ["youtube-backing"], timeout=15)
+    if "youtube-backing" not in data:
+        raise UserError("YouTube не ответил на запрос о минусе.")
+    return videos.first_backing(data["youtube-backing"], artist, title, item["key"])
 
 
 def suggestions(query, *, progressive=False, service="auto"):

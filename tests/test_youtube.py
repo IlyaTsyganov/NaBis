@@ -33,6 +33,44 @@ class VideoSearch(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
 
+    def test_channel_imprint_and_album_number_do_not_become_artist_names(self):
+        title = "It Was A Good Day"
+        release = dict(artist="Ice Cube", title=title, artists=["Ice Cube"], duration=261)
+        for caption, channel in [
+            (title, "Ice Cube / Cubevision"),
+            (title, "Ice Cube - Topic"),
+            ("07. Ice Cube  - " + title, "O'Shea Jackson"),
+            ("Ice Cube - " + title, "Ice Cube / Cubevision"),
+        ]:
+            with self.subTest(caption=caption, channel=channel):
+                row = videos._row(KEY, caption, channel, 261)
+                self.assertEqual((row["caption"], row["uploader"]), (caption, channel))
+                self.assertEqual(identify.names(row), ("Ice Cube", title))
+                self.assertTrue(identify.same_recording(release, row["artist"], row["title"]))
+
+    def test_numbered_artists_and_shared_credits_are_preserved(self):
+        for artist in ("50 Cent", "2Pac", "3 Doors Down", "AC/DC", "Adele / Beyoncé"):
+            self.assertEqual(videos.labels("Track", artist), (artist, "Track"))
+            self.assertEqual(videos.labels(artist + " - Track", "Label"), (artist, "Track"))
+        self.assertEqual(videos.labels("07. Track", "Band - Topic"), ("Band", "07. Track"))
+
+    def test_search_selection_and_direct_link_agree_on_release_credits(self):
+        title = "It Was A Good Day"
+        entry = dict(id=KEY, title=title, channel="Ice Cube / Cubevision", duration=261)
+        with (patch("yt_dlp.YoutubeDL") as factory, patch("videos.requests.get") as get,
+              patch("catalog.download") as download):
+            factory.return_value.__enter__.return_value.extract_info.return_value = {"entries": [entry]}
+            get.return_value.json.return_value = dict(title=title, author_name="Ice Cube - Topic")
+            query = dict(query="ice cube - it was a good day", service="youtube")
+            hint = server.search(dict(query, suggest=True))[0]
+            selected = server.search(dict(query, selected=hint))[0]
+            linked = server.search(dict(query=URL))[0]
+            for hit in [hint, selected, linked]:
+                self.assertEqual((hit["artist"], hit["title"], hit["videoId"]), ("Ice Cube", title, KEY))
+            self.assertEqual(selected["uploader"], entry["channel"])
+            self.assertEqual(linked["uploader"], "Ice Cube - Topic")
+            download.assert_not_called()
+
     def test_one_canonical_watch_url_ignores_playlist_time_and_tracking(self):
         self.assertIsNone(videos.link_id("Чистое небо"))
         for form in [
@@ -141,6 +179,96 @@ class VideoSearch(unittest.TestCase):
             music.assert_not_called()
             index.assert_not_called()
             meta.assert_not_called()
+
+    def test_backing_is_the_first_matching_youtube_upload_in_search_order(self):
+        original = videos._row(KEY, "Группа — Маяк (официальный клип)", "Лейбл", 220)
+        entry = {"id": "12345678901", "title": "Группа — Маяк (минусовка)",
+                 "channel": "Студия", "duration": 196}
+        fake = [
+            dict(entry, title="Группа — Маяк"),
+            dict(entry, id="44444444444", title="Группа — Маяк (караоке с вокалом)"),
+            dict(entry, is_live=True),
+            dict(entry, availability="private"),
+            dict(entry, id=KEY),
+            dict(entry, id="11111111111", title="Другая группа — Берег (минус)"),
+            dict(entry, id="22222222222", title="Артист — Маяк (минус)"),
+            entry,
+            dict(entry, id="33333333333", title="Группа — Маяк (Official Audio) Минус", duration=220),
+        ]
+        with (
+            patch("videos.search", return_value=(original,)),
+            patch("yt_dlp.YoutubeDL") as factory,
+            patch("catalog.download") as download,
+            patch("catalog.minus_options") as prepare_lookup,
+        ):
+            search = factory.return_value.__enter__.return_value.extract_info
+            search.return_value = {"entries": fake}
+            q = {"query": "Маяк", "service": "youtube"}
+            hint = server.search(dict(q, suggest=True))[0]
+            song = server.search(dict(q, selected=hint))[0]
+            search.assert_not_called()
+            request = {"id": song["id"]}
+            hit = server.youtube_backing(request)
+            self.assertEqual(hit, dict(videoId=entry["id"], caption=entry["title"],
+                                       duration=196, uploader="Студия"))
+            self.assertEqual(server.youtube_backing(request), hit)
+            search.assert_called_once_with("ytsearch14:Группа Маяк минус", download=False)
+            self.assertTrue(factory.call_args.args[0]["skip_download"])
+            self.assertEqual(factory.call_args.args[0]["extract_flat"], "in_playlist")
+            self.assertEqual(list(server.found), [song["id"]])
+            self.assertEqual(server.found[song["id"]]["key"], KEY)
+            download.assert_not_called()
+            prepare_lookup.assert_not_called()
+
+    def test_link_without_duration_can_find_a_backing_by_title(self):
+        with patch("videos.requests.get") as get, patch("yt_dlp.YoutubeDL") as factory:
+            get.return_value.json.return_value = {"title": "Blue Sky (Official Audio)",
+                                                 "author_name": "Example Records"}
+            search = factory.return_value.__enter__.return_value.extract_info
+            search.return_value = {"entries": [
+                dict(id="12345678901", title="Blue Sky | Karaoke", duration=140)
+            ]}
+            song = server.search({"query": URL})[0]
+            self.assertEqual(server.youtube_backing(song)["videoId"], "12345678901")
+            search.assert_called_once_with("ytsearch14:Blue Sky instrumental", download=False)
+
+    def test_backing_search_drops_technical_captions_but_keeps_title_editions(self):
+        for suffix, expected in (
+            (". стерео Artist", "Маяк"),
+            (" (сняли клип, 2022)", "Маяк"),
+            (" (Official HD Video)", "Маяк"),
+            (" (часть 2)", "Маяк (часть 2)"),
+        ):
+            with self.subTest(suffix=suffix):
+                row = videos._row(KEY, "Иней — Маяк" + suffix, "Иней", 200)
+                self.assertEqual(videos.backing_credits(row), ("Иней", expected))
+                self.assertEqual(row["title"], "Маяк" + suffix)
+
+    def test_backing_lookup_is_isolated_from_the_studio_catalogues(self):
+        server.found["music"] = dict(clip(), service="yt")
+        with patch("discovery._start") as lookup:
+            for key in ("music", "unknown", None, [], KEY):
+                with self.subTest(key=key), self.assertRaises(UserError):
+                    server.youtube_backing({"id": key})
+            lookup.assert_not_called()
+
+    def test_backing_missing_or_offline_keeps_the_original(self):
+        server.found["video"] = clip()
+        with patch("videos.search_rows", return_value=()) as search:
+            self.assertEqual(server.youtube_backing({"id": "video"}), {})
+            search.assert_called_once_with("Русские MC'z ЧИСТОЕ НЕБО минус", instrumental=True)
+        discovery._cache.clear()
+        with patch("videos.search_rows", side_effect=TimeoutError), self.assertRaises(UserError):
+            server.youtube_backing({"id": "video"})
+        self.assertEqual(server.found["video"], clip())
+
+    def test_saved_video_link_can_request_a_backing_explicitly(self):
+        server.songs["one"] = dict(prepare.demo(), id="one", youtube_id=KEY)
+        with patch("videos.search_rows", return_value=()) as search:
+            item = server.search({"query": URL})[0]
+            search.assert_not_called()
+            self.assertEqual(server.youtube_backing(item), {})
+            search.assert_called_once_with("На бис Весь город поёт минус", instrumental=True)
 
     def test_auto_resolves_lyrics_hit_to_correct_video(self):
         ref = {"service": "lr", "title": TITLE, "artist": ARTIST, "duration": 239}

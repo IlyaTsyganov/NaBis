@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -39,12 +40,17 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
+if (ROOT / "backing_library.py").is_file():
+    import backing_library
+else:
+    backing_library = None
 WINDOWS_PLAYER = os.name == "nt" and os.environ.get("NABIS_WINDOWS_PLAYER") == "1"
 HOME = Path(os.environ.get("NABIS_HOME", Path.home() / ".nabis"))
 STORE = Storage(HOME)
 TRACKS = STORE.library
 TEMP = STORE.input
 LOCK = threading.RLock()
+SYNC_LOCK = threading.Lock()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 songs = {"demo": prepare.demo()}
 found = {}
@@ -115,6 +121,47 @@ def get_song(key):
     return songs[key]
 
 
+def has_music(track):
+    path = STORE.path(track) / "music.mp3"
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def use_library_track(job, track, options, message):
+    """Complete a request without copying or reprocessing the song. Caller holds LOCK."""
+    target = track["id"]
+    if options.get("save") is True and track.get("temporary"):
+        try:
+            songs[target] = STORE.keep(track)
+        except UserError as exc:
+            message = str(exc)
+    if options.get("queue"):
+        playlist.append(target)
+    job.update(state="done", progress=100, msg=message, trackId=target)
+
+
+def local_clip_fallback(job, item, options):
+    """Resolve a missing studio take against local karaoke only, under LOCK."""
+    key = item.get("key")
+    if (not WINDOWS_PLAYER or item.get("service") != "youtube"
+            or not options.get("studio") or not isinstance(key, str)
+            or not videos.VIDEO_ID.fullmatch(key) or job.get("cancel") or STORE.closed):
+        return False
+    available = []
+    for track in songs.values():
+        imported = track.get("local_clip_id") == key
+        same_take = track.get("youtube_id") == key and track.get("studio") is False
+        if (imported or same_take) and has_music(track):
+            available.append(track)
+    if len(available) != 1:
+        job["missingClip"] = key
+        return False
+    use_library_track(job, available[0], options, "Готово · звук из этого клипа в библиотеке")
+    return True
+
+
 def worker():
     while True:
         job, item, files, options = jobs.get()
@@ -133,6 +180,8 @@ def worker():
             with LOCK:
                 report(100, "Готово")
                 song["temporary"] = True
+                if item.get("local_clip_id"):
+                    song["local_clip_id"] = item["local_clip_id"]
                 message = "Готово · до закрытия программы"
                 if options.get("save") is True:
                     try:
@@ -146,7 +195,11 @@ def worker():
                     playlist.append(uid)
         except Exception as exc:  # noqa: BLE001 - A single job failure must not stop the queue.
             with LOCK:
-                if isinstance(exc, UserError):
+                if job.get("cancel") or STORE.closed:
+                    job.update(state="error", msg="Подготовка отменена.")
+                elif isinstance(exc, prepare.StudioUnavailable) and local_clip_fallback(job, item, options):
+                    pass
+                elif isinstance(exc, UserError):
                     job.update(state="error", msg=str(exc))
                 else:
                     traceback.print_exc()
@@ -162,6 +215,7 @@ def worker():
 
 def start_job(uid, item, files, opts):
     if WINDOWS_PLAYER:
+        # Older clients may still send the previous default.
         opts["minus"] = False
     if opts.get("lang") not in (
         "auto",
@@ -384,7 +438,19 @@ def page(req: Request):
 
 @app.get("/api/init")
 def init(req: Request):
-    return {"host": local(req), "access": auth(req), "services": discovery.SOURCES}
+    result = {"host": local(req), "access": auth(req), "services": discovery.SOURCES}
+    if result["host"] and backing_library:
+        result["backingFolder"] = STORE.backing_folder()
+    return result
+
+
+@app.post("/api/backing-folder")
+def configure_backings(req: Request, body: dict):
+    require_host(req)
+    if not backing_library:
+        raise UserError("Модуль локальных минусов не подключён.")
+    with LOCK:
+        return {"folder": STORE.set_backing_folder(body.get("folder"))}
 
 
 @app.post("/api/login")
@@ -506,7 +572,8 @@ def search(body: dict):
                 result.append(item)
                 continue
             key = ids()
-            found[key] = item
+            # Keep the backing shown for this selection separate from cached search rows.
+            found[key] = dict(item)
             result.append(
                 {
                     "id": key,
@@ -528,11 +595,104 @@ def search(body: dict):
     return result
 
 
+def backing_source(uid):
+    if not isinstance(uid, str):
+        raise UserError("Выбери ролик YouTube ещё раз.")
+    with LOCK:
+        item = found.get(uid)
+        if not item:
+            song = songs.get(uid)
+            if song and song.get("youtube_id"):
+                item = dict(song, service="youtube", key=song["youtube_id"])
+    if not item or item.get("service") != "youtube":
+        raise UserError("Выбери ролик YouTube ещё раз.")
+    return item
+
+
+def backing_reference(uid, item):
+    row = item.get("_backing") or discovery.youtube_backing(item)
+    if not row:
+        return {}
+    # Keep the same match from the search result through preparation.
+    with LOCK:
+        if found.get(uid) is item:
+            row = item.setdefault("_backing", row)
+    # This is a reference only. Never issue a preparation ID for this result.
+    return {
+        "videoId": row["key"],
+        "caption": row["caption"],
+        "uploader": row["uploader"],
+        "duration": row["duration"],
+    }
+
+
+def library_backing(video_id):
+    copies = (song for song in songs.values()
+              if song.get("backing_video_id") == video_id and has_music(song))
+    return max(copies, key=lambda s: s.get("created", 0), default=None)
+
+
+@app.post("/api/youtube-backing")
+def youtube_backing(body: dict):
+    uid = body.get("id")
+    hit = backing_reference(uid, backing_source(uid))
+    if hit:
+        with LOCK:
+            track = library_backing(hit["videoId"])
+            if track:
+                hit["trackId"] = track["id"]
+    return hit
+
+
+def try_local_backing(item, body, req):
+    """An optional match can save work, but never block normal preparation."""
+    folder = STORE.backing_folder() if backing_library and req is not None and local(req) else ""
+    with LOCK:
+        if not folder and not any(t.get("backing_video_id") for t in songs.values()):
+            return None
+    try:
+        hit = backing_reference(body["id"], item)
+    except UserError:
+        return None
+    if not hit:
+        return None
+    with LOCK:
+        track = library_backing(hit["videoId"])
+        if track is not None:
+            # Refresh the completion card instead of adding one on every click.
+            uid = track["id"]
+            job = {"id": uid, "artist": track["artist"], "title": track["title"]}
+            use_library_track(job, track, body, "Готово · минус из библиотеки без удаления вокала")
+            tasks[uid] = job
+            return {"id": uid, "trackId": uid}
+    if not folder:
+        return None
+    try:
+        files = backing_library.find_files(folder, hit["videoId"], hit["caption"])
+        if not files or sum(path.stat().st_size for path in files.values()) > MAX_BODY:
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    artist, title = videos.backing_credits(item)
+    credits = {"artist": artist or item["artist"], "title": title}
+    if files["audio"].suffix.lower() in EXTS["video"]:
+        files["video"] = files["audio"]
+    uid = ids()
+    (TEMP / uid).mkdir()
+    opts = {"ready": True, "online": False, "backingVideo": body.get("video") is True,
+            "save": body.get("save") is True, "queue": body.get("queue") is True}
+    return start_job(uid, dict(credits, backing_video_id=hit["videoId"]), files, opts)
+
+
 @app.post("/api/prepare")
-def process(body: dict):
+def process(body: dict, req: Request = None):
     item = found.get(body.get("id", ""))
     if not item:
         raise UserError("Выполни поиск ещё раз.")
+    if item["service"] == "youtube":
+        existing = try_local_backing(item, body, req)
+        if existing:
+            return existing
     uid = ids()
     (TEMP / uid).mkdir(exist_ok=True)
     return start_job(uid, item, {}, {"studio": True, **body})
@@ -565,6 +725,23 @@ async def upload(req: Request):
                 or Path(form["audio"].filename).stem[:140],
             }
             opts = {k: form.get(k) == "on" for k in ("ready", "queue", "online", "save")}
+            backing_id = form.get("backingVideoId")
+            if backing_id is not None:
+                if (not opts["ready"] or not isinstance(backing_id, str)
+                        or not videos.VIDEO_ID.fullmatch(backing_id)):
+                    raise UserError("Выбери готовый минус ещё раз.")
+                item["backing_video_id"] = backing_id
+                opts["online"] = False
+                opts["backingVideo"] = form.get("backingVideo") == "on"
+            # Only a video the host selected to resolve this particular
+            # failure can supply that clip's audio on a later request.
+            if (WINDOWS_PLAYER and files["audio"].suffix in EXTS["video"] and not opts["ready"]
+                    and "minus" not in files and "video" not in files):
+                with LOCK:
+                    previous = tasks.get(str(form.get("clipJob", "")), {})
+                    if previous.get("state") == "error" and previous.get("missingClip"):
+                        item["local_clip_id"] = previous["missingClip"]
+                        opts["online"] = False
             if files["audio"].suffix in EXTS["video"] and "video" not in files:
                 files["video"] = files["audio"]
             opts["lang"] = str(form.get("lang", "auto"))
@@ -595,6 +772,34 @@ def media(uid: str, part: str):
     if part == "clip.mp4" and song["video"]:
         return FileResponse(STORE.path(song) / part)
     return Response(status_code=404)
+
+
+@app.post("/api/lyrics-sync")
+def preview_sync(req: Request, body: dict):
+    """Preview corrections on a previously prepared song, without changing it."""
+    require_host(req)
+    song = get_song(body.get("id", ""))
+    if not song.get("vocal") or not song["lines"] or "Whisper" not in song["timing"]:
+        raise UserError("Для сверки нужны отдельный вокал и автоматическая разметка.")
+    if not SYNC_LOCK.acquire(blocking=False):
+        raise UserError("Сверка уже идёт. Дождись её завершения.")
+    try:
+        import word_timing
+
+        with tempfile.TemporaryDirectory(dir=STORE.input) as work:
+            path = STORE.path(song) / "vocal.mp3"
+            samples = audio_engine.decode(path, work, rate=word_timing.RATE, channels=1)[:, 0]
+            lines = song["lines"]
+            text = " ".join(w[0] for row in lines for w in row)
+            scores = None
+            if lyrics.language_for(text, "auto") == "ru":
+                scores = word_timing.emissions(samples, lambda *_: None)
+            result = lyrics.sync_vocals(lines, samples, song["duration"], scores)
+            return {"changed": result != lines, "text": lyrics.lrc(result)}
+    except (RuntimeError, ValueError, ImportError, OSError) as exc:
+        raise UserError("Не удалось сверить слова с вокалом. Прежние метки сохранены.") from exc
+    finally:
+        SYNC_LOCK.release()
 
 
 @app.post("/api/lyrics")
@@ -685,6 +890,8 @@ def control(req: Request, body: dict):
                 raise UserError("Останови воспроизведение и попробуй ещё раз.") from exc
             songs.pop(uid)
             tasks.pop(uid, None)
+            for key in [key for key, job in tasks.items() if job.get("trackId") == uid]:
+                tasks.pop(key)
             playlist[:] = [i for i in playlist if i != uid]
         else:
             raise UserError("Команда недоступна.")

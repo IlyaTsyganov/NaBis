@@ -31,6 +31,8 @@ def build(dst):
 
         bundle(Path(kim_source), app)
     shutil.copy2(root / "README.md", dst)
+    if (app / "backing_library.py").is_file():
+        shutil.copy2(root / "Check-Backing.cmd", dst)
     for path in (base / "python.exe", base / "LICENSE.txt", *base.glob("*.dll")):
         shutil.copy2(path, runtime)
     for name in ("Lib", "DLLs"):

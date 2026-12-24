@@ -20,6 +20,7 @@ _MARKER = ".nabis-temporary-v1"
 class Storage:
     def __init__(self, home: Path):
         self.library = home / "tracks"
+        self.backing_config = home / "backing-folder.txt"
         self.work = home / "work"
         proc = psutil.Process()
         self.root = (
@@ -30,6 +31,32 @@ class Storage:
         self.staging = self.root / "saving"
         self.closed = False
         self._handler = None
+
+    def backing_folder(self):
+        try:
+            return self.backing_config.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            return ""
+
+    def set_backing_folder(self, value):
+        """Only a directory explicitly chosen on the host is eligible for imports."""
+        if not isinstance(value, str):
+            raise UserError("Введи путь к папке с минусами.")
+        value = value.strip().strip('"')
+        try:
+            if not value:
+                self.backing_config.unlink(missing_ok=True)
+                return ""
+            path = Path(value)
+            if not path.is_absolute() or str(path).startswith(("\\\\", "//")) or not path.is_dir():
+                raise UserError("Укажи полный путь к локальной папке с минусами.")
+            folder = str(path.resolve(strict=True))
+            tmp = self.backing_config.with_suffix(".tmp")
+            tmp.write_text(folder, encoding="utf-8")
+            tmp.replace(self.backing_config)
+            return folder
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise UserError("Не удалось открыть или сохранить папку с минусами.") from exc
 
     def open(self):
         self.library.mkdir(parents=True, exist_ok=True)

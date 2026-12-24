@@ -153,6 +153,25 @@ def compact(rows, duration):
     return out
 
 
+def sync_vocals(lines, samples, duration, scores=None):
+    """Recheck automatic marks, then wrap the corrected phrases for display."""
+    import word_timing
+
+    timed = word_timing.sync_phrases(lines, samples, scores)
+    phrases = []
+    for row in timed:
+        # A false rest may already have stranded the pickup in its own row.
+        # Rejoin only an immediate continuation, never a separate exclamation.
+        if (phrases and len(phrases[-1]) == 1
+                and phrases[-1][0][2] - phrases[-1][0][1] < .85
+                and row[0][1] - phrases[-1][0][2] < .18
+                and not re.search(r"[.!?…]$", phrases[-1][0][0])):
+            phrases[-1].extend(row)
+        else:
+            phrases.append(list(row))
+    return compact(phrases, duration) if phrases != lines else lines
+
+
 def approximate(a, b, text):
     words = text.split()
     weights = np.array([max(2, len(w.strip(",.!?"))) ** 0.72 for w in words])
@@ -440,7 +459,7 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                                   lambda f, s: progress(f * (.48 if use_ctc else .93), s))
             del model
             label = origin + " + Whisper"
-            hints = None
+            hints = scores = None
             if use_ctc:
                 try:
                     import word_timing
@@ -457,6 +476,7 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                     elif count:
                         hints = improved
                 except (RuntimeError, ValueError, ImportError, OSError, UserError) as exc:
+                    scores = None
                     progress(.93, "Проверяю метки Whisper")
                     print("ru-golos:", exc)
                     warnings.append("Уточнение русских слов недоступно. Оставлены метки Whisper.")
@@ -480,16 +500,35 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                 if refined != lines:
                     lines = refined
                     label += " · уточнение по вокалу"
+            if not manual and isolated:
+                progress(.99, "Сверяю границы фраз с вокалом")
+                lines = sync_vocals(lines, samples, duration, scores)
             return lines, label
-        data, mismatch = recognize(model, samples, language, progress, plain)
+        data, mismatch = recognize(model, samples, language,
+                                   lambda f, s: progress(f * (.8 if isolated else 1), s), plain)
+        del model
         if mismatch:
             warnings.append(
                 "Не получилось уверенно сопоставить свой текст с вокалом. Показано распознавание."
             )
         if data:
-            return compact(data, duration), (
-                (origin or "Свой текст") + " + " if plain and not mismatch else ""
-            ) + "Whisper"
+            lines = compact(data, duration)
+            label = ((origin or "Свой текст") + " + " if plain and not mismatch else "") + "Whisper"
+            if isolated:
+                scores = None
+                transcript = " ".join(w[0] for row in lines for w in row)
+                if language_for(transcript, language) == "ru":
+                    try:
+                        import word_timing
+                        scores = word_timing.emissions(samples, lambda f, s: progress(.8 + .18*f, s))
+                    except (RuntimeError, ValueError, ImportError, OSError, UserError):
+                        warnings.append("Уточнение русских слов недоступно. Оставлены метки Whisper.")
+                progress(.99, "Сверяю границы фраз с вокалом")
+                synced = sync_vocals(lines, samples, duration, scores)
+                if synced != lines:
+                    label += " · уточнение по вокалу"
+                lines = synced
+            return lines, label
     except (RuntimeError, UserError, ValueError, ImportError, OSError) as exc:
         if rows:
             warnings.append("Whisper недоступен. Время слов рассчитано приблизительно по строкам.")

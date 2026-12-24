@@ -27,6 +27,9 @@
   const isLink = (q) =>
     /^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)/i.test(q);
   const identity = (t) => t.videoId || normalize(t.artist) + '|' + normalize(t.title);
+  const backing = row => row.ready ? backingLabel(byId[row.id] || row) : '';
+  const displayTitle = r => window.NaBisWindows && r.videoId && !r.ready
+    ? window.NaBisWindows.songTitle(r.title) : r.title;
   const recent = new Map();
   click('sites', () => {
     cancelHints();
@@ -82,13 +85,13 @@
         const tag = item.videoId
           ? time(item.duration)
           : item.ready
-            ? item.source
+            ? backing(item) || item.source
             : item.why === 'possible'
               ? 'Возможно'
               : '';
         const glyph = item.videoId ? 'play' : item.ready ? 'disk' : 'music';
         return `<div class="hint" id="suggestion-${i}" role="option" data-index="${i}" aria-selected="false">
-        <i>${icon(glyph)}</i>${name(item, item.videoId && item.uploader !== item.artist ? item.uploader : '')}
+        <i>${icon(glyph)}</i>${name({...item, title:displayTitle(item)}, item.videoId && item.uploader !== item.artist ? item.uploader : '')}
         ${tag ? `<span class="hint-label">${esc(tag)}</span>` : ''}<i class="pickArrow">${icon('up')}</i>
       </div>`;
       })
@@ -137,6 +140,7 @@
       const seen = new Set(),
         combined = [];
       for (const row of [...local, ...remote]) {
+        // Old versions stay in My Songs and remain searchable offline.
         if (online && row.ready && (byId[row.id] || row).reusable === false) continue;
         if (!seen.has(identity(row))) {
           seen.add(identity(row));
@@ -203,6 +207,34 @@
     }, 320);
   }
 
+  async function showFirstBacking(signal) {
+    // Look up only the top YouTube result or the specific video the user picked.
+    // The Prepare button remains available while this optional request runs.
+    const slot = $('matches').querySelector('[data-backing]');
+    if (!slot) return;
+    slot.hidden = false;
+    slot.textContent = 'Ищу готовый минус…';
+    let hit;
+    try {
+      hit = await api('youtube-backing', { id: slot.dataset.backing }, signal);
+    } catch {
+      slot.hidden = true;
+      return;
+    }
+    if (signal.aborted || !slot.isConnected) return;
+    if (!/^[\w-]{11}$/.test(hit.videoId || '')) {
+      slot.hidden = true;
+      return;
+    }
+    const meta = [hit.uploader, time(hit.duration)].filter(Boolean).join(' · ');
+    slot.classList.add('backingFound');
+    slot.innerHTML = `<div class="stretch">
+      <span class="match-badge">${hit.trackId ? 'Готовый минус в библиотеке' : 'Минус на YouTube'}</span>
+      <a href="https://www.youtube.com/watch?v=${hit.videoId}" target="_blank" rel="noopener noreferrer">${esc(hit.caption)} ↗</a>
+      <small>${esc(meta)}</small>
+    </div>${hit.trackId ? `<button data-act="play" data-id="${esc(hit.trackId)}">Спеть</button>` : ''}`;
+  }
+
   function resultRow(r) {
     if (r.unavailable) {
       const manual = service() !== 'auto';
@@ -216,16 +248,16 @@
     }
     const meta = [r.artist, r.ready ? '' : r.album, r.duration ? time(r.duration) : ''].filter(Boolean);
     const origin = r.ready
-      ? [r.source, byId[r.id]?.audio].filter(Boolean).join(' · ')
+      ? [r.source, backing(r)].filter(Boolean).join(' · ')
       : [r.source, r.uploader ? (r.videoId ? 'Канал ' : 'Загрузил ') + r.uploader : '']
           .filter(Boolean)
           .join(' · ');
     let explanation = '';
     if (r.why === 'words') explanation = '<span class="match-badge">По словам</span>';
     else if (r.why === 'possible') explanation = '<span class="match-badge maybe">Возможно</span>';
-    if (r.videoId && /^[\w-]{11}$/.test(r.videoId)) {
-      if (!r.ready && options.studio !== false)
-        explanation += '<small class="release-origin">Звук подберём из студийной записи</small>';
+    const video = r.videoId && /^[\w-]{11}$/.test(r.videoId);
+    if (video) {
+      if (!r.ready) explanation += '<small class="release-origin" data-video-mode></small>';
       explanation += `<a class="watch-video" href="https://www.youtube.com/watch?v=${r.videoId}" target="_blank" rel="noreferrer noopener">Проверить ролик ↗</a>`;
     }
     if (r.reference)
@@ -234,12 +266,17 @@
       explanation += `<a class="watch-video" href="${esc(r.externalUrl)}" target="_blank" rel="noreferrer noopener">Открыть на сайте ↗</a>`;
     if (r.id !== 'demo')
       explanation += `<button class="siteChoice" data-sites="${esc(trackQuery(r))}">На других сайтах ↗</button>`;
+    const local = window.NaBisWindows && r.videoId && !r.ready
+      ? window.NaBisWindows.localMatch(r, data.tracks) : null;
+    if (local) explanation += `<button class="siteChoice" data-act="play" data-id="${esc(local.id)}">Спеть из библиотеки${backingLabel(local) ? ' · ' + backingLabel(local) : ''}</button>`;
     const action = r.ready
       ? `${round('add', 'add', 'В очередь', r.id)}<button class="accent" data-act="play" data-id="${esc(r.id)}">Спеть</button>`
       : `<button data-act="prepare" data-id="${esc(r.id)}" class="accent">Подготовить</button>`;
-    return `<div class="row track"><div class="stretch">
-       <strong>${esc(r.title)}</strong><small>${esc(meta.join(' · '))}</small>${origin ? `<small class="release-origin">${esc(origin)}</small>` : ''}${explanation}
-       </div>${action}</div>`;
+    return `<div class="row track${video ? ' videoResult' : ''}"><div class="stretch">
+       <strong title="${esc(r.title)}">${esc(displayTitle(r))}</strong><small>${esc(meta.join(' · '))}</small>${origin ? `<small class="release-origin">${esc(origin)}</small>` : ''}${explanation}
+       </div>${action}
+       ${video && !r.ready ? `<div class="ytBacking" data-backing="${esc(r.id)}" hidden></div>` : ''}
+       </div>`;
   }
 
   async function find(pick = null) {
@@ -296,6 +333,10 @@
       );
       $('keepChoice').hidden = !visible.some((r) => !r.unavailable && !r.ready);
       $('matches').innerHTML = ready.map(resultRow).join('') + visible.map(resultRow).join('') + extra;
+      if (!pending) {
+        $('matches').querySelectorAll('[data-video-mode]').forEach(updateVideoMode);
+        showFirstBacking(signal);
+      }
       const retry = $('matches').querySelector('[data-retry]');
       const missing = visible.find((r) => r.unavailable);
       if (retry && missing)

@@ -3,6 +3,27 @@
 // Windows desktop has two fixed lyric slots. A line keeps its slot from
 // preview through the last syllable, even on a seek or a font reload.
 window.NaBisWindows = (() => {
+  // Keep the full video caption for the source. These shorter credits are
+  // for display, the user's own files and matching the local library only.
+  function songTitle(caption) {
+    const text = String(caption || '').trim();
+    const suffix = /(?:\s*\(([^()]*)\)|\s*\[([^\[\]]*)\])$/u.exec(text);
+    if (!suffix) return text;
+    const note = (suffix[1] || suffix[2] || '').toLocaleLowerCase().replace(/ё/g, 'е');
+    const description = /(?:^|[\s,])(?:снял[аи]?|сняли|снимаем|снимал[аи]?|выпустил[аи]?|выпустили)\s+(?:новый\s+|свой\s+)?клип(?:$|[\s,.!])/u;
+    const edition = /(?:ремикс|кавер|версия|акустик|концерт|remix|cover|version|live|acoustic|feat\.?|ft\.?)/iu;
+    if (!description.test(note) || edition.test(note)) return text;
+    return text.slice(0, suffix.index).trim() || text;
+  }
+  function localMatch(video, tracks) {
+    const key = value => String(value || '').normalize('NFC').toLowerCase()
+      .replace(/ё/g,'е').trim().replace(/\s+/g,' ');
+    const title = key(songTitle(video.title)), artist = key(video.artist);
+    if (!title || !artist || artist === 'youtube') return null;
+    const matches = tracks.filter(t => t.id !== 'demo' && key(t.artist) === artist &&
+      key(songTitle(t.title)) === title);
+    return matches.length === 1 ? matches[0] : null;
+  }
   const GAP = 5, epsilon = 1e-6;
   function splitRests(lines) {
     const rows = [];
@@ -24,7 +45,12 @@ window.NaBisWindows = (() => {
     let lo = 0, hi = rows.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (time >= rows[mid].at(-1)[2]) lo = mid + 1;
+      const end = rows[mid].at(-1)[2];
+      const gap = mid + 1 < rows.length ? rows[mid+1][0][1] - end : 0;
+      // Briefly leave the completed line in view through a breath. Never
+      // delay the next entrance or move the countdown at a long break.
+      const hold = gap >= GAP - epsilon ? 0 : Math.min(.2, Math.max(0, gap));
+      if (time >= end + hold) lo = mid + 1;
       else hi = mid;
     }
     const idx = lo;
@@ -130,21 +156,24 @@ window.NaBisWindows = (() => {
       context = new AudioContext({latencyHint: 'interactive'});
       output = context.createGain();
       output.connect(context.destination);
-      for (const source of [audio, voice]) context.createMediaElementSource(source).connect(output);
+      const backing = context.createMediaElementSource(audio);
+      backing.connect(output);
+      context.createMediaElementSource(voice).connect(output);
       context.resume().catch(failed);
       context.audioWorklet.addModule('/bass.js').then(() => {
         effect = new AudioWorkletNode(context, 'bass-contour', {outputChannelCount: [2]});
-        effect.connect(context.destination);
-        output.connect(effect);
-        output.disconnect(context.destination);
+        effect.connect(output);
+        backing.connect(effect);
+        backing.disconnect(output);
         effect.onprocessorerror = () => {
-          output.disconnect(effect);
-          output.connect(context.destination);
+          backing.disconnect(effect);
+          effect.disconnect();
+          backing.connect(output);
           effect = null;
           failed();
         };
       }).catch(failed);
     } catch { failed(); }
   }
-  return {draw, cueAt, splitRests, attach, balance};
+  return {draw, cueAt, splitRests, attach, balance, songTitle, localMatch};
 })();

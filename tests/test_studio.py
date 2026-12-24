@@ -1,4 +1,5 @@
 """Windows, provider and word-alignment regressions. All tests are offline."""
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,63 @@ class Studio(unittest.TestCase):
                 prepare.studio_source(Path("."), CLIP, True, Mock(), [])
             get.assert_not_called()
 
+    def test_studio_errors_distinguish_search_match_and_access_failures(self):
+        offline = audio.UserError("Нет ответа")
+        for replies, message in [
+            ([offline, offline], "Нет ответа от YouTube Music и SoundCloud"),
+            ([[], []], "не нашлось совпадения"),
+            ([offline, []], "Нет ответа от YouTube Music"),
+            ([[dict(EDITION, duration=110)], []], "другой длительности"),
+            ([[EDITION], []], "Студийная запись найдена. Тестовая ошибка доступа"),
+        ]:
+            with (self.subTest(message=message), patch("catalog.search", side_effect=replies),
+                  patch("catalog.download", side_effect=audio.UserError("Тестовая ошибка доступа"))):
+                with self.assertRaisesRegex(prepare.StudioUnavailable, message):
+                    prepare.studio_source(Path("."), CLIP, True, Mock(), [])
+
+    def test_studio_match_with_label_suffix_and_video_disabled(self):
+        item = videos._row("example0001", "Маяк", "Группа Север / СеверМедиа", 150)
+        row = dict(EDITION, artist="Группа Север", artists=["Группа Север"], title="Маяк",
+                   duration=150, service="yt", key="release0001")
+        silence = np.zeros((44100, 2), "f")
+        with (tempfile.TemporaryDirectory() as d,
+              patch("catalog.search", return_value=[row]) as search,
+              patch("catalog.download", return_value="fixture") as source,
+              patch("prepare.decode_original", return_value=silence),
+              patch("prepare.video_for") as video,
+              patch("catalog.get_lyrics", return_value=("", "")),
+              patch("audio_engine.separate", return_value=silence),
+              patch("audio_engine.encode") as encode,
+              patch("lyrics.build", return_value=([], "Test"))):
+            root = Path(d)
+            opts = {"studio": True, "video": False, "minus": False}
+            song = prepare.prepare(root, root / "out", item, {}, opts, Mock())
+            search.assert_called_once_with("Группа Север", "Маяк", "yt")
+            self.assertEqual(source.call_args.args[0], row)
+            self.assertEqual(encode.call_args_list[0].args[0], root / "out" / "music.mp3")
+            self.assertEqual(song["artist"], "Группа Север")
+            self.assertTrue(song["studio"])
+            video.assert_not_called()
+
+    def test_release_errors_are_distinct_and_hide_raw_service_output(self):
+        release = dict(EDITION, service="yt", key="release0001")
+        for error, expected in [
+            (b"HTTP Error 403: Forbidden (private detail)", "HTTP 403"),
+            (b"Sign in (private detail)", "ограничил доступ"),
+            (subprocess.TimeoutExpired("private detail", 1), "не ответил вовремя"),
+        ]:
+            with (self.subTest(expected=expected), tempfile.TemporaryDirectory() as d,
+                  patch("catalog.node_path", return_value="node"), patch("catalog.ffmpeg", return_value="ffmpeg"),
+                  patch("catalog.subprocess.run") as run):
+                if isinstance(error, bytes):
+                    run.return_value = Mock(returncode=1, stderr=error)
+                else:
+                    run.side_effect = error
+                with self.assertRaisesRegex(audio.UserError, expected) as raised:
+                    catalog.download(release, Path(d), "fixture")
+                self.assertIn("YouTube Music", str(raised.exception))
+                self.assertNotIn("private detail", str(raised.exception))
+
     def test_api_uses_studio_mode_by_default(self):
         with (tempfile.TemporaryDirectory() as d, patch.object(server, "TEMP", Path(d)),
               patch.dict(server.found, {"x": CLIP}), patch("server.start_job") as begin):
@@ -87,7 +145,7 @@ class Studio(unittest.TestCase):
 
     def test_choose_matching_time_and_ignore_namesake(self):
         record = dict(artistName=ARTIST, trackName=TITLE, duration=239, syncedLyrics="correct")
-        with patch("catalog.lrc_request") as call:
+        with patch("lyric_sources.genius", return_value=""), patch("catalog.lrc_request") as call:
             call.return_value.json.return_value = [
                 dict(record, duration=260, syncedLyrics="long"),
                 dict(record, artistName="Не тот", syncedLyrics="namesake"),

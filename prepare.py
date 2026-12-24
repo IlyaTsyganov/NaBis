@@ -17,6 +17,10 @@ import videos
 from audio_engine import LIMIT, SR, UserError
 
 
+class StudioUnavailable(UserError):
+    """No usable studio recording was identified for this selection."""
+
+
 def read_lyrics(path):
     if path.stat().st_size > 256000:
         raise UserError("Слишком большой файл с текстом. Нужен LRC или TXT до 256 КБ.")
@@ -70,8 +74,12 @@ def studio_source(work, item, fallback, report, notes):
     expected = item.get("duration") or 0
     seen = set()
     errors = []
+    unavailable = []
+    answered = False
+    wrong_length = False
 
     def candidates():
+        nonlocal answered, wrong_length
         if not selected_video and not reference:
             yield item
             if not fallback:
@@ -84,13 +92,16 @@ def studio_source(work, item, fallback, report, notes):
             try:
                 found = catalog.search(lead, simple, service)
             except UserError:
+                unavailable.append(catalog.SERVICES[service])
                 continue
+            answered = True
             for other in sorted(found, key=lambda x: abs(x["duration"] - expected) if expected else 0):
                 if not identify.same_recording(other, artist, title):
                     continue
                 # Some clips have intros and credits. Never accept a short sample.
                 tolerance = max(18, expected * .15) if selected_video else 2
                 if expected and abs(other["duration"] - expected) > tolerance:
+                    wrong_length = True
                     continue
                 if other["duration"] > 31:
                     yield other
@@ -117,12 +128,20 @@ def studio_source(work, item, fallback, report, notes):
             else:
                 notes.append("Первый источник недоступен. Подобрана другая публикация · " + source + ".")
         return path, mix, candidate
-    if errors and not selected_video:
-        raise UserError(errors[0])
-    raise UserError(
-        "Не удалось получить полную студийную запись. Уточни исполнителя и название "
-        "или добавь аудиофайл через «Свой файл»."
-    )
+    if errors:
+        if not selected_video:
+            raise UserError(errors[0])
+        raise StudioUnavailable("Студийная запись найдена. " + errors[0])
+    if not answered and unavailable:
+        raise StudioUnavailable("Нет ответа от " + " и ".join(unavailable)
+                                + ". Проверь подключение и повтори подготовку.")
+    if wrong_length:
+        reason = "Нашлись только записи другой длительности. Выбери другую версию песни."
+    else:
+        reason = f"В каталогах не нашлось совпадения для «{lead} — {simple}». Проверь исполнителя и название."
+    if unavailable:
+        reason += " Нет ответа от " + " и ".join(unavailable) + "."
+    raise StudioUnavailable(reason)
 
 
 def decode_original(path, work, item):
@@ -211,11 +230,19 @@ def prepare(work, dest, item, files, options, report):
     if files.get("lyrics"):
         text, origin = read_lyrics(files["lyrics"]), "Свой текст"
     same_file = background is not None and path == background
+    backing_picture = (ready and item.get("backing_video_id") and not background
+                       and options.get("backingVideo") is True)
     with ThreadPoolExecutor(2) as pool:
         words_task = video_task = None
-        if online and lead and title and lead != "Свой файл":
+        if backing_picture:
+            # Only obtain a separate visual stream for the user's local backing.
+            visual = {"service": "youtube", "key": item["backing_video_id"]}
+            video_task = pool.submit(catalog.download, visual, work, "backing-picture",
+                                     video=True, picture_only=True)
+        elif online and lead and title and lead != "Свой файл":
             if not text:
-                words_task = pool.submit(catalog.get_lyrics, item, lead, query_title, duration)
+                words_task = pool.submit(catalog.get_lyrics, item, lead, query_title, duration,
+                                         require_times=ready)
             if options.get("video", True) and not background and not youtube:
                 video_task = pool.submit(video_for, lead, query_title, duration, work, selected_clip)
         back = None
@@ -314,13 +341,19 @@ def prepare(work, dest, item, files, options, report):
                 isolated=vocal_ref is not None,
             )
         report(87, "Проверяю видеоряд")
-        if video_task:
+        if backing_picture:
+            report(88, "Получаю видеоряд без звука · YouTube")
+            try:
+                background = video_task.result()
+            except (UserError, OSError, ImportError):
+                notes.append("Видеоряд YouTube недоступен. Свой минус готов с динамическим фоном.")
+        elif video_task:
             background = video_task.result()
             if not background:
                 notes.append("Официальный клип не найден или недоступен. Включён динамический фон.")
     mapping = []
     if background:
-        if same_file or youtube:
+        if same_file or youtube or backing_picture:
             mapping = [[0, 0]]
         else:
             report(89, "Совмещаю клип со студийной версией")
@@ -362,6 +395,9 @@ def prepare(work, dest, item, files, options, report):
         "notes": notes,
         "video": mapping,
     }
+    if ready and item.get("backing_video_id"):
+        # This ID identifies the user's local instrumental, not the original clip.
+        song["backing_video_id"] = item["backing_video_id"]
     save(song, dest)
     return song
 

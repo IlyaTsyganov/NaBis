@@ -13,6 +13,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import requests
+import lyric_sources
 from audio_engine import LIMIT, UserError, ffmpeg
 
 SERVICES = {"yt": "YouTube Music", "sc": "SoundCloud"}
@@ -264,14 +265,17 @@ def download(item, folder, stem, video=False, *, picture_only=False):
     else:
         raise UserError("Неверная ссылка в каталоге.")
     base = str((folder / stem).absolute()).replace("%", "%%")
-    if service in external.CLIPS:
-        fmt = "b[height<=720]/bv[height<=720]+ba/b[height<=1080]" if not picture_only else "bv[height<=720]"
+    if picture_only:
+        if not video or service not in ("youtube", "yt", *external.CLIPS):
+            raise UserError("Нет отдельной видеодорожки.")
+        # Never fall back to a combined stream for background pictures.
+        fmt = "bv[height<=720][acodec=none]"
+    elif service in external.CLIPS:
+        fmt = "b[height<=720]/bv[height<=720]+ba/b[height<=1080]"
     elif service == "youtube":
         # "b" has both tracks in one file. A bv+ba merge would depend on
         # the exact same separate audio stream that may have just failed.
-        if picture_only:
-            fmt = "bv[height<=720]"
-        elif video:
+        if video:
             fmt = "b[height<=720]/b"
         else:
             fmt = "ba"
@@ -329,7 +333,7 @@ def download(item, folder, stem, video=False, *, picture_only=False):
     cmd.append(url)
     try:
         result = subprocess.run(
-            cmd, check=False, capture_output=True, timeout=210 if video else 150
+            cmd, check=False, capture_output=True, timeout=60 if picture_only else 210 if video else 150
         )
         if not result.returncode:
             for file in folder.glob(stem + ".*"):
@@ -346,6 +350,12 @@ def download(item, folder, stem, video=False, *, picture_only=False):
                     ".wav",
                 ):
                     return file
+        if service in SERVICES and result.returncode:
+            log = (result.stderr or b"").lower()
+            if b"http error 403" in log or b"403 forbidden" in log:
+                raise UserError(SERVICES[service] + " отказал в доступе к записи (HTTP 403).")
+            if b"sign in" in log or b"private video" in log:
+                raise UserError(SERVICES[service] + " ограничил доступ к записи.")
         if service == "youtube":
             log = result.stderr.lower()
             if not result.returncode:
@@ -364,6 +374,8 @@ def download(item, folder, stem, video=False, *, picture_only=False):
                 "YouTube не отдал звук ролика. Проверь доступ к видео или воспользуйся кнопкой «Свой файл»."
             )
     except subprocess.TimeoutExpired as exc:
+        if service in SERVICES:
+            raise UserError(SERVICES[service] + " не ответил вовремя. Повтори подготовку.") from exc
         if service == "youtube":
             raise UserError(
                 "YouTube не ответил вовремя. Повтори подготовку или выбери «Свой файл»."
@@ -374,10 +386,25 @@ def download(item, folder, stem, video=False, *, picture_only=False):
     )
 
 
-def get_lyrics(item, artist, title, duration):
+def get_lyrics(item, artist, title, duration, *, require_times=False):
+    # Genius is authoritative for the words. A matching LRC can still provide
+    # line times, without replacing the spelling or adding lines from another take.
+    primary = lyric_sources.genius(artist, title, AGENT)
+    text, source = _reference_lyrics(item, artist, title, duration, check_words=not primary)
+    if primary:
+        timed = lyric_sources.with_times(primary, text, duration)
+        if timed:
+            return timed, "Genius · метки строк из " + source
+        if not require_times:
+            return primary, "Genius"
+    return text, source
+
+
+def _reference_lyrics(item, artist, title, duration, *, check_words):
     import identify
 
     reference = {}
+    versions = set()
     try:
         lead, simple = identify.studio_names(artist, title)
         params = [{"track_name": title, "artist_name": artist},
@@ -388,16 +415,27 @@ def get_lyrics(item, artist, title, duration):
                 if not identify.same_recording({"artist": a, "title": t}, artist, title):
                     continue
                 diff = abs(float(row.get("duration") or 0) - duration)
-                if diff <= 4.5 and row.get("syncedLyrics"):
-                    reference.setdefault(row["syncedLyrics"], diff)
-                if diff <= max(12, duration * .06) and row.get("plainLyrics"):
-                    reference.setdefault(row["plainLyrics"], 100 + diff)
+                synced, plain = row.get("syncedLyrics"), row.get("plainLyrics")
+                if diff <= 4.5 and isinstance(synced, str) and synced.strip():
+                    reference[synced] = min(diff, reference.get(synced, float("inf")))
+                    if check_words:
+                        versions.add(synced)
+                elif check_words and diff <= 4.5 and isinstance(plain, str) and plain.strip():
+                    versions.add(plain)
+                if diff <= max(12, duration * .06) and isinstance(plain, str) and plain.strip():
+                    reference.setdefault(plain, 100 + diff)
             if reference and min(reference.values()) < .8:
                 break
     except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
         pass
+
+    def selected():
+        best = min(reference, key=reference.get)
+        checked = lyric_sources.consensus(best, versions)
+        return checked, "LRCLIB" if best == checked else "LRCLIB · сверка вариантов текста"
+
     if reference and min(reference.values()) < 100:
-        return min(reference, key=reference.get), "LRCLIB"
+        return selected()
     try:
         if item.get("service") == "yt":
             client = yt()
@@ -413,5 +451,5 @@ def get_lyrics(item, artist, title, duration):
         # Third-party APIs may change. Never log account tokens or lyric contents.
         print("Нет ответа от источника текста:", type(exc).__name__)
     if reference:
-        return min(reference, key=reference.get), "LRCLIB"
+        return selected()
     return "", ""

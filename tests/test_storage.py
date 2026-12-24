@@ -6,6 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import numpy as np
+
+import lyrics
 import prepare
 import server
 import storage
@@ -97,3 +100,35 @@ class Retention(unittest.TestCase):
             server.control(request, {"op": "delete", "id": uid})
             self.assertFalse((self.store.library / uid).exists())
             self.assertFalse(self.folder.exists())
+
+    def test_vocal_preview_requires_host_and_does_not_edit_the_song(self):
+        uid = self.track["id"]
+        rows = [[["В", .2, .5]], [["пути", 3., 3.6]]]
+        self.track.update(lines=rows, timing="LRCLIB + Whisper", vocal=True)
+        prepare.save(self.track, self.folder)
+        original = (self.folder / "song.json").read_bytes()
+        samples = np.zeros((64000, 1), dtype="f")
+        samples[48000:] = .2
+        req = Mock()
+        req.scope = {"server": ("127.0.0.1", 8765)}
+        req.client.host = "192.168.0.10"
+        with (
+            patch.object(server, "STORE", self.store),
+            patch.dict(server.songs, {uid: self.track}, clear=True),
+            patch("audio_engine.decode", return_value=samples) as decode,
+            patch("word_timing.emissions", return_value=np.zeros((200, 37))),
+        ):
+            with self.assertRaises(UserError):
+                server.preview_sync(req, {"id": uid})
+            req.client.host = "127.0.0.1"
+            preview = server.preview_sync(req, {"id": uid})
+            self.assertTrue(preview["changed"])
+            self.assertEqual(preview["text"], lyrics.lrc([[["В", 2.89, 3.], ["пути", 3., 3.6]]]))
+            self.assertEqual(self.track["lines"], rows)
+            self.assertEqual((self.folder / "song.json").read_bytes(), original)
+            self.assertFalse(list(self.store.input.iterdir()))
+            self.track["timing"] = "Свой LRC · метки слов"
+            with self.assertRaises(UserError):
+                server.preview_sync(req, {"id": uid})
+            decode.assert_called_once()
+            self.assertEqual(decode.call_args.args[0], self.folder / "vocal.mp3")

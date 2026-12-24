@@ -74,6 +74,15 @@ let options = pref.get('opts', {
   studio: true,
 });
 if (window.NaBisWindows) options.minus = false;
+// Earlier builds routed the main Prepare button to the local file picker.
+delete options.useReadyBacking;
+function backingLabel(track) {
+  if (!window.NaBisWindows || !track?.audio) return '';
+  if (track.audio.startsWith('Готовый минус') || track.audio === 'Свой минус') return 'Готовый минус';
+  if (track.audio.includes('Kim Vocal 2')) return 'Kim Vocal 2';
+  if (track.audio.includes('MDX-Net')) return 'MDX-Net';
+  return '';
+}
 const languages = {
   auto: 'Авто',
   ru: 'Русский',
@@ -206,6 +215,29 @@ function setIf(k, html) {
     $(k)._html = html;
   }
 }
+function videoJobCard(job) {
+  const win = window.NaBisWindows;
+  const title = win.songTitle(job.title);
+  const local = win.localMatch(job, data.tracks);
+  const canSing = !song && !display && !data.tv;
+  const fileLabel = canSing ? 'Выбрать файл и спеть' : 'Выбрать свой файл';
+  return `<div class="row"><div class="stretch">
+     <strong title="${esc(job.title)}">${esc(title)} · ${esc(job.artist)}</strong>
+     <p class="error">${esc(job.msg)}</p>
+     ${local ? `<button class="accent" data-act="play" data-id="${esc(local.id)}">Спеть из библиотеки${backingLabel(local) ? ' · ' + backingLabel(local) : ''}</button>` : ''}
+     ${flags.host ? `<button class="${local ? 'sub' : 'accent'}" data-act="recover" data-id="${esc(job.id)}">${fileLabel}</button>` : ''}
+     <button class="sub" data-videos="${esc(job.id)}">Другие ролики</button>
+   </div>${round('close', 'dismiss', 'Скрыть', job.id)}</div>`;
+}
+function libraryJobCard(job) {
+  const track = byId[job.trackId];
+  if (!track) return '';
+  return `<div class="row"><div class="stretch">
+     <strong>${esc(track.title)} · ${esc(track.artist)}</strong>
+     <p>${esc(job.msg)}</p>${keepButton(track)}
+   </div><button class="accent" data-act="play" data-id="${esc(track.id)}">${icon('play')}Спеть</button>
+   ${round('close', 'dismiss', 'Скрыть', job.id)}</div>`;
+}
 function render() {
   byId = Object.fromEntries(data.tracks.map((t) => [t.id, t]));
   if (song && byId[song.id]) {
@@ -221,7 +253,8 @@ function render() {
     'jobs',
     data.jobs
       .map(
-        (j) =>
+        (j) => j.trackId ? libraryJobCard(j) :
+          window.NaBisWindows && j.youtube && j.state === 'error' ? videoJobCard(j) :
           `<div class="row"><div class="stretch"><strong>${esc(j.title)} · ${esc(j.artist)}</strong><p class="${j.state === 'error' ? 'error' : ''}">${esc(j.msg)}</p>${j.state === 'done' ? keepButton(byId[j.id]) : ''}${j.state === 'error' && j.youtube ? `<button class="sub" data-videos="${j.id}">Другие ролики</button>` : ''}${j.state === 'error' && flags.host && j.youtube ? `<button class="sub" data-act="recover" data-id="${j.id}">Выбрать свой файл</button>` : ''}${['pending', 'working'].includes(j.state) ? `<div class="jobbar"><span style="width:${j.progress}%"></span></div>` : ''}</div>${j.state === 'done' ? `<button class="accent" data-act="play" data-id="${j.id}">${icon('play')}Спеть</button>` : j.state === 'working' ? j.progress + '%' : ''}${round('close', 'dismiss', 'Отменить или скрыть', j.id)}</div>`,
       )
       .join(''),
@@ -231,7 +264,7 @@ function render() {
     saved
       .map(
         (s) =>
-          `<div class="row track"><button class="disc" data-act="play" data-id="${s.id}" aria-label="Спеть ${esc(s.title)}">${icon('play')}</button>${name(s, (s.clip ? 'Клип' : 'Фон') + (s.text ? '' : ' · Без текста'), s.temporary ? `<div class="retention">До закрытия ${keepButton(s)}</div>` : '')}<time>${time(s.duration)}</time>${round('add', 'add', 'В очередь', s.id)}${round('dots', 'info', 'Подробнее', s.id)}</div>`,
+          `<div class="row track"><button class="disc" data-act="play" data-id="${s.id}" aria-label="Спеть ${esc(s.title)}">${icon('play')}</button>${name(s, [backingLabel(s), s.clip ? 'Клип' : 'Фон', s.text ? '' : 'Без текста'].filter(Boolean).join(' · '), s.temporary ? `<div class="retention">До закрытия ${keepButton(s)}</div>` : '')}<time>${time(s.duration)}</time>${round('add', 'add', 'В очередь', s.id)}${round('dots', 'info', 'Подробнее', s.id)}</div>`,
       )
       .join('') ||
       empty(
@@ -245,7 +278,7 @@ function render() {
     data.queue
       .map(
         (id, i) =>
-          `<div class="row"><span class="number">${i + 1}</span>${name(byId[id])}${round('close', 'remove', 'Убрать из очереди', id, i)}</div>`,
+          `<div class="row"><span class="number">${i + 1}</span>${name(byId[id], backingLabel(byId[id]))}${round('close', 'remove', 'Убрать из очереди', id, i)}</div>`,
       )
       .join('') ||
       empty('list', 'Очередь пуста', 'Нажми «+» у готовой песни, чтобы она прозвучала следующей.'),
@@ -366,11 +399,21 @@ click('options', () => {
     `<form class="stack" id="opts">
  ${check('onlineHints', 'Подсказки из интернета при вводе', pref.get('onlineHints', true))}
  ${check('studio', 'Для ссылок и роликов YouTube искать студийный звук отдельно', options.studio !== false)}
- ${window.NaBisWindows ? '<p>Голос и минус выделяются из одной записи. Поиск готового минуса отключён.</p>' : check('minus', 'Сначала искать готовый минус', options.minus)}${check('fallback', 'При ошибке искать ту же песню в другом сервисе', options.fallback !== false)}${check('video', 'Показывать клип, если доступен', options.video)}${check('queue', 'Добавлять готовые песни в очередь', options.queue)}${languagesHTML()}<p>В студийном режиме клип используется только для изображения. Если клип недоступен, появится динамический фон. Отключи студийный режим, чтобы взять звук прямо из выбранного ролика.</p><button class="accent">Сохранить</button></form>`,
+ ${window.NaBisWindows ? '<small>«Подготовить» автоматически отделяет вокал и создаёт минус из одной записи.</small>' : check('minus', 'Сначала искать готовый минус', options.minus)}
+ ${check('fallback', 'При ошибке искать ту же песню в другом сервисе', options.fallback !== false)}${check('video', 'Показывать клип, если доступен', options.video)}${check('queue', 'Добавлять готовые песни в очередь', options.queue)}${languagesHTML()}
+ ${typeof flags.backingFolder === 'string' ? `<details><summary>Свои минусовки · по желанию</summary><label><span>Папка с минусами</span>
+ <input name="backingFolder" value="${esc(flags.backingFolder)}" placeholder="Полный путь к папке на компьютере" autocomplete="off">
+ <small>Можно оставить пустой. Если подходящего минуса нет, программа подготовит его автоматически.</small></label></details>` : ''}
+ <button class="accent">Сохранить</button></form>`,
   );
-  $('opts').onsubmit = (e) => {
+  $('opts').onsubmit = guard(async (e) => {
     e.preventDefault();
     const d = new FormData(e.target);
+    if (d.has('backingFolder') && d.get('backingFolder') !== flags.backingFolder) {
+      const result = await api('backing-folder', { folder: d.get('backingFolder') });
+      flags.backingFolder = result.folder;
+      if (!e.target.isConnected) return;
+    }
     options = {
       studio: d.has('studio'),
       video: d.has('video'),
@@ -382,23 +425,31 @@ click('options', () => {
     pref.set('onlineHints', d.has('onlineHints'));
     pref.set('opts', options);
     dismiss();
-  };
+    $('matches').querySelectorAll('[data-video-mode]').forEach(updateVideoMode);
+  });
 });
+function updateVideoMode(el) {
+  el.textContent = options.studio !== false
+    ? 'Автоматическая подготовка минуса из студийной записи'
+    : 'Автоматическая подготовка минуса из звука ролика';
+}
 function fileInput(n, label, accept, req = false) {
   return `<label><span>${label}</span><input type="file" name="${n}" accept="${accept}" ${req ? 'required' : ''}></label>`;
 }
 click('upload', () => {
   const aud = '.wav,.flac,.mp3,.ogg,.m4a,.mp4,.webm,.aac,.aiff,.opus';
   const quick = window.NaBisWindows && !song && !display && !data.tv;
+  const credits = $('query').dataset;
+  const media = aud + ',.m4v,.mkv,.mov,.avi';
   modal(
     'Свой трек',
     `${quick ? `<button id="quickPick" class="accent">${icon('play')}Выбрать файл и спеть</button>
- <input hidden type="file" id="quickFile" accept="${aud},.m4v,.mkv,.mov,.avi">
+ <input hidden type="file" id="quickFile" accept="${media}">
  <p>Выбери запись с голосом. Когда минус и текст будут готовы, песня начнётся автоматически.</p>
  <details id="manualFiles"><summary>Свой текст, минус и другие настройки</summary>` : ''}
  <form class="stack" id="files">
- <div class="split"><label><span>Исполнитель</span><input name="artist" value="${esc($('query').dataset.artist || '')}" maxlength="120"></label><label><span>Название</span><input name="title" value="${esc($('query').dataset.title || '')}" maxlength="140"></label></div>
- ${fileInput('audio', 'Запись с вокалом · аудио или видео', aud + ',.m4v,.mkv,.mov,.avi', true)}
+ <div class="split"><label><span>Исполнитель</span><input name="artist" value="${esc(credits.artist || '')}" maxlength="120"></label><label><span>Название</span><input name="title" value="${esc(credits.title || '')}" maxlength="140"></label></div>
+ ${fileInput('audio', 'Запись с вокалом · аудио или видео', media, true)}
  <small>Если загрузишь ролик, звук пойдёт на разделение, а изображение останется фоном.</small>
  ${check('ready', 'Это уже минус')}
  ${fileInput('lyrics', 'Текст с метками LRC или обычный TXT · по желанию', '.lrc,.txt')}
@@ -421,11 +472,17 @@ click('upload', () => {
       button.disabled = true;
       const body = new FormData();
       body.append('audio', file);
+      if (picker.dataset.recover) {
+        body.append('artist', $('files').elements.artist.value);
+        body.append('title', $('files').elements.title.value);
+        body.append('clipJob', picker.dataset.recover);
+      }
       try {
         const job = await api('upload', body);
         if ($('quickFile') !== picker) return;
         quickStart = {id: job.id, version};
         dismiss();
+        if (picker.dataset.recover) await command('dismiss', picker.dataset.recover).catch(() => {});
         await poll();
         $('working').scrollIntoView({block: 'nearest'});
         notify('Готовлю песню');
@@ -458,6 +515,7 @@ function trackQuery(track) {
 function siteLinks(query) {
   const q = encodeURIComponent(query.trim());
   const sites = [
+    ['Genius', 'https://genius.com/', 'search?q='],
     ['VK Видео', 'https://vkvideo.ru/', '?q='],
     ['RUTUBE', 'https://rutube.ru/', 'search/?query='],
     ['Spotify', 'https://open.spotify.com/', 'search/'],
@@ -474,18 +532,19 @@ function openSites(query) {
   modal('Другие сайты',
     (query ? `<p>Искать «${esc(query)}»</p>` : '<p>Выбери сайт или сначала введи название песни.</p>') +
     siteLinks(query) +
-    '<p>Чтобы подготовить караоке, скопируй ссылку на один трек или клип и вставь её в поиск «На бис». Для SoundCloud введи название и выбери источник под строкой поиска.</p>');
+    '<p>На Genius можно сверить слова песни. Чтобы подготовить караоке, вставь в поиск «На бис» ссылку на трек или клип. Для SoundCloud введи название и выбери источник под строкой поиска.</p>');
 }
 
 click('help', () =>
   modal(
     'Как петь',
     `<p>1. Введи название, имя исполнителя или несколько слов подряд. Для обычного YouTube выбери «YouTube» под поиском или вставь ссылку на один ролик. Выбери подсказку или нажми «Найти». Режим «Все источники» проверяет доступные сервисы. Сверь исполнителя, источник и длительность. Если песня уже есть в «Моих песнях», можно петь сразу.</p>
+<p>У ролика YouTube нажми «Подготовить». Программа сама подготовит минус. Отдельный файл минуса не нужен.</p>
 <p>«Другие сайты» откроет поиск в браузере. Вставь прямую ссылку на трек из Apple Music или Spotify либо на клип из VK Видео, RUTUBE или YouTube. Для караоке программа отдельно подберёт доступную студийную запись.</p>
 <p>2. Нажми «Подготовить». Пока программа открыта, песню можно повторять. Чтобы оставить её на следующий раз, отметь «Сохранить после подготовки» или нажми «Сохранить» у готовой песни.</p>
 <p>3. Нажми ▶ у готового трека. В плеере можно сдвигать отдельно текст и видео. Кнопка «+» добавляет трек в очередь.</p>
 <p>4. Для телевизора открой «Подключить устройство» на компьютере. На ТВ открой показанный адрес и нажми «Экран ТВ». Теперь с телефона можно выбирать песни.</p>
-<p>Используй музыку и видео, на обработку которых у тебя есть разрешение. По умолчанию для ролика YouTube подбирается отдельный студийный трек. Его можно заменить звуком ролика в параметрах.</p>`,
+<p>Используй музыку и видео, на обработку которых у тебя есть разрешение.</p>`,
   ),
 );
 
@@ -522,13 +581,15 @@ async function info(id) {
   const t = await api('track/' + id);
   modal(
     t.title,
-    `<h3>${esc(t.artist)}</h3><p>${esc(t.source)} · ${time(t.duration)}<br>${esc(t.audio)}<br>${t.video.length ? 'Клип без звука' : 'Динамический фон'}<br>${esc(t.timing)}</p>
+    `<h3>${esc(t.artist)}</h3><p>${esc(t.source)} · ${time(t.duration)}<br>${esc(t.audio)}<br>${t.video.length ? 'Клип без звука' : 'Динамический фон'}</p>
+ <p>Текст и время — ${esc(t.timing)}</p>
  ${t.uploader ? '<p>Публикация · ' + esc(t.uploader) + '</p>' : ''}
  ${id === 'demo' ? '' : t.vocal ? '<p>В плеере можно добавить голос ползунком «Вокал». Начальная громкость — 0%.</p>' : '<p>Отдельного вокала нет. Для его регулировки подготовь песню заново из записи с голосом.</p>'}
  ${t.temporary ? '<p>Песня доступна до закрытия программы.</p><button class="accent" id="saveInInfo">Сохранить песню</button>' : ''}
  ${t.notes.map((n) => `<p>${esc(n)}</p>`).join('')}
  ${id === 'demo' ? '' : '<div><small>Найти эту песню на других сайтах</small>' + siteLinks(trackQuery(t)) + '</div>'}
  ${t.lines.length ? `<a class="btn" href="/media/${id}/words.lrc" download>Сохранить текст LRC</a>` : ''}
+ ${flags.host && t.vocal && t.lines.length && t.timing?.includes('Whisper') ? '<button id="syncWords">Сверить с вокалом</button>' : ''}
  ${flags.host ? '<button id="editText">Изменить текст и время</button><button class="danger" id="delete">Удалить песню</button>' : ''}`,
   );
   if (t.temporary)
@@ -537,11 +598,10 @@ async function info(id) {
       dismiss();
     });
   if (!flags.host) return;
-  click('editText', async () => {
-    const text = await (await fetch('/media/' + id + '/words.lrc')).text();
+  function editWords(text, preview = false) {
     modal(
-      'Текст и время',
-      `<p>В квадратных скобках — начало строки, в угловых — границы слов. Можно вставить свой LRC целиком.</p>
+      preview ? 'Сверка с вокалом' : 'Текст и время',
+      `<p>${preview ? 'Метки уточнены по отдельной дорожке голоса. Нажми «Сохранить», чтобы применить их, или закрой окно, чтобы оставить прежние.' : 'В квадратных скобках — начало строки, в угловых — границы слов. Можно вставить свой LRC целиком.'}</p>
   <textarea id="words" spellcheck="false" aria-label="Метки LRC" placeholder="[00:01.00]Первая строка"></textarea>
   <button id="saveWords" class="accent">Сохранить</button>`,
     );
@@ -556,6 +616,25 @@ async function info(id) {
       await poll();
       notify(t.temporary ? 'Текст обновлён до закрытия программы' : 'Текст сохранён');
     });
+  }
+  click('editText', async () => {
+    const button = $('editText');
+    const text = await (await fetch('/media/' + id + '/words.lrc')).text();
+    if (button.isConnected) editWords(text);
+  });
+  if ($('syncWords')) click('syncWords', async () => {
+    const button = $('syncWords');
+    button.disabled = true;
+    button.textContent = 'Сверяю слова с вокалом…';
+    try {
+      const result = await api('lyrics-sync', { id });
+      if (!button.isConnected) return;
+      if (result.changed) editWords(result.text, true);
+      else notify('Уверенных поправок нет. Метки остались прежними.');
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Сверить с вокалом';
+    }
   });
   click('delete', () => {
     modal(
@@ -582,21 +661,33 @@ main.addEventListener(
       const job = data.jobs.find((x) => x.id === id);
       if (job) {
         $('upload').click();
-        if ($('manualFiles')) $('manualFiles').open = true;
         $('files').elements.artist.value = job.artist;
-        $('files').elements.title.value = job.title;
+        $('files').elements.title.value = window.NaBisWindows?.songTitle(job.title) || job.title;
+        if (job.missingClip) {
+          const link = document.createElement('input');
+          link.type = 'hidden';
+          link.name = 'clipJob';
+          link.value = job.id;
+          $('files').append(link);
+          $('files').elements.online.checked = false;
+        }
+        if ($('quickFile')) {
+          $('quickFile').dataset.recover = job.id;
+          $('quickPick').click();
+        }
       }
       return;
     }
     if (act === 'prepare') {
       b.disabled = true;
       try {
-        await api('prepare', { ...options, id, save: $('keepTrack').checked });
+        const result = await api('prepare', { ...options, id, save: $('keepTrack').checked });
+        if (!b.isConnected) return;
         $('keepTrack').checked = false;
         $('results').hidden = true;
         main.classList.remove('hasResults');
         await poll();
-        notify('Подготовка началась');
+        notify(result.trackId ? 'Готовый минус найден в библиотеке' : 'Подготовка началась');
       } finally {
         b.disabled = false;
       }
