@@ -20,7 +20,7 @@ public final class MainActivity extends Activity {
     static final int LIME=0xffd3fc6a, BG=0xff111114, DIM=0xffbab8c6;
     static final int AUDIO=11, LYRICS=12, PERMISSION=14;
     final Handler handler=new Handler(Looper.getMainLooper());
-    Typeface face;
+    Typeface face, bold;
     boolean tv, reduce=true, preparing, picker;
     String name="", selected="", words="", info="";
     Uri audioUri;
@@ -46,7 +46,8 @@ public final class MainActivity extends Activity {
         tv=(getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK)==Configuration.UI_MODE_TYPE_TELEVISION
             || getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)
             || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
-        face=Typeface.createFromAsset(getAssets(),"Manrope.ttf");
+        face=new Typeface.Builder(getAssets(),"Manrope.ttf").setFontVariationSettings("'wght' 540").setWeight(540).build();
+        bold=new Typeface.Builder(getAssets(),"Manrope.ttf").setFontVariationSettings("'wght' 790").setWeight(790).build();
         saved=getSharedPreferences("library",MODE_PRIVATE);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         File[] cache=getCacheDir().listFiles();
@@ -63,7 +64,7 @@ public final class MainActivity extends Activity {
     }
     TextView label(String t,int size,int color) {
         TextView v=new TextView(this);
-        v.setText(t); v.setTypeface(face,size>=20?Typeface.BOLD:Typeface.NORMAL);
+        v.setText(t); v.setTypeface(size>=20?bold:face);
         v.setTextSize(size); v.setTextColor(color); v.setPadding(0,dp(3),0,dp(5));
         return v;
     }
@@ -82,7 +83,7 @@ public final class MainActivity extends Activity {
     }
     Button button(String t,boolean accent,Runnable action) {
         Button b=new Button(this);
-        b.setAllCaps(false); b.setText(t); b.setTypeface(face,Typeface.BOLD);
+        b.setAllCaps(false); b.setText(t); b.setTypeface(bold);
         b.setTextSize(tv?18:16); b.setMinHeight(dp(tv?50:54)); b.setMinimumWidth(0);
         b.setPadding(dp(12),dp(6),dp(12),dp(6));
         b.setFocusable(true);
@@ -106,7 +107,13 @@ public final class MainActivity extends Activity {
         layout.setPadding(pad,tv?dp(30):dp(40),pad,tv?dp(26):dp(34));
         layout.setOrientation(tv?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         LinearLayout head=column();
-        head.addView(label("на бис",tv?36:30,LIME));
+        TextView brand=label("на бис",tv?36:30,LIME);
+        android.graphics.drawable.Drawable mark=getDrawable(getApplicationInfo().icon);
+        mark.setBounds(0,0,dp(tv?52:44),dp(tv?52:44));
+        brand.setCompoundDrawables(mark,null,null,null);
+        brand.setCompoundDrawablePadding(dp(6));
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(brand);
         TextView main=label(title,tv?28:23,Color.WHITE);
         main.setMaxLines(3);
         head.addView(main);
@@ -331,7 +338,10 @@ public final class MainActivity extends Activity {
             immersive();
             toggle();
             handler.post(tick);
-        } catch(Exception e) { leave(); message("Не удалось воспроизвести файл. Проверь доступ и формат записи."); }
+        } catch(Exception e) {
+            android.util.Log.e("NaBis","Playback failed: "+e.getClass().getSimpleName());
+            leave(); message("Не удалось воспроизвести файл. Проверь доступ и формат записи.");
+        }
     }
     void touchPanel(FrameLayout box) {
         LinearLayout controls=column(); controls.setPadding(dp(12),0,dp(12),dp(10));

@@ -3,10 +3,10 @@ set -euo pipefail
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/35.0.0:$PATH"
 mkdir -p screens
 if [[ "$1" == tv ]]; then
-  image="system-images;android-36;android-tv;x86_64"
+  image="system-images;android-30;android-tv;x86"
   profile="tv_1080p"
 else
-  image="system-images;android-34;google_apis;x86_64"
+  image="system-images;android-30;default;x86_64"
   profile="pixel_4"
 fi
 sudo setfacl -m "u:$USER:rw" /dev/kvm
@@ -15,12 +15,14 @@ export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
 mkdir -p "$ANDROID_AVD_HOME"
 echo no | avdmanager create avd --name test --package "$image" --device "$profile" --path "$ANDROID_AVD_HOME/test.avd"
 test -f "$ANDROID_AVD_HOME/test.avd/config.ini"
+sed -i '/^disk.dataPartition.size/d' "$ANDROID_AVD_HOME/test.avd/config.ini"
+echo 'disk.dataPartition.size=1536M' >> "$ANDROID_AVD_HOME/test.avd/config.ini"
 printf 'avd.ini.encoding=UTF-8\npath=%s/test.avd\ntarget=%s\n' "$ANDROID_AVD_HOME" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/test.ini"
 emulator -list-avds | grep -x test
 echo "Starting $profile"
-emulator -avd test -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader -camera-back none > "$RUNNER_TEMP/avd.log" 2>&1 &
+emulator -avd test -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader -camera-back none -partition-size 1536 -no-metrics > "$RUNNER_TEMP/avd.log" 2>&1 &
 emu=$!
-trap 'tail -20 "$RUNNER_TEMP/avd.log"; timeout 5 adb logcat -d -s AndroidRuntime:E | tail -40 || true; timeout 5 adb emu kill || true' EXIT
+trap 'tail -20 "$RUNNER_TEMP/avd.log"; timeout 5 adb logcat -d -s AndroidRuntime:E NaBis:E MediaPlayer:E | tail -40 || true; timeout 5 adb emu kill || true' EXIT
 python3 tools/android.py
 keytool -genkeypair -alias test -keystore "$RUNNER_TEMP/test.p12" -storepass testonly -keyalg RSA -validity 1 -dname CN=Test
 apksigner sign --ks "$RUNNER_TEMP/test.p12" --ks-pass pass:testonly dist/unsigned.apk
@@ -32,14 +34,21 @@ done
 echo "Verifying device"
 timeout 6 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
-timeout 50 adb install -r dist/unsigned.apk
+timeout 60 adb install --no-incremental -r dist/unsigned.apk
+adb shell settings put global window_animation_scale 0
+adb shell settings put global transition_animation_scale 0
+adb shell settings put global animator_duration_scale 0
+sleep 4
 echo "Checking interface"
 adb shell am start -W -n io.github.ilyatsyganov.nabis/.MainActivity
 snap() {
-  sleep .5
+  sleep 1.5
+  for n in 1 2 3; do
+    adb shell uiautomator dump "/sdcard/$1.xml" || true
+    if adb exec-out cat "/sdcard/$1.xml" > "screens/$1.xml" && grep -q 'io.github.ilyatsyganov.nabis' "screens/$1.xml"; then break; fi
+    sleep 1
+  done
   adb exec-out screencap -p > "screens/$1.png"
-  adb shell uiautomator dump /sdcard/view.xml >/dev/null
-  adb exec-out cat /sdcard/view.xml > "screens/$1.xml"
   python3 -c 'import sys,xml.etree.ElementTree as ET; print([(e.get("text"),e.get("content-desc"),e.get("focused")) for e in ET.parse(sys.argv[1]).iter("node") if e.get("text") or e.get("content-desc")])' "screens/$1.xml"
 }
 key() { adb shell input keyevent "KEYCODE_$1"; sleep 0.3; }
@@ -62,7 +71,7 @@ key DPAD_RIGHT
 snap paused
 grep -q 'Караоке · пауза' screens/paused.xml
 key DPAD_LEFT
-key MEDIA_PLAY_PAUSE
+key DPAD_CENTER
 snap resumed
 grep -q 'Караоке · воспроизведение' screens/resumed.xml
 key BACK

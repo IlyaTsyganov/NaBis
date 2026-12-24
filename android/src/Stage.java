@@ -20,7 +20,7 @@ final class Stage extends View {
         super(host);
         owner=host;
         this.timeline=timeline;
-        face=Typeface.create(host.face,Typeface.BOLD);
+        face=host.bold;
         paint.setTypeface(face);
         paint.setTextAlign(Paint.Align.CENTER);
         setKeepScreenOn(true);
