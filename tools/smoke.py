@@ -35,19 +35,22 @@ with tempfile.TemporaryDirectory() as home:
                           stdin=subprocess.PIPE, env=env) as proc:
         try:
             url = f"http://127.0.0.1:{port}"
-            for attempt in range(80):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            for attempt in range(160):
                 if proc.poll() is not None:
                     raise RuntimeError(f"server exited {proc.returncode}")
                 try:
-                    status = json.load(urllib.request.urlopen(url + "/api/init", timeout=2))
+                    status = json.load(opener.open(url + "/api/init", timeout=2))
                     break
-                except OSError:
+                except OSError as exc:
+                    if attempt in (20, 100):
+                        print(type(exc).__name__, str(exc)[:180], flush=True)
                     time.sleep(.25)
             else:
                 raise TimeoutError("server not ready")
             assert status["host"] and set(status["services"]) == {"auto", "youtube", "yt", "sc"}
             for path in ("/", "/main.js", "/search.js", "/style.css", "/Manrope.ttf"):
-                assert urllib.request.urlopen(url + path, timeout=4).read()
+                assert opener.open(url + path, timeout=4).read()
             print("Local server OK", status["services"])
         finally:
             proc.stdin.close()

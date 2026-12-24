@@ -83,7 +83,17 @@
  <canvas id="sky" width="1000" height="600"></canvas>
  <video id="film" playsinline muted preload="auto" hidden></video>
  <div id="dimming"></div>
- <div id="cue"><div id="counter"></div><div id="current"></div><div id="wordLine"><div></div></div><div id="upcoming"></div></div>
+ <div id="cue">
+  <div id="counter">
+   <svg id="countRing" aria-hidden="true" viewBox="0 0 64 64">
+    <circle cx="32" cy="32" r="29" stroke="#ffffff40" />
+    <circle id="countArc" cx="32" cy="32" r="29" pathLength="1" stroke="currentColor"
+      stroke-linecap="round" stroke-dasharray="1" transform="rotate(-90 32 32)" />
+   </svg>
+   <span id="countText"></span>
+  </div>
+  <div id="current"></div><div id="wordLine"><div></div></div><div id="upcoming"></div>
+ </div>
  <div id="waiting" hidden><div class="brand"><img src="/logo.svg" alt="">на бис</div><h2>Экран подключён</h2><p>Выбери песню на телефоне или компьютере.</p></div>
  <div class="hud top">
   <button class="round glass" data-icon="down" id="min" aria-label="Свернуть"></button>
@@ -108,6 +118,7 @@
    <div><button class="round" id="tune" data-icon="settings" aria-label="Синхронизация"></button><button class="round" data-icon="expand" id="full" aria-label="На весь экран"></button></div>
   </div>
  </div>
+ <div id="songProgress" aria-hidden="true" hidden><div></div></div>
  <button id="resume" class="accent" hidden data-icon="play">Начать воспроизведение</button>
 </section>
 <audio id="sound" preload="auto"></audio>

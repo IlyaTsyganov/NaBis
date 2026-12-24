@@ -688,6 +688,7 @@ function enterPlayer() {
   $('endTV').hidden = !display;
   $('waiting').hidden = !!song;
   $('cue').hidden = !song;
+  $('songProgress').hidden = !song;
   $('min').hidden = display;
   player.querySelector('.bottom').hidden = !song;
   if (!song) {
@@ -1017,16 +1018,15 @@ film.onerror = () => {
   }
 };
 
-function fit(el, w) {
-  el.style.fontSize = '';
-  if (!el.textContent) return;
-  const natural = el.getBoundingClientRect().width;
-  if (natural > w) el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * w) / natural + 'px';
-}
 function layoutCue() {
-  const current = $('current');
-  fit(current, innerWidth * 0.9);
-  fit($('upcoming'), innerWidth * 0.86);
+  const current = $('current'), next = $('upcoming');
+  current.style.fontSize = next.style.fontSize = '';
+  const widest = Math.max(current.getBoundingClientRect().width, next.getBoundingClientRect().width);
+  const limit = innerWidth * 0.9;
+  if (widest > limit) {
+    const size = parseFloat(getComputedStyle(current).fontSize) * limit / widest;
+    current.style.fontSize = next.style.fontSize = size + 'px';
+  }
   const box = current.getBoundingClientRect();
   totalWidth = box.width || 1;
   widths = spans.map((s) => {
@@ -1036,8 +1036,32 @@ function layoutCue() {
   // Both layers use the same origin and pixel width, including on narrow screens.
   $('wordLine').style.width = totalWidth + 'px';
 }
+const MIN_REST = 5;
+function countIn(rows, idx, now) {
+  const row = rows[idx];
+  for (let i = 0; i < row.length; i++) {
+    const until = row[i][1] - now;
+    if (until <= 0) continue;
+    const previous = i ? row[i - 1] : rows[idx - 1]?.at(-1);
+    const start = previous ? previous[2] : 0;
+    const gap = row[i][1] - start;
+    if (now < start || gap < MIN_REST - 1e-6) return null;
+    return { seconds: Math.ceil(until), fraction: until / gap };
+  }
+  return null;
+}
+function showCounter(rest, label = '') {
+  const text = rest ? String(rest.seconds) : label;
+  const counter = $('counter');
+  if ($('countText').textContent !== text) $('countText').textContent = text;
+  counter.classList.toggle('counting', !!rest);
+  counter.classList.toggle('threeDigits', !!rest && rest.seconds >= 100);
+  if (rest) $('countArc').setAttribute('stroke-dashoffset', 1 - rest.fraction);
+}
 function drawCue(t) {
   if (!song) return;
+  const progress = song.duration > 0 ? clamp(t / song.duration, 0, 1) : 0;
+  $('songProgress').firstElementChild.style.transform = 'scaleX(' + progress + ')';
   const rows = song.lines;
   let now = t + lyricsShift;
   if (!rows.length) {
@@ -1045,7 +1069,7 @@ function drawCue(t) {
       lineIndex = -2;
       $('current').textContent = song.title;
       $('upcoming').textContent = song.artist;
-      $('counter').textContent = 'ИНСТРУМЕНТАЛ';
+      showCounter(null, 'ИНСТРУМЕНТАЛ');
       $('wordLine').hidden = true;
       spans = [];
       layoutCue();
@@ -1061,12 +1085,13 @@ function drawCue(t) {
   }
   let idx = Math.max(0, lo - 1),
     row = rows[idx];
-  if (now > row[row.length - 1][2] + 0.16 && idx + 1 < rows.length) {
+  const finish = row.at(-1)[2];
+  const hold = rows[idx + 1]?.[0][1] - finish >= MIN_REST - 1e-6 ? 0 : .16;
+  if (now >= finish + hold && idx + 1 < rows.length) {
     idx++;
     row = rows[idx];
   }
-  const until = row[0][1] - now,
-    end = now > row[row.length - 1][2] + 0.75 && idx === rows.length - 1;
+  const end = now > row[row.length - 1][2] + 0.75 && idx === rows.length - 1;
   const displayIndex = end ? -3 : idx;
   if (displayIndex !== lineIndex) {
     lineIndex = displayIndex;
@@ -1088,13 +1113,7 @@ function drawCue(t) {
       });
     layoutCue();
   }
-  $('counter').textContent = end
-    ? ''
-    : until > 3.1
-      ? (idx ? 'ПРОИГРЫШ' : 'ВСТУПЛЕНИЕ') + '  ·  ' + time(Math.ceil(until))
-      : until > 0.05 && (!idx || row[0][1] - rows[idx - 1].at(-1)[2] >= 1.6)
-        ? String(Math.ceil(until))
-        : '';
+  showCounter(end ? null : countIn(rows, idx, now));
   if (end) return;
   let pos = 0;
   row.forEach(([w, start, end], i) => {

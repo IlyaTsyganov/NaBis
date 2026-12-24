@@ -695,12 +695,15 @@ if __name__ == "__main__":
             server.should_exit = True
 
         threading.Thread(target=watch_launcher, daemon=True).start()
-    if not args.no_browser:
+    if args.desktop or not args.no_browser:
 
         def launch():
             for _ in range(80):
                 if server.started:
-                    webbrowser.open(url)
+                    if args.desktop:
+                        print("NABIS_READY", flush=True)
+                    else:
+                        webbrowser.open(url)
                     return
                 time.sleep(0.1)
 

@@ -1160,22 +1160,17 @@ body.playing {
 }
 #current,
 #upcoming {
+  width: max-content;
+  font-size: min(6.7vw, 10vh);
   font-weight: 800;
   letter-spacing: -0.032em;
   word-spacing: 0.064em;
   white-space: pre;
   line-height: 1.28;
-}
-#current {
-  font-size: min(6.7vw, 10vh);
   color: #fff;
 }
 #upcoming {
   margin-top: 2.5vh;
-  font-size: min(3.2vw, 5.1vh);
-  font-weight: 660;
-  color: #e3def3;
-  opacity: 0.76;
   min-height: 1.3em;
 }
 #current > span {
@@ -1210,13 +1205,49 @@ body.playing {
   transform-origin: left center;
   box-shadow: 0 0 15px #cbfc8d;
 }
+#songProgress {
+  position: absolute;
+  inset: auto 0 0;
+  height: clamp(4px, .75vh, 12px);
+  background: #ffffff40;
+  pointer-events: none;
+  z-index: 3;
+}
+#songProgress div {
+  height: 100%;
+  background: var(--lime);
+  transform-origin: left center;
+  transform: scaleX(0);
+}
 #counter {
+  position: relative;
+  display: grid;
+  place-items: center;
   color: var(--lime);
-  height: min(5.5vh, 52px);
+  height: min(9vh, 14vw);
+  margin-bottom: 1.2vh;
   font-size: min(4vw, 2.4vh);
   font-variant-numeric: tabular-nums;
   font-weight: 800;
   letter-spacing: 0.04em;
+}
+#countRing { display: none; }
+#counter.counting {
+  aspect-ratio: 1;
+  font-size: min(3.9vh, 6vw);
+  letter-spacing: 0;
+  background: #08091a80;
+  border-radius: 50%;
+}
+#counter.counting.threeDigits { font-size: min(3.1vh, 4.8vw); }
+.counting #countRing {
+  display: block;
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  fill: none;
+  stroke-width: 4;
 }
 .hud {
   position: absolute;
@@ -1707,20 +1738,15 @@ input[type='range']::-moz-range-progress {
   .hud .stretch strong {
     font-size: 15px;
   }
-  #current {
-    font-size: 9vw;
-  }
+  #current,
   #upcoming {
-    font-size: 5.7vw;
+    font-size: 9vw;
   }
   #cue {
     padding: 0 2vw;
   }
   .hasClip #cue {
     top: 59%;
-  }
-  #counter {
-    height: 40px;
   }
 }
 @media (max-height: 500px) and (orientation: landscape) {

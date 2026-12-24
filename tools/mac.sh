@@ -37,10 +37,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>160</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSLocalNetworkUsageDescription</key><string>Подключение телефона и телевизора к домашнему караоке.</string>
 </dict></plist>
 PLIST
-xcrun swiftc -O -framework AppKit -target arm64-apple-macos15.0 tools/mac.swift -o "$app/Contents/MacOS/NaBis"
+xcrun swiftc -O -framework AppKit -framework WebKit -target arm64-apple-macos15.0 tools/mac.swift -o "$app/Contents/MacOS/NaBis"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
 ln -s /Applications "$volume/Applications"
@@ -52,4 +53,6 @@ trap 'hdiutil detach "$tmp/mounted"' EXIT
 mounted="$tmp/mounted/NaBis.app/Contents/Resources"
 cd "$tmp"
 "$mounted/runtime/bin/python3.12" -E -s -B -X utf8 "$mounted/app/smoke.py"
+NABIS_HOME="$tmp/test-home" "$tmp/mounted/NaBis.app/Contents/MacOS/NaBis" --self-test | tee "$tmp/ui.log"
+grep -q NABIS_GUI_OK "$tmp/ui.log"
 shasum -a 256 "$dmg"
