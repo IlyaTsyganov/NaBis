@@ -28,18 +28,25 @@ codesign --force --sign - --timestamp=none "$tmp/sim/NaBis.app"
 xcrun simctl bootstatus "$id" -b
 xcrun simctl install "$id" "$tmp/sim/NaBis.app"
 bundle=io.github.ilyatsyganov.nabis
+data=$(xcrun simctl get_app_container "$id" "$bundle" data)
 check_screen() {
   name="$1"
-  expected="$2"
-  shift 2
+  shift
   xcrun simctl launch "$id" "$bundle" "$@"
   sleep 6
   xcrun simctl io "$id" screenshot "$tmp/$name.png"
-  sips -Z 900 "$tmp/$name.png" --out "dist/$name.png"
-  sips -g pixelHeight -g pixelWidth "$tmp/$name.png"
+  # simctl can capture the raw panel in portrait independent of scene orientation.
+  if [[ "$name" != library ]]; then
+    test "$(cat "$data/Documents/stage.txt")" = "$name"
+  fi
+  if [[ "$name" == landscape ]] && sips -g pixelWidth "$tmp/$name.png" | grep -q 'pixelWidth: 1290'; then
+    sips -r 270 "$tmp/$name.png" --out "$tmp/rotated.png"
+    sips -Z 900 "$tmp/rotated.png" --out "dist/$name.png"
+  else
+    sips -Z 900 "$tmp/$name.png" --out "dist/$name.png"
+  fi
   xcrun simctl terminate "$id" "$bundle"
-  sips -g pixelWidth "$tmp/$name.png" | grep -q "pixelWidth: $expected"
 }
-check_screen library 1290
-check_screen portrait 1290 --demo-test
-check_screen landscape 2796 --demo-test --landscape-test
+check_screen library
+check_screen portrait --demo-test
+check_screen landscape --demo-test --landscape-test

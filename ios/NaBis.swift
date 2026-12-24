@@ -320,7 +320,7 @@ struct Lyrics: View {
 
 struct Stage: View {
     @ObservedObject var p:Player
-    private let ticks=Timer.publish(every:1.0/60,on:.main,in:.common).autoconnect()
+    @State private var ticks=Timer.publish(every:1.0/60,on:.main,in:.common).autoconnect()
     func clock(_ t:Double) -> String {
         String(format:"%d:%02d",Int(t)/60,Int(t)%60)
     }
@@ -359,14 +359,24 @@ struct Stage: View {
             .foregroundStyle(.white)
             .padding(.horizontal,20)
             .frame(width:geo.size.width,height:geo.size.height)
+            #if targetEnvironment(simulator)
+            .onChange(of:geo.size,initial:true) { _,size in
+                guard CommandLine.arguments.contains("--demo-test") else {return}
+                let orientation=size.width>size.height ? "landscape" : "portrait"
+                try? orientation.write(to:URL.documentsDirectory.appending(path:"stage.txt"),atomically:true,encoding:.utf8)
+            }
+            #endif
         }
-        .overlay(alignment:.bottom) {
-            GeometryReader { geo in
-                ZStack(alignment:.leading) {
-                    Rectangle().fill(.white.opacity(0.22))
-                    Rectangle().fill(lime).frame(width:geo.size.width*min(1,p.time/max(0.01,p.duration)))
-                }
-            }.frame(height:6).ignoresSafeArea()
+        .overlay {
+            VStack(spacing:0) {
+                Spacer()
+                GeometryReader { geo in
+                    ZStack(alignment:.leading) {
+                        Rectangle().fill(.white.opacity(0.22))
+                        Rectangle().fill(lime).frame(width:geo.size.width*min(1,p.time/max(0.01,p.duration)))
+                    }
+                }.frame(height:6)
+            }.ignoresSafeArea(.container,edges:[.bottom,.horizontal]).allowsHitTesting(false)
         }
         .onReceive(ticks) { _ in p.tick() }
     }
@@ -475,6 +485,10 @@ struct ContentView: View {
             precondition(Score("[00:04.99]A",8).cue(1).2==0)
             p.score=score; p.time=3.76; p.duration=32; p.name="Весь город поёт"; p.stage=true
             if CommandLine.arguments.contains("--landscape-test") {
+                p.original=try! AVAudioPlayer(contentsOf:Bundle.main.url(forResource:"demo",withExtension:"mp3")!)
+                p.vocal=0
+                p.score=Score("[00:07.060]"+score.rows[0].text+"\n[00:10.060]"+score.rows[1].text,32)
+                precondition(p.score.cue(p.time).2>3 && p.original?.volume==0)
                 try? await Task.sleep(for:.seconds(1))
                 if let scene=UIApplication.shared.connectedScenes.first as? UIWindowScene {
                     scene.requestGeometryUpdate(.iOS(interfaceOrientations:.landscapeRight))
