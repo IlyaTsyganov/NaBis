@@ -61,7 +61,7 @@ window.makeViolin = function makeViolin(T) {
     parts.push(geometry.index ? geometry.toNonIndexed() : geometry);
     if(geometry.index) geometry.dispose();
   }
-  function assemble(){
+  function assemble(parent){
     for(const [material,parts] of surfaces) {
       const merged=new T.BufferGeometry();
       for(const field of Object.keys(parts[0].attributes)){
@@ -74,7 +74,7 @@ window.makeViolin = function makeViolin(T) {
       merged.computeBoundingSphere();
       const mesh=new T.Mesh(merged,material);
       mesh.castShadow=mesh.receiveShadow=true;
-      root.add(mesh);
+      parent.add(mesh);
       for(const g of parts) g.dispose();
     }
     surfaces.clear();
@@ -358,11 +358,20 @@ window.makeViolin = function makeViolin(T) {
   for(const hole of pierced)base.holes.push(contour(hole));
   const bg=new T.ExtrudeGeometry(base,{depth:3.34,bevelThickness:.39,bevelSize:.39,bevelSegments:2,curveSegments:8});
   bg.rotateX(pi/2);bg.rotateZ(pi/2);place(bg,pale,-105,0,0);
+  const contact=new V(-81,0,0);
+  let slope;
   for(let i=0;i<4;i++){
     const y=1.5-i,Y=y*10.65, peak=60.81-.009*Y*Y;
     const end=top(190,y*.54)+2.25;
     const r=.68-.07*i;
     const wire=i===0?gold:string;
+    // The bow rides the second string between the bridge and fingerboard.
+    if(i===1){
+      const u=(contact.x+103)/293;
+      slope=Math.atan2(peak-end,293);
+      contact.y=Y+u*(y*6.28-Y);
+      contact.z=peak+u*(end-peak)+r+.94;
+    }
     rod(-176,8.66*y,tailTop(-176,8.66*y)+1,-103,Y,peak,r,wire);
     rod(-103,Y,peak,190,y*6.28,end,r,wire);
     rod(190,y*6.28,end,...pegs[[0,2,3,1][i]],r*.95,wire);
@@ -392,9 +401,12 @@ window.makeViolin = function makeViolin(T) {
     rod(x,y,-19,x+14,y,-19,2.22,chrome);
     pad(x+15,y,-21.5,9,13,3,3,ebony);
   }
-  // Keep the stick clear of the lower bout as the object tilts.
-  for(const parts of surfaces.values()) for(const g of parts) g.translate(0,10,0);
-  // A freestanding bow follows the outline below, hair facing the table.
+  assemble(root);
+  const pivot=new T.Group(), bow=new T.Group();
+  bow.name='Bow';
+  root.add(pivot);
+  pivot.add(bow);
+  pivot.position.copy(contact);
   // The stick has a slight camber, while the taut hair remains straight.
   const yBow=-129;
   const stick=new T.CatmullRomCurve3([
@@ -426,6 +438,17 @@ window.makeViolin = function makeViolin(T) {
     rod(-243,-114,(i-2.5)*1.62,297,-112,(i-2.5)*1.62,.94,horsehair,7);
   }
   block(25,-113.1,0,536,1.9,9.36,horsehair,.0037);
-  assemble();
-  return {root,animate(){}};
+  // Align the centre of the hair ribbon with local Y. The wood faces
+  // outwards (+Z), so the hair can slide without cutting through the strings.
+  for(const parts of surfaces.values()) for(const g of parts){
+    g.translate(-27,113,0).rotateZ(-Math.atan2(2,540)).rotateX(-pi/2).rotateZ(pi/2);
+  }
+  assemble(bow);
+  function animate(t){
+    const phase=t*3.85+.21*sin(1.7*t);
+    pivot.rotation.set(-.108+.035*cos(phase),slope,0,'YXZ');
+    bow.position.y=98+58*sin(phase)+4*sin(3*phase);
+  }
+  animate(0);
+  return {root,animate};
 };
