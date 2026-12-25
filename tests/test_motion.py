@@ -44,7 +44,15 @@ class MotionAssets(unittest.TestCase):
                     onset = array("h", clip.readframes(clip.getframerate() // 50))
                     self.assertGreater(max(map(abs, onset)), 500)
                 if name == "glass.wav":
-                    self.assertEqual(length, 6.75)  # .75 s opening + 6 s sustain
+                    self.assertEqual(length, 8.75)  # 2.75 s opening + 6 s sustain
+                    # At the loop seam both channels must follow the same waveform
+                    # that leads into the sustain on its first pass.
+                    clip.setpos(clip.getnframes() - 6 * clip.getframerate() - 1)
+                    before = array("h", clip.readframes(1))
+                    clip.setpos(clip.getnframes() - 1)
+                    last = array("h", clip.readframes(1))
+                    for a, b in zip(before, last):
+                        self.assertLessEqual(abs(a - b), 4)
                 else:
                     self.assertTrue(0 < length < .25)
         self.assertEqual(server.motion_asset(req, "unknown.wav").status_code, 404)

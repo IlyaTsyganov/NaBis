@@ -31,9 +31,9 @@ window.EncoreSound = (() => {
     source.buffer = clips[name];
     source.connect(target);
     if (name === 'glass') {
-      // Play the full chord on release, then loop just its six-second sustain.
+      // Let the chord ring out once. Only the last six seconds form a seamless loop.
       source.loop = true;
-      source.loopStart = .75;
+      source.loopStart = Math.max(0, source.buffer.duration - 6);
       source.loopEnd = source.buffer.duration;
     }
     source.start();

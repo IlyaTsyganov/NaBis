@@ -18,7 +18,7 @@ const document = {
 };
 const ctx = {
   currentTime:0,
-  decodeAudioData: async url => ({url, duration:6.75}),
+  decodeAudioData: async url => ({url, duration:8.75}),
   createGain: () => ({
     connect(){}, disconnect(){},
     gain:{value:1, cancelAndHoldAtTime(){}, setValueAtTime(v,t){this.at=t;},
@@ -54,7 +54,7 @@ const tick = () => new Promise(resolve=>setImmediate(resolve));
   const bed = sources[2];
   assert.equal(bed.buffer.url,'/motion/glass.wav');
   assert.equal(bed.target.gain.value,1);
-  assert.deepEqual([bed.loop, bed.loopStart, bed.loopEnd],[true,.75,6.75]);
+  assert.deepEqual([bed.loop, bed.loopStart, bed.loopEnd],[true,2.75,8.75]);
   assert.equal(classes.size,0);
   player.muted=true;
   handlers.volumechange();
