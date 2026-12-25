@@ -1,0 +1,36 @@
+.encoreLayer.instrumentTransition{background:transparent}
+.instrumentTransition .motionSurface{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.instrumentTransition .encoreAtmosphere{background:radial-gradient(ellipse at 49% 35%,#623ea5 0,#392264 27%,#19132c 58%,#0d0a16 91%)}
+.instrumentTransition.object-tape .encoreAtmosphere{background:radial-gradient(ellipse at 50% 34%,#9a4935 0,#512231 33%,#241323 65%,#110f19 95%)}
+.instrumentTransition.object-keys .encoreAtmosphere{background:radial-gradient(ellipse at 51% 32%,#245e80 0,#173362 30%,#151335 59%,#0a0a1e 96%)}
+.instrumentTransition .encoreAtmosphere:before,.instrumentTransition .encoreAtmosphere:after{display:none}
+.instrumentTransition .encoreHero{position:absolute;left:0;right:0;top:65.4vh}
+.instrumentTransition .encoreInfo p{color:#ece9ffe0}
+.instrumentTransition .encoreFoot{grid-row:3;position:relative;border-top:2px solid #ffffff1a}
+.instrumentTransition .encoreNumber{color:var(--tone)}
+.instrumentTransition .encoreFoot:before{content:'';position:absolute;top:-2px;height:2px;width:var(--ready);left:0;background:var(--tone);box-shadow:0 0 15px var(--tone);border-radius:8px}
+.instrumentTransition .encoreFrame{grid-template-rows:auto minmax(0,1fr) auto}
+.instrumentTransition .encoreSummary small{color:#e2dceaaf}
+@media (max-aspect-ratio: 94/100){
+  .instrumentTransition .encoreHero{top:64%}
+}
+@media (max-height:520px){
+  .instrumentTransition .encoreHero{top:64%}
+  .instrumentTransition .encoreInfo h2{font-size:min(6vh,28px)}
+  .instrumentTransition .encoreInfo p{font-size:min(4vh,18px)}
+  .instrumentTransition .encoreFoot{padding-top:1.75vh}
+}
+.instrumentTransition .orbitModel {position:absolute;width:100%;height:100%;inset:0;pointer-events:none;filter:drop-shadow(0 16px 16px #0b03274d)}
+.instrumentTransition.object-guitar .encoreAtmosphere{background:radial-gradient(ellipse at 48% 34%,#ce525c 0,#79243d 24%,#35132a 55%,#140c1c 91%)}
+.instrumentTransition.object-drums .encoreAtmosphere{background:radial-gradient(ellipse at 50% 33%,#9057b8 0,#482d80 29%,#22153e 59%,#110f1b 92%)}
+.instrumentTransition.object-mic .encoreAtmosphere{background:radial-gradient(ellipse at 50% 35%,#647053 0,#354a45 26%,#122532 53%,#090f1a 92%)}
+.instrumentTransition .loadingView,.instrumentTransition .trail{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
+.instrumentTransition .trail{pointer-events:none}
+.instrumentTransition.object-violin .encoreAtmosphere{background:radial-gradient(ellipse at 50% 34%,#b86d42 0,#743e39 26%,#372032 57%,#160f20 94%)}
+.instrumentTransition.object-trumpet .encoreAtmosphere{background:radial-gradient(ellipse at 50% 34%,#29647a 0,#173e5a 34%,#141930 63%,#0a0a1a 92%)}
+.instrumentTransition.object-accordion .encoreAtmosphere{background:radial-gradient(ellipse at 50% 34%,#49827a 0,#164747 30%,#112636 57%,#0d0e20 92%)}
+
+.instrumentTransition .stillArt {
+  position:absolute; inset:12% 0 auto; margin:auto; height:45%; width:auto;
+  transform:rotate(21deg); pointer-events:none; filter:drop-shadow(0 12px 20px #08041d80);
+}

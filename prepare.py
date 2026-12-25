@@ -12,6 +12,7 @@ import audio_engine as audio
 import catalog
 import external
 import identify
+import lyric_sources
 import lyrics
 import videos
 from audio_engine import LIMIT, SR, UserError
@@ -168,6 +169,10 @@ def youtube_source(work, item, show_clip, report, notes):
 
 
 def prepare(work, dest, item, files, options, report):
+    # Freeze the choice for this job, including the voice-only pass made
+    # when the user has supplied an independently mastered instrumental.
+    model_key = audio.separator_key(options.get("separator"))
+    model_name = audio.SEPARATORS[model_key]
     artist = item["artist"]
     title = item["title"]
     service = item.get("service", "local")
@@ -214,8 +219,8 @@ def prepare(work, dest, item, files, options, report):
     with ThreadPoolExecutor(2) as pool:
         words_task = video_task = None
         if online and lead and title and lead != "Свой файл":
-            if not text:
-                words_task = pool.submit(catalog.get_lyrics, item, lead, query_title, duration)
+            if not files.get("lyrics"):
+                words_task = pool.submit(catalog.lyric_candidates, item, lead, query_title, duration)
             if options.get("video", True) and not background and not youtube:
                 video_task = pool.submit(video_for, lead, query_title, duration, work, selected_clip)
         back = None
@@ -263,8 +268,9 @@ def prepare(work, dest, item, files, options, report):
                     continue
         if back is None:
             report(18, "Подготавливаю разделение вокала")
-            back = audio.separate(mix, work, lambda f, s: report(18 + int(44 * f), s))
-            kind = "Минус · MDX-Net"
+            back = audio.separate(mix, work, lambda f, s: report(18 + int(44 * f), s),
+                                  separator=model_key)
+            kind = "Минус · " + model_name
             separated = True
         # A supplied instrumental may be remastered. Subtract only a stem
         # separated from this very recording, never an unrelated backing.
@@ -273,23 +279,33 @@ def prepare(work, dest, item, files, options, report):
         if not ready and not separated and not np.array_equal(mix, back):
             report(18, "Подготавливаю голос для регулятора вокала")
             try:
-                vocal_ref = audio.separate(mix, work, lambda f, s: report(18 + int(43 * f), s))
+                vocal_ref = audio.separate(mix, work, lambda f, s: report(18 + int(43 * f), s),
+                                           separator=model_key)
             except (UserError, RuntimeError, OSError, ImportError) as exc:
                 report(62, "Сохраняю готовый минус")
                 print("Vocal:", exc)
                 notes.append("Не получилось выделить вокал. Готовый минус доступен без регулятора голоса.")
         report(63, "Сохраняю инструментал")
-        audio.encode(dest / "music.mp3", back)
+        # A gain mismatch changes the mix when the singer restores the voice.
+        # Keep the two stems on a common scale, but preserve full precision
+        # when obtaining the 16 kHz vocal reference for alignment below.
+        level = audio.stem_level(mix, back) if separated else None
+        audio.encode(dest / "music.mp3", back, level=level)
         if vocal_ref is not None:
             report(64, "Сохраняю отдельную дорожку вокала")
             try:
-                audio.encode(dest / "vocal.mp3", mix, subtract=vocal_ref)
+                audio.encode(dest / "vocal.mp3", mix, subtract=vocal_ref, level=level)
                 vocal = True
             except (OSError, UserError):
                 (dest / "vocal.mp3").unlink(missing_ok=True)
                 notes.append("Не удалось записать вокал. Инструментал доступен без голоса.")
+        samples = None if ready else audio.vocal16(mix, vocal_ref)
         if words_task:
-            text, origin = words_task.result()
+            report(65, "Сравниваю варианты текста и метки времени")
+            text, origin = lyric_sources.select(
+                words_task.result(), duration, require_times=ready,
+                samples=samples if vocal_ref is not None else None,
+            )
         report(66, "Настраиваю подсветку слов")
         if ready and not lyrics.parse(text, duration)[0]:
             notes.append("К готовому минусу нужен текст с метками времени в формате LRC.")
@@ -302,7 +318,6 @@ def prepare(work, dest, item, files, options, report):
             if not exact:
                 notes.append("В минусе нет голоса. Подсветка внутри строк приблизительная.")
         else:
-            samples = audio.vocal16(mix, vocal_ref)
             lines, label = lyrics.build(
                 text,
                 origin,
@@ -356,8 +371,10 @@ def prepare(work, dest, item, files, options, report):
         "studio": not youtube and service != "local",
         "uploader": item.get("uploader", ""),
         "audio": kind,
+        "separator": model_name if separated or vocal else "",
         "vocal": vocal,
         "timing": label,
+        "lyrics_source": origin.split(" · ")[0] if words_task and origin and label.startswith(origin) else "",
         "lines": lines,
         "notes": notes,
         "video": mapping,

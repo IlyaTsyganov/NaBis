@@ -8,7 +8,9 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
 
 import numpy as np
@@ -20,8 +22,13 @@ _local_models = Path(__file__).resolve().parent / "models"
 MODELS = Path(os.environ.get("NABIS_MODELS", _local_models if _local_models.is_dir()
                              else Path.home() / ".nabis" / "models"))
 MDX = "UVR-MDX-NET-Inst_HQ_5.onnx"
+KIM = "Kim_Vocal_2.onnx"
+DEFAULT_SEPARATOR = "kim" if os.name == "nt" else "mdx"
+SEPARATORS = ({"fast": "URKTV Fast V2", "kim": "Kim Vocal 2", "mel": "Mel-Band RoFormer"}
+              if os.name == "nt" else {"mdx": "MDX-Net"})
 RU_CTC = "ru-golos.onnx"
 FILES = {
+    KIM: "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b",
     RU_CTC: "c92354a7c7d0493328c2a6157d2a7918d8dfef02354ae5bcf5e60781f6ed655f",
     MDX: "811cb24095d865763752310848b7ec86aeede0626cb05749ab35350e46897000",
     "base/config.json": "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a",
@@ -37,12 +44,16 @@ class UserError(Exception):
 
 
 def model_file(key, note):
+    if key == KIM and "NABIS_MODELS" not in os.environ:
+        bundled = Path(__file__).resolve().parent / "weights" / key
+        if bundled.is_file() and verify(bundled, FILES[key]):
+            return bundled
     dst = MODELS / key
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.is_file() and verify(dst, FILES[key]):
         return dst
-    if key == MDX:
-        url = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/" + MDX
+    if key in (MDX, KIM):
+        url = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/" + key
     elif key == RU_CTC:
         url = (
             "https://huggingface.co/onnx-community/wav2vec2-large-ru-golos-ONNX/resolve/"
@@ -59,7 +70,7 @@ def model_file(key, note):
             while chunk := r.read(1024 * 1024):
                 f.write(chunk)
                 note(
-                    f"Загружаю модель {'вокала' if key == MDX else 'текста'} · {f.tell() // 1000000} МБ"
+                    f"Загружаю модель {'вокала' if key in (MDX, KIM) else 'текста'} · {f.tell() // 1000000} МБ"
                 )
         if not verify(tmp, FILES[key]):
             raise UserError("Файл модели загружен не полностью. Повтори попытку.")
@@ -68,7 +79,7 @@ def model_file(key, note):
     except OSError as exc:
         raise UserError(
             "Не удалось загрузить модель с "
-            + ("GitHub" if key == MDX else "Hugging Face")
+            + ("GitHub" if key in (MDX, KIM) else "Hugging Face")
             + ". Проверь соединение и место на диске."
         ) from exc
     finally:
@@ -147,14 +158,26 @@ def decode(path, directory, name="mix", rate=SR, channels=2, limit=LIMIT):
     return np.memmap(raw, mode="r", dtype="<f4", shape=(ns, channels))
 
 
-def encode(path, samples, *, subtract=None):
-    # A full length MP3 also works on browsers without AAC support.
-    def chunks():
-        for i in range(0, len(samples), SR * 10):
-            part = samples[i:i+SR*10]
-            yield part if subtract is None else part - subtract[i:i+len(part)]
+def _chunks(samples, subtract=None):
+    for i in range(0, len(samples), SR * 10):
+        part = samples[i:i+SR*10]
+        yield part if subtract is None else part - subtract[i:i+len(part)]
 
-    top = max(1.0, max(float(np.max(np.abs(part))) for part in chunks()) / .985)
+
+def _peak(samples, subtract=None):
+    return max(float(np.max(np.abs(part))) for part in _chunks(samples, subtract))
+
+
+def stem_level(mix, backing):
+    """Keep dry = instrumental + voice, even when cancellation hides a high peak."""
+    peak = max(_peak(mix), _peak(backing), _peak(mix, backing))
+    # Leave headroom for MP3 reconstruction. Never boost quiet recordings.
+    return max(1., peak / .92)
+
+
+def encode(path, samples, *, subtract=None, level=None):
+    # A full length MP3 also works on browsers without AAC support.
+    top = level if level is not None else max(1.0, _peak(samples, subtract) / .985)
     proc = subprocess.Popen(
         [
             ffmpeg(),
@@ -180,7 +203,7 @@ def encode(path, samples, *, subtract=None):
         stdout=subprocess.DEVNULL,
     )
     try:
-        for part in chunks():
+        for part in _chunks(samples, subtract):
             proc.stdin.write((part / top).astype("<f4").tobytes())
     finally:
         proc.stdin.close()
@@ -221,17 +244,145 @@ def encode_clip(src, target):
     )
 
 
-def separate(mix, directory, progress):
-    """UVR Inst HQ 5. Centered Hann STFT, 4 real/imag planes. Blend overlapping predictions."""
+def separator_key(value):
+    """Treat stale settings from an older UI as the platform default."""
+    return value if isinstance(value, str) and value in SEPARATORS else DEFAULT_SEPARATOR
+
+
+def _separator_worker():
+    # A release ships the verified worker and its weights together. A checkout
+    # can use the exact same staged assets without copying 550 MB into Git.
+    root = Path(__file__).resolve().parent
+    bundled = root / "separate.py"
+    if bundled.is_file():
+        return bundled
+    staged = root / "dist/NabyTune-Karaoke-Models/app/separate.py"
+    if (root / "NabyTune-Karaoke/separate.py").is_file() and staged.is_file():
+        return staged
+    return None
+
+
+def _worker_blocks(mix, key, process, progress):
+    """NabyTune's normalized rolling windows, trimmed on the input sample clock."""
+    window = SR * (8 if key == "mel" else 6)
+    margin, overlap = 3 * SR // 4, SR // 10
+    valid = window - 2 * margin
+    step = valid - overlap
+    fade = np.linspace(0, 1, overlap, dtype="f")[:, None]
+    dry = np.zeros((window, 2), dtype="<f4")
+    wet = np.empty((valid, 2), dtype="<f4")
+    backing = np.empty_like(mix)
+    for start in range(0, len(mix), step):
+        progress(start / len(mix), "Отделяю голос · " + SEPARATORS[key])
+        first = start - margin
+        a, b = max(first, 0), min(first + window, len(mix))
+        dry.fill(0)
+        dry[a-first:b-first] = mix[a:b]
+        peak = float(np.max(np.abs(dry)))
+        if not np.isfinite(peak):
+            raise UserError("В исходной записи есть повреждённые отсчёты.")
+        if peak == 0:
+            wet.fill(0)
+        else:
+            scale = np.float32(min(4096., .65 / max(peak, 1e-6)))
+            dry *= scale
+            process(dry, wet)
+            wet /= scale
+            if not np.isfinite(wet).all():
+                raise UserError("Модель вернула некорректный звук. Выбери другую модель.")
+        keep = min(valid, len(mix) - start)
+        if start:
+            n = min(overlap, keep)
+            wet[:n] = backing[start:start+n] * (1 - fade[:n]) + wet[:n] * fade[:n]
+        backing[start:start+keep] = wet[:keep]
+        if start + keep == len(mix):
+            break
+    return backing
+
+
+def _separate_worker(mix, key, script, progress):
+    """One private ONNX runtime per song. Never import DirectML into the CTC host."""
+    label = SEPARATORS[key]
+    progress(0, "Запускаю " + label)
+    try:
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-u", "-X", "utf8", str(script), str(SR), key],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            cwd=script.parent, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as exc:
+        raise UserError(f"Не удалось запустить {label}. Проверь файлы приложения.") from exc
+
+    def exchange(dry, wet):
+        child.stdin.write(memoryview(dry).cast("B"))
+        child.stdin.flush()
+        if child.stdout.readinto(memoryview(wet).cast("B")) != wet.nbytes:
+            raise BrokenPipeError("incomplete PCM block")
+
+    with ThreadPoolExecutor(max_workers=1) as io, child:
+        def report(fraction, message):
+            nonlocal state
+            state = (fraction, message)
+            progress(fraction, message)
+
+        def process(dry, wet):
+            # A slow model load or GPU stall must not block cancellation or
+            # prevent the next job in the server queue from ever starting.
+            future = io.submit(exchange, dry, wet)
+            deadline = time.monotonic() + 120
+            while True:
+                try:
+                    return future.result(timeout=.4)
+                except FutureTimeout:
+                    progress(*state)
+                    if time.monotonic() >= deadline:
+                        raise UserError(f"{label} не отвечает. Попробуй другую модель.")
+
+        state = (0., "Запускаю " + label)
+        try:
+            return _worker_blocks(mix, key, process, report)
+        except OSError as exc:
+            raise UserError(f"Ошибка {label}. Проверь папку модели или выбери другую в настройках.") from exc
+        finally:
+            # Termination releases a blocked pipe read even when the caller
+            # cancelled during inference. Popen's context then joins the child.
+            if child.poll() is None:
+                child.kill()
+
+
+def separate(mix, directory, progress, *, separator=None):
+    """Return a backing in the original sample domain, regardless of prediction type."""
+    key = separator_key(separator)
+    if key in ("fast", "kim", "mel"):
+        worker = _separator_worker()
+        if worker:
+            return _separate_worker(mix, key, worker, progress)
+        if key != "kim":
+            raise UserError("Эта модель не установлена. Выбери Kim Vocal 2 или обнови сборку.")
     import onnxruntime as rt
 
-    model = model_file(MDX, lambda s: progress(0, s))
+    # Kim predicts vocals on Windows. Other platforms use MDX for the backing.
+    predict_voice = key == "kim"
+    if predict_voice:
+        filename, n, bins, gain = KIM, 7680, 3072, 1.009
+    else:
+        filename, n, bins, gain = MDX, 5120, 2560, 1.01
+    model = model_file(filename, lambda s: progress(0, s))
+    hop, frames = 1024, 256
     opts = rt.SessionOptions()
     opts.intra_op_num_threads = THREADS
     opts.inter_op_num_threads = 1
+    if predict_voice:
+        opts.enable_cpu_mem_arena = False
+        opts.enable_mem_pattern = False
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
     net = rt.InferenceSession(str(model), sess_options=opts, providers=["CPUExecutionProvider"])
     name = net.get_inputs()[0].name
-    n, hop, frames = 5120, 1024, 256
+    if predict_voice:
+        # Fade in the voice estimate between 30 and 55 Hz. Keep sub-bass
+        # from this exact take, without a second filter or phase delay.
+        hz = np.arange(bins, dtype="f") * (SR / n)
+        voice_weight = .5 - .5 * np.cos(np.pi * np.clip((hz - 30) / 25, 0, 1))
     win = signal.windows.hann(n, sym=False).astype("f")
     span = (frames - 1) * hop
     # Keep a generous context margin at both ends of each block.
@@ -246,18 +397,25 @@ def separate(mix, directory, progress):
     backing = (np.empty_like(mix) if os.name == "nt" else
                np.memmap(Path(directory) / "minus.pcm", dtype="<f4", mode="w+", shape=mix.shape))
     for start in range(0, len(mix), step):
-        progress(start / len(mix), "Отделяю голос от музыки")
+        progress(start / len(mix), "Отделяю голос · " + SEPARATORS[key])
         first = start - border - n // 2
-        block = np.zeros((2, span + n), "f")
         a, b = max(first, 0), min(first + span + n, len(mix))
-        block[:, a - first : b - first] = mix[a:b].T
+        block = mix[a:b].T
+        if a != first or b != first + span + n:
+            block = np.pad(block, ((0, 0), (a - first, first + span + n - b)))
         windows = np.lib.stride_tricks.sliding_window_view(block, n, axis=-1)[:, ::hop, :]
-        spec = fft.rfft(windows * win, axis=-1)[:, :, : n // 2]
+        spec = fft.rfft(windows * win, axis=-1)[:, :, :bins]
         inp = np.ascontiguousarray(
-            spec.view("f").reshape(2, frames, n // 2, 2).transpose(0, 3, 2, 1)
-        ).reshape(1, 4, n // 2, frames)
+            spec.view("f").reshape(2, frames, bins, 2).transpose(0, 3, 2, 1)
+        ).reshape(1, 4, bins, frames)
         inp[:, :, :3, :] = 0
-        pred = net.run(None, {name: inp})[0].reshape(2, 2, n // 2, frames)
+        pred = net.run(None, {name: inp})[0].reshape(2, 2, bins, frames)
+        if predict_voice:
+            if not np.isfinite(pred).all():
+                raise UserError("Не удалось отделить вокал. Проверь исходный файл.")
+            pred *= voice_weight[None, None, :, None]
+            # The network has a small bias even for all-zero frames.
+            pred[..., ~np.any(inp, axis=(0, 1, 2))] = 0
         z = (pred[:, 0] + 1j * pred[:, 1]).transpose(0, 2, 1)
         time = fft.irfft(z, n=n, axis=-1) * win
         wave = np.zeros_like(block)
@@ -265,7 +423,10 @@ def separate(mix, directory, progress):
             wave[:, j * hop : j * hop + n] += time[:, j, :]
         keep = min(valid, len(mix) - start)
         sl = slice(n // 2 + border, n // 2 + border + keep)
-        out = (wave[:, sl] * 1.01 / ola[sl]).T
+        out = (wave[:, sl] * gain / ola[sl]).T
+        if predict_voice:
+            # Keep all frequencies outside the model's bandwidth in the backing.
+            out = mix[start : start + keep] - out
         if start:
             k = min(overlap, keep)
             out[:k] = backing[start : start + k] * (1 - fade[:k]) + out[:k] * fade[:k]

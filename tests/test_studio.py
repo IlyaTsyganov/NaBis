@@ -87,7 +87,9 @@ class Studio(unittest.TestCase):
 
     def test_choose_matching_time_and_ignore_namesake(self):
         record = dict(artistName=ARTIST, trackName=TITLE, duration=239, syncedLyrics="correct")
-        with patch("catalog.lrc_request") as call:
+        with (patch("lyric_providers._json", return_value={}),
+              patch("lyric_providers.youtube", return_value=[]),
+              patch("catalog.lrc_request") as call):
             call.return_value.json.return_value = [
                 dict(record, duration=260, syncedLyrics="long"),
                 dict(record, artistName="Не тот", syncedLyrics="namesake"),
@@ -102,7 +104,7 @@ class Studio(unittest.TestCase):
               patch("prepare.video_for", return_value=None) as video,
               patch("catalog.download", return_value="studio.m4a") as download,
               patch("prepare.decode_original", return_value=np.zeros((44100, 2), "f")),
-              patch("catalog.get_lyrics", return_value=("", "")), patch("catalog.minus_options", return_value=[]),
+              patch("catalog.lyric_candidates", return_value=[]), patch("catalog.minus_options", return_value=[]),
               patch("audio_engine.separate", return_value=np.zeros((44100, 2), "f")),
               patch("audio_engine.encode"), patch("lyrics.build", return_value=([], "Whisper"))):
             root = Path(d)
@@ -124,7 +126,8 @@ class Studio(unittest.TestCase):
                              "-c:a", "aac", movie])
             text = root / "lyrics.lrc"
             text.write_text(lyrics.lrc(prepare.demo()["lines"]), encoding="utf-8")
-            with (patch("catalog.download", side_effect=[mp3, mp3]),
+            with (patch("catalog.lyric_candidates", side_effect=AssertionError("network")),
+                  patch("catalog.download", side_effect=[mp3, mp3]),
                   patch("prepare.video_for", return_value=movie),
                   patch("catalog.minus_options", return_value=[dict(EDITION, key="back")]),
                   patch("audio_engine.separate", side_effect=AssertionError("unnecessary separation"))):

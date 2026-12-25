@@ -45,15 +45,16 @@
    <div id="lookupStatus" class="reader" role="status" aria-live="polite"></div>
    <div class="tools">
     <label class="source" data-icon="music"><select aria-label="Источник" id="source"></select><i data-icon="down"></i></label>
+    <label class="source modelChoice" data-icon="wave" hidden title="Модель подавления вокала"><select aria-label="Модель подавления вокала" id="modelChoice"></select><i data-icon="down"></i></label>
     <button class="sub" type="button" data-icon="settings" id="options">Параметры</button>
    </div>
   </form>
  </section>
- <section class="demo">
+ <section class="heroArt">
   <div class="rings"></div><div class="vinyl"><div class="label"><div class="studio">НА БИС</div><div class="pin"></div><div class="studio">СТЕРЕО</div></div></div>
   <div class="spark"></div><div class="spark small"></div>
-  <div class="dinfo"><div class="kicker">ДЕМО &nbsp;·&nbsp; 0:32</div><h2>Весь город<br>поёт</h2>
-  <button id="demo" data-icon="play">Спеть демо</button></div>
+  <div class="dinfo"><div class="kicker" id="cardTag">КАРАОКЕ</div><h2 id="cardTitle">Своя<br>запись</h2>
+  <button id="upload" data-icon="upload">Выбрать файл</button><button id="guestTV" data-icon="tv" hidden>Подключить</button></div>
  </section>
 </div>
 <section id="results" class="block" hidden><div class="heading"><h2 id="matchTitle">Результаты поиска</h2><button class="round dim" id="clear" data-icon="close" aria-label="Закрыть результаты"></button></div>
@@ -65,7 +66,7 @@
 <section id="working" class="block" hidden><div class="heading"><h2>Подготовка</h2></div><div id="jobs"></div></section>
 <div class="lower">
  <section>
-  <div class="heading"><h2>Мои песни</h2><span class="count" id="size">0</span><button class="sub right" data-icon="upload" id="upload">Свой файл</button></div>
+  <div class="heading"><h2>Мои песни</h2><span class="count" id="size">0</span></div>
   <div id="library"></div>
  </section>
  <section>
@@ -98,11 +99,11 @@
  <div class="hud top">
   <button class="round glass" data-icon="down" id="min" aria-label="Свернуть"></button>
   <div class="stretch"><strong id="now"></strong><small id="by"></small></div>
-  <label class="vocalControl glass" id="vocalControl" hidden>
-   <span>Вокал</span>
+  <div class="vocalControl glass" id="vocalControl" hidden>
+   <button id="toggleVocal" aria-pressed="true">Вернуть вокал</button>
    <input type="range" min="0" max="100" step="1" value="0" id="vocal" aria-label="Громкость вокала">
    <output for="vocal" id="vocalPercent">0%</output>
-  </label>
+  </div>
   <button class="glass" id="savePlaying" hidden>Сохранить</button>
   <button id="waitingFull" class="round glass" data-icon="expand" hidden aria-label="Развернуть экран"></button>
   <button class="glass" id="endTV" hidden data-icon="tv">Отключить экран</button>

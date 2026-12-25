@@ -204,7 +204,7 @@ class Job(unittest.TestCase):
     def test_minimal_offline(self):
         with (
             patch("catalog.search", side_effect=AssertionError("network")),
-            patch("catalog.get_lyrics", side_effect=AssertionError("network")),
+            patch("catalog.lyric_candidates", side_effect=AssertionError("network")),
         ):
             item = {"artist": "Artist", "title": "Title"}
             s = prepare.prepare(

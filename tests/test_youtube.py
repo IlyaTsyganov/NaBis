@@ -270,7 +270,7 @@ class VideoPreparation(unittest.TestCase):
                 else [UserError("no video"), path, UserError("no picture")],
             ) as download,
             patch("catalog.minus_options") as minus,
-            patch("catalog.get_lyrics", return_value=("", "")),
+            patch("catalog.lyric_candidates", return_value=[]),
             patch("prepare.video_for") as other_video,
             patch("prepare.audio.decode", return_value=mix),
             patch("prepare.audio.separate", return_value=mix) as split,

@@ -1,10 +1,15 @@
 # Сборка «На бис» 1.6.0
 
-Пользовательские файлы, ключи и скачанные модели не входят в исходники. Готовые установочные файлы находятся в [закрытых релизах](https://github.com/IlyaTsyganov/NaBis/releases).
+Пользовательские файлы, ключи и скачанные модели не входят в исходники. Готовые установочные файлы находятся в [релизах](https://github.com/IlyaTsyganov/NaBis/releases).
 
 ## Windows x64
 
 Для сборки нужен 64-разрядный CPython 3.11 или 3.12, компилятор C# из .NET Framework 4 и пакет Microsoft.Web.WebView2 версии 1.0.4314.35. По умолчанию сборщик ищет пакет в профиле NuGet. Через `WEBVIEW2_SDK` можно указать другую папку распакованного пакета с этим SDK.
+
+Перед сборкой укажи в `NABIS_SEPARATOR_ASSETS` папку с локальными ресурсами разделения. По умолчанию используется `dist/NabyTune-Karaoke-Models/app`. В ней нужны следующие файлы и каталоги.
+
+- В `weights` положи `Kim_Vocal_2.onnx`, `urktv-sep-fast-v2.onnx`, `mel-roformer.fp16.onnx`, `URKTV-LICENSE.txt` и `Mel-LICENSE.txt`. Сборщик сверяет SHA-256 всех трёх моделей.
+- В `dml/onnxruntime` помести пакет ONNX Runtime DirectML для версии Python из сборки. Обработчик `NabyTune-Karaoke/separate.py` запускается отдельным процессом.
 
 Создай чистое виртуальное окружение, установи в него только зависимости проекта и запусти сборку из корня репозитория.
 
@@ -37,6 +42,10 @@ py -3.11 -m venv .venv
 ```shell
 python -m unittest discover -s tests
 node tests/player.cjs
+node tests/windows.cjs
+node tests/turn.cjs
+node tests/listen.cjs
+node tests/limiter.cjs
 javac -encoding UTF-8 -d build/classes android/src/Timeline.java android/TestTimeline.java
 java -ea -cp build/classes io.github.ilyatsyganov.nabis.TestTimeline
 ```

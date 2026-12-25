@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -20,6 +21,7 @@ import webbrowser
 from collections import deque
 from pathlib import Path
 
+import audio_engine
 import discovery
 import external
 import lyrics
@@ -30,7 +32,7 @@ import uvicorn
 import videos
 from audio_engine import UserError
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from storage import Storage
@@ -38,13 +40,20 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
+WINDOWS_PLAYER = os.name == "nt"
+MOTION_SCRIPTS = (
+    "three.min.js", "turn.js", "vinyl.js", "tape.js", "devices.js",
+    "synth.js", "guitar.js", "drums.js", "mic.js", "violin.js",
+    "trumpet.js", "accordion.js", "studio.js",
+)
 HOME = Path(os.environ.get("NABIS_HOME", Path.home() / ".nabis"))
 STORE = Storage(HOME)
 TRACKS = STORE.library
 TEMP = STORE.input
 LOCK = threading.RLock()
+SYNC_LOCK = threading.Lock()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-songs = {"demo": prepare.demo()}
+songs = {}
 found = {}
 tasks = {}
 jobs = queue.Queue(maxsize=15)
@@ -253,6 +262,29 @@ def serve(host, port):
     return uvicorn.Server(config)
 
 
+def watch_launcher(server):
+    """Keep the desktop lifetime pipe private to this process."""
+    stream = sys.stdin
+    if os.name == "nt":
+        # A Windows child can block during startup just by querying stdin
+        # while our watcher is reading the same pipe. Keep a private reader
+        # for the launcher and give all child processes a harmless stdin.
+        fd = stream.fileno()
+        stream = os.fdopen(os.dup(fd), "rb", buffering=0)
+        with open(os.devnull, "rb", buffering=0) as empty:
+            os.dup2(empty.fileno(), fd)
+
+    def wait_for_exit():
+        try:
+            stream.readline()
+        finally:
+            if stream is not sys.stdin:
+                stream.close()
+            server.should_exit = True
+
+    threading.Thread(target=wait_for_exit, daemon=True).start()
+
+
 def share(host):
     with LOCK:
         if lan:
@@ -322,6 +354,9 @@ async def guard(req: Request, call_next):
     if not auth(req) and req.url.path not in (
         "/",
         "/main.js",
+        "/encore.js",
+        "/listen.js",
+        "/listen.css",
         "/search.js",
         "/style.css",
         "/logo.svg",
@@ -332,12 +367,14 @@ async def guard(req: Request, call_next):
         return JSONResponse({"error": "Введи код с компьютера."}, 401)
     res = await call_next(req)
     res.headers["X-Content-Type-Options"] = "nosniff"
-    res.headers["Referrer-Policy"] = "no-referrer"
+    res.headers["Referrer-Policy"] = "strict-origin-when-cross-origin" if req.url.path == "/" else "no-referrer"
     res.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; img-src 'self' data:; media-src 'self' blob:"
+        "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+        "frame-src https://www.youtube-nocookie.com; img-src 'self' data:; media-src 'self' blob:"
     )
-    if req.url.path in ("/", "/main.js", "/search.js", "/style.css"):
+    if req.url.path.startswith("/motion/") or req.url.path in ("/", "/main.js", "/search.js", "/style.css", "/windows.js", "/bass.js",
+                        "/encore.js", "/listen.css", "/listen.js", "/limiter.js"):
         res.headers["Cache-Control"] = "no-cache"
     if req.url.path.startswith(("/api", "/media/")):
         res.headers["Cache-Control"] = "no-store"
@@ -345,13 +382,27 @@ async def guard(req: Request, call_next):
 
 
 @app.get("/")
-def page():
+def page(req: Request):
+    if WINDOWS_PLAYER and local(req):
+        page = (WEB / "index.html").read_text(encoding="utf-8")
+        page = page.replace('<div id="wordLine"><div></div></div>', '')
+        page = page.replace('</head>', '<link rel="stylesheet" href="/listen.css">'
+                            '<link rel="stylesheet" href="/motion/stage.css"></head>')
+        motion = ''.join(f'<script src="/motion/{path}"></script>' for path in MOTION_SCRIPTS)
+        return HTMLResponse(page.replace('<script src="/main.js">',
+            '<script src="/windows.js"></script><script src="/listen.js"></script>'
+            f'{motion}'
+            '<script src="/encore.js"></script><script src="/main.js">'))
     return FileResponse(WEB / "index.html")
 
 
 @app.get("/api/init")
 def init(req: Request):
-    return {"host": local(req), "access": auth(req), "services": discovery.SOURCES}
+    result = {"host": local(req), "access": auth(req), "services": discovery.SOURCES}
+    if WINDOWS_PLAYER and result["host"]:
+        result["separators"] = audio_engine.SEPARATORS
+        result["defaultSeparator"] = audio_engine.DEFAULT_SEPARATOR
+    return result
 
 
 @app.post("/api/login")
@@ -404,6 +455,16 @@ def library_search(body: dict):
     return discovery.local_search(body.get("query"), records)
 
 
+def matches_backing(song, body):
+    """Existing mixes remain usable even when their separator is no longer offered."""
+    model = body.get("separator")
+    if WINDOWS_PLAYER and isinstance(model, str) and model in audio_engine.SEPARATORS:
+        if song.get("separator") and song["separator"] != audio_engine.SEPARATORS[model]:
+            return False
+    return not (WINDOWS_PLAYER and body.get("minus") is False
+                and song.get("audio", "").startswith("Готовый минус"))
+
+
 @app.post("/api/search")
 def search(body: dict):
     # Older, already-open clients send separate artist and title fields.
@@ -432,7 +493,8 @@ def search(body: dict):
         # Reopening a link works offline if that exact upload was already prepared.
         with LOCK:
             saved = [s for s in songs.values() if s.get("youtube_id") == video_id
-                     and s.get("studio", True) == body.get("studio", True)]
+                     and s.get("studio", True) == body.get("studio", True)
+                     and matches_backing(s, body)]
             if saved:
                 song = max(saved, key=lambda s: s.get("created", 0))
                 return [
@@ -447,7 +509,8 @@ def search(body: dict):
     if ref:
         target = external.url(*ref)
         with LOCK:
-            saved = [s for s in songs.values() if s.get("external_url") == target]
+            saved = [s for s in songs.values() if s.get("external_url") == target
+                     and matches_backing(s, body)]
             if saved:
                 song = max(saved, key=lambda s: s.get("created", 0))
                 return [dict(summary(song), ready=True, why="name", externalUrl=target,
@@ -473,7 +536,8 @@ def search(body: dict):
                     "source": discovery.SOURCES.get(item["service"]) or external.SITES[item["service"]],
                     "externalUrl": item.get("external_url", ""),
                     "reference": item["service"] in external.SITES,
-                    "videoId": item["key"] if item["service"] == "youtube" else None,
+                    "service": item["service"],
+                    "videoId": item["key"] if item["service"] in ("youtube", "yt") else None,
                     "caption": item.get("caption", ""),
                     "uploader": item.get("uploader", ""),
                     "why": item["why"],
@@ -524,6 +588,8 @@ async def upload(req: Request):
             if files["audio"].suffix in EXTS["video"] and "video" not in files:
                 files["video"] = files["audio"]
             opts["lang"] = str(form.get("lang", "auto"))
+            if WINDOWS_PLAYER:
+                opts["separator"] = str(form.get("separator", audio_engine.DEFAULT_SEPARATOR))
             return start_job(uid, item, files, opts)
     except Exception:
         shutil.rmtree(work, ignore_errors=True)
@@ -545,7 +611,7 @@ def media(uid: str, part: str):
             headers={"Content-Disposition": f'attachment; filename="nabis-{uid}.lrc"'},
         )
     if part == "music.mp3":
-        return FileResponse(WEB / "demo.mp3" if uid == "demo" else STORE.path(song) / "music.mp3")
+        return FileResponse(STORE.path(song) / "music.mp3")
     if part == "vocal.mp3" and song.get("vocal"):
         return FileResponse(STORE.path(song) / part)
     if part == "clip.mp4" and song["video"]:
@@ -553,12 +619,39 @@ def media(uid: str, part: str):
     return Response(status_code=404)
 
 
+@app.post("/api/lyrics-sync")
+def preview_sync(req: Request, body: dict):
+    """Preview corrections on a previously prepared song, without changing it."""
+    require_host(req)
+    song = get_song(body.get("id", ""))
+    automatic = song.get("lyrics_source") or "Whisper" in song["timing"]
+    if not song.get("vocal") or not song["lines"] or not automatic:
+        raise UserError("Для сверки нужны отдельный вокал и автоматическая разметка.")
+    if not SYNC_LOCK.acquire(blocking=False):
+        raise UserError("Сверка уже идёт. Дождись её завершения.")
+    try:
+        import word_timing
+
+        with tempfile.TemporaryDirectory(dir=STORE.input) as work:
+            path = STORE.path(song) / "vocal.mp3"
+            samples = audio_engine.decode(path, work, rate=word_timing.RATE, channels=1)[:, 0]
+            lines = song["lines"]
+            text = " ".join(w[0] for row in lines for w in row)
+            scores = None
+            if lyrics.language_for(text, "auto") == "ru":
+                scores = word_timing.emissions(samples, lambda *_: None)
+            result = lyrics.sync_vocals(lines, samples, song["duration"], scores)
+            return {"changed": result != lines, "text": lyrics.lrc(result)}
+    except (RuntimeError, ValueError, ImportError, OSError) as exc:
+        raise UserError("Не удалось сверить слова с вокалом. Прежние метки сохранены.") from exc
+    finally:
+        SYNC_LOCK.release()
+
+
 @app.post("/api/lyrics")
 def edit(req: Request, body: dict):
     require_host(req)
     uid = body.get("id", "")
-    if uid == "demo":
-        raise UserError("Это демоверсия.")
     song = get_song(uid).copy()
     rows, _ = lyrics.parse(str(body.get("text", "")), song["duration"])
     if not rows:
@@ -566,6 +659,7 @@ def edit(req: Request, body: dict):
     song["lines"] = lyrics.compact(
         [r[3] or lyrics.approximate(*r[:3]) for r in rows], song["duration"]
     )
+    song.pop("lyrics_source", None)
     song["timing"] = "Свой LRC" + (
         " · по строкам" if any(not r[3] for r in rows) else " · метки слов"
     )
@@ -592,8 +686,6 @@ def control(req: Request, body: dict):
             commands.clear()
             room.clear()
         elif op == "save":
-            if uid == "demo":
-                raise UserError("Демо уже установлено.")
             songs[uid] = STORE.keep(get_song(uid))
             if uid in tasks:
                 tasks[uid]["msg"] = "Готово · сохранено"
@@ -631,7 +723,7 @@ def control(req: Request, body: dict):
                     tasks[uid]["msg"] = "Отменяю…"
         elif op == "delete":
             require_host(req)
-            if uid == "demo" or uid not in songs:
+            if uid not in songs:
                 raise UserError("Невозможно удалить эту песню.")
             if connected() and room["status"].get("id") == uid:
                 raise UserError("Сначала останови песню на ТВ.")
@@ -667,8 +759,23 @@ def poll(body: dict):
         }
 
 
+@app.get("/motion/{asset}")
+def motion_asset(req: Request, asset: str):
+    if not WINDOWS_PLAYER or not local(req):
+        return Response(status_code=404)
+    if asset == "stage.css":
+        return FileResponse(WEB / "motion" / asset, media_type="text/css")
+    if asset in MOTION_SCRIPTS:
+        return FileResponse(WEB / "motion" / asset, media_type="text/javascript")
+    return Response(status_code=404)
+
+
 @app.get("/{asset}")
 def asset_file(asset: str):
+    if WINDOWS_PLAYER and asset in ("windows.js", "bass.js", "limiter.js", "encore.js", "listen.js"):
+        return FileResponse(WEB / asset, media_type="text/javascript")
+    if WINDOWS_PLAYER and asset == "listen.css":
+        return FileResponse(WEB / asset, media_type="text/css")
     if asset == "Manrope.ttf":
         return FileResponse(WEB / "fonts" / asset)
     if asset not in ("main.js", "search.js", "style.css", "logo.svg"):
@@ -689,12 +796,7 @@ if __name__ == "__main__":
         print("На бис  |  " + url + "\nОставь окно открытым. Для остановки нажми Ctrl+C.", flush=True)
     server = serve("127.0.0.1", port)
     if args.desktop:
-        # Both launchers own the input pipe. EOF also stops an orphaned host.
-        def watch_launcher():
-            sys.stdin.readline()
-            server.should_exit = True
-
-        threading.Thread(target=watch_launcher, daemon=True).start()
+        watch_launcher(server)
     if args.desktop or not args.no_browser:
 
         def launch():

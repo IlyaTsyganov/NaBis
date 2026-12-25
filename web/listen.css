@@ -1,0 +1,184 @@
+/* Only the surrounding controls belong to NaBis. The video always gets its
+   own rectangular area, without masks, text, controls or effects over it. */
+.listen-dock {
+  --listen-gutter: clamp(16px, 1.65vw, 26px);
+  display: grid;
+  grid-template-areas: 'head head' 'film copy';
+  grid-template-columns: minmax(330px, 1.6fr) minmax(235px, 1fr);
+  align-items: center;
+  width: min(91%, 1050px);
+  margin: 22px auto 0;
+  padding: 0 var(--listen-gutter) var(--listen-gutter);
+  gap: 0 var(--listen-gutter);
+  border: 1px solid #ffffff19;
+  border-radius: 24px;
+  background:
+    radial-gradient(ellipse at 2% 5%, #c1fb6f10, transparent 53%),
+    linear-gradient(140deg, #232429, #19191e);
+  box-shadow: inset 0 1px 0 #ffffff08, 0 22px 60px -26px #000b;
+  scroll-margin-block-start: 10px;
+}
+.listen-dock svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.listen-head {
+  grid-area: head;
+  min-height: 59px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 15px;
+  font-weight: 780;
+  letter-spacing: -.025em;
+}
+.listen-mode {
+  color: var(--lime, #d3fc6a);
+  font-size: 11px;
+  letter-spacing: .05em;
+  font-weight: 750;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: #d3fc6a12;
+}
+.listen-dock .listen-close {
+  margin-left: auto;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border-radius: 50%;
+  background: #ffffff0a;
+  color: #dcdce2;
+}
+.listen-dock .listen-close:hover {
+  background: #ffffff1a;
+  color: #fff;
+}
+.listen-close svg { width: 22px; height: 22px; }
+.listen-video {
+  grid-area: film;
+  display: block;
+  width: 100%;
+  min-width: 200px;
+  min-height: 200px;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: #101013;
+  border: none;
+}
+.listen-copy {
+  grid-area: copy;
+  min-width: 0;
+  color: var(--fg, white);
+}
+.listen-dock .listen-title {
+  font: inherit;
+  font-weight: 780;
+  font-size: clamp(20px, 1.85vw, 32px);
+  line-height: 1.2;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.listen-artist {
+  margin-top: 5px;
+  font-size: 15px;
+  line-height: 1.35;
+  font-weight: 550;
+  color: #c3c4cd;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.listen-actions {
+  margin: 20px 0 12px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.listen-actions button {
+  flex: 1 1 auto;
+  padding: 10px 12px;
+  min-height: 44px;
+  border-radius: 13px;
+}
+.listen-actions .listen-search {
+  background: #ffffff0e;
+  color: #ededef;
+}
+.listen-search:hover { background: #ffffff1c; }
+.listen-link {
+  color: #b7b7c3;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 28px;
+}
+.listen-link svg { width: 15px; height: 15px; }
+.listen-link:hover { color: #fff; }
+body.listen-open main.frame {
+  padding-top: clamp(20px, 3vw, 40px);
+}
+body.listen-open .hero { grid-template-columns: minmax(0, 1fr); }
+body.listen-open .hero .heroArt { display: none; }
+
+/* Large windows have room for a pinned right-hand player and a scrollable library. */
+@media (min-width: 1150px) and (min-height: 630px) {
+  body.listen-open {
+    --listen-width: clamp(410px, 36vw, 560px);
+    --listen-gap: clamp(24px, 3vw, 58px);
+    padding-right: calc(var(--listen-width) + var(--listen-gap));
+  }
+  body.listen-open .listen-dock {
+    z-index: 7;
+    position: fixed;
+    top: var(--listen-gap);
+    right: var(--listen-gap);
+    width: var(--listen-width);
+    max-height: calc(100dvh - 2 * var(--listen-gap));
+    overflow-y: auto;
+    margin: 0;
+    grid-template-areas: 'head' 'film' 'copy';
+    grid-template-columns: minmax(0, 1fr);
+  }
+  body.listen-open .listen-copy { margin-top: 20px; }
+  body.listen-open .lower { grid-template-columns: minmax(0, 1fr); }
+  body.listen-open nav { gap: 12px; }
+  body.listen-open nav .wide { display: none; }
+  body.listen-open #toast {
+    left: calc((100% - var(--listen-width) - var(--listen-gap)) / 2);
+    max-width: calc(94% - var(--listen-width) - var(--listen-gap));
+  }
+}
+@media (max-width: 690px) {
+  .listen-dock {
+    width: min(94%, 490px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'head' 'film' 'copy';
+    padding: 0 12px 10px;
+    border-radius: 18px;
+    margin-top: 12px;
+  }
+  .listen-head { min-height: 52px; }
+  .listen-copy { margin-top: 13px; }
+  .listen-actions { margin: 12px 0 5px; }
+  .listen-artist { font-size: 14px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .listen-copy { animation: listen-arrive .32s cubic-bezier(.18,.75,.22,1); }
+  @keyframes listen-arrive {
+    from { transform: translateY(8px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+  }
+}

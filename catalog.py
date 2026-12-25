@@ -13,6 +13,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import requests
+import lyric_sources
 from audio_engine import LIMIT, UserError, ffmpeg
 
 SERVICES = {"yt": "YouTube Music", "sc": "SoundCloud"}
@@ -21,15 +22,21 @@ _lrclock = threading.Lock()
 _lrctime = 0.0
 
 
-def lrc_request(params, get=None):
+def lrc_request(params, get=None, *, deadline=None):
     global _lrctime
     with _lrclock:
         delay = _lrctime - time.monotonic()
         if delay > 1:
             raise requests.RequestException("LRCLIB temporarily unavailable")
         time.sleep(max(delay, 0))
+        timeout = (4, 7)
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise requests.Timeout()
+            timeout = (min(4, left), min(7, left))
         response = (get or requests.get)(
-            "https://lrclib.net/api/search", params=params, timeout=(4, 7),
+            "https://lrclib.net/api/search", params=params, timeout=timeout,
             headers={"User-Agent": AGENT},
         )
         _lrctime = time.monotonic() + 0.24
@@ -120,15 +127,24 @@ def rank(row, artist, title, kind="song", duration=0):
 
 
 class Session(requests.Session):
+    deadline = None
+
     def request(self, *args, **kw):
         kw["timeout"] = (6, 15)
+        if self.deadline is not None:
+            left = self.deadline - time.monotonic()
+            if left <= 0:
+                raise requests.Timeout()
+            kw["timeout"] = (min(4, left), min(6, left))
         return super().request(*args, **kw)
 
 
-def yt():
+def yt(*, deadline=None):
     from ytmusicapi import YTMusic
 
-    return YTMusic(requests_session=Session())
+    session = Session()
+    session.deadline = deadline
+    return YTMusic(requests_session=session)
 
 
 def youtube(query, video=False, *, client=None):
@@ -374,44 +390,17 @@ def download(item, folder, stem, video=False, *, picture_only=False):
     )
 
 
-def get_lyrics(item, artist, title, duration):
-    import identify
+def lyric_candidates(item, artist, title, duration):
+    from functools import partial
+    import lyric_providers as providers
 
-    reference = {}
-    try:
-        lead, simple = identify.studio_names(artist, title)
-        params = [{"track_name": title, "artist_name": artist},
-                  {"q": simple + " " + lead}, {"q": simple}]
-        for query in params:
-            for row in lrc_request(query).json()[:40]:
-                a, t = row.get("artistName") or "", row.get("trackName") or ""
-                if not identify.same_recording({"artist": a, "title": t}, artist, title):
-                    continue
-                diff = abs(float(row.get("duration") or 0) - duration)
-                if diff <= 4.5 and row.get("syncedLyrics"):
-                    reference.setdefault(row["syncedLyrics"], diff)
-                if diff <= max(12, duration * .06) and row.get("plainLyrics"):
-                    reference.setdefault(row["plainLyrics"], 100 + diff)
-            if reference and min(reference.values()) < .8:
-                break
-    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    if reference and min(reference.values()) < 100:
-        return min(reference, key=reference.get), "LRCLIB"
-    try:
-        if item.get("service") == "yt":
-            client = yt()
-            code = client.get_watch_playlist(videoId=item["key"], limit=1).get("lyrics")
-            if code:
-                data = client.get_lyrics(code, timestamps=True)
-                if data and data.get("hasTimestamps"):
-                    return "\n".join(
-                        f"[{x.start_time // 60000:02d}:{x.start_time % 60000 / 1000:06.3f}]{x.text}"
-                        for x in data["lyrics"]
-                    ), "YouTube Music"
-    except Exception as exc:  # noqa: BLE001 - External lyric providers can raise their own exceptions.
-        # Third-party APIs may change. Never log account tokens or lyric contents.
-        print("Нет ответа от источника текста:", type(exc).__name__)
-    if reference:
-        return min(reference, key=reference.get), "LRCLIB"
-    return "", ""
+    lookups = [partial(fetch, artist, title, duration) for fetch in (
+        providers.lrclib, providers.lrc_red, providers.lyricsplus, providers.unison, providers.kugou
+    )]
+    lookups.append(partial(providers.youtube, item, artist, title, duration))
+    return lyric_sources.collect(lookups)
+
+
+def get_lyrics(item, artist, title, duration, *, require_times=False):
+    versions = lyric_candidates(item, artist, title, duration)
+    return lyric_sources.select(versions, duration, require_times=require_times)

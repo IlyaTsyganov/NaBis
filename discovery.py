@@ -308,12 +308,57 @@ def _video_hints(query, progressive, strict=False):
     ], pending
 
 
+def _music_rows(query, *, progressive=False):
+    """Keep provider order and the actual recording ID for the Music picker.
+
+    Both the short list and the explicit search share one cached catalogue
+    request. A missing provider is different from an empty set of releases.
+    """
+    data, pending = _collect(query, ["yt"], progressive=progressive)
+    if "yt" not in data and not pending:
+        raise UserError("YouTube Music не ответил. Проверь подключение или повтори поиск.")
+    seen = set()
+    rows = []
+    for row in data.get("yt", ()):
+        key = row.get("key")
+        if (row.get("service") != "yt" or not isinstance(key, str)
+                or not videos.VIDEO_ID.fullmatch(key) or key in seen):
+            continue
+        seen.add(key)
+        rows.append(row)
+    return rows, pending
+
+
+def _music_selection(query, key):
+    """Resolve a suggestion to that exact Music item, even for namesakes."""
+    if not isinstance(key, str) or not videos.VIDEO_ID.fullmatch(key):
+        raise UserError("Выбери запись YouTube Music из списка.")
+    # _collect reuses the suggestion's future until it expires. A later
+    # lookup must still match the selected ID, even if the order changes.
+    rows, pending = _music_rows(query)
+    if pending:
+        raise UserError("YouTube Music долго отвечает. Попробуй ещё раз.")
+    for row in rows:
+        if row["key"] == key:
+            return dict(row, why="name")
+    raise UserError("Этой записи больше нет в выдаче YouTube Music. Обнови поиск.")
+
+
 def suggestions(query, *, progressive=False, service="auto"):
     query = clean_query(query)
     if len(norm(query)) < 2:
         return [], False
     if service == "youtube":
         return _video_hints(query, progressive)
+    if service == "yt":
+        rows, pending = _music_rows(query, progressive=progressive)
+        if rows or pending:
+            return [
+                dict(artist=r["artist"], title=r["title"], album=r.get("album", ""),
+                     duration=r["duration"], videoId=r["key"], service="yt", why="name")
+                for r in rows[:5]
+            ], pending
+        # If no recording was found, keep the existing lyric/title lookup.
     data, pending = _gather(query, _providers(query), progressive=progressive)
     hits = identify.rank_names(query, data)
     phrase = len(norm(query).split()) >= 2 and len(norm(query)) >= 6
@@ -423,6 +468,15 @@ def search(query, service="auto", *, suggest=False, selected=None):
         raise UserError("Источник не подключён.")
     if suggest:
         return suggestions(query, service=service)[0]
+    if service == "yt":
+        if selected and selected.get("videoId") is not None:
+            return [_music_selection(query, selected["videoId"])]
+        if not selected:
+            rows, pending = _music_rows(query)
+            if pending:
+                raise UserError("YouTube Music долго отвечает. Попробуй ещё раз.")
+            if rows:
+                return [dict(row, why="name") for row in rows[:12]]
     if service in ("auto", "youtube") and selected and selected.get("videoId"):
         key = selected["videoId"]
         videos.url(key)

@@ -50,9 +50,10 @@ class Vocal(unittest.TestCase):
         self.assertEqual(len(voice), len(self.mix))
         self.assertGreater(np.corrcoef(voice[:,0],self.voice[:,0])[0,1], .998)
         self.assertGreater(np.corrcoef(back[:,0],self.back[:,0])[0,1], .998)
-        with patch.object(server,"STORE",self.store), patch.dict(server.songs, {"song":saved}):
+        tracks = {"song": saved, "backing-only": dict(saved, vocal=False)}
+        with patch.object(server, "STORE", self.store), patch.dict(server.songs, tracks):
             self.assertEqual(Path(server.media("song","vocal.mp3").path), final/"vocal.mp3")
-            self.assertEqual(server.media("demo","vocal.mp3").status_code,404)
+            self.assertEqual(server.media("backing-only", "vocal.mp3").status_code,404)
 
     def test_existing_backing_is_kept_but_voice_comes_from_original(self):
         self.files["minus"] = "elsewhere.mp3"

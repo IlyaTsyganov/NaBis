@@ -87,7 +87,7 @@ class NaBis : Form {
                 if (!e.IsSuccess) { Fail("Не удалось открыть окно караоке."); return; }
                 if (!test) return;
                 for(int i=0;i<80;i++) {
-                    if (await view.ExecuteScriptAsync("!!(document.querySelector('#source option') && document.querySelector('#countArc') && document.querySelector('#songProgress'))")=="true") {
+                    if (await view.ExecuteScriptAsync("!!(window.NaBisWindows && document.querySelector('#source option') && document.querySelector('#countArc') && document.querySelector('#songProgress') && !document.querySelector('#wordLine'))")=="true") {
                         Environment.ExitCode=0; break;
                     }
                     await System.Threading.Tasks.Task.Delay(100);

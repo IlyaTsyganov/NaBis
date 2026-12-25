@@ -6,6 +6,7 @@ const esc = (s) =>
     (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' })[c],
   );
 const icons = {
+  wave: 'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
   wifi: 'M2 8q10-9 20 0M5.5 12q6.5-6 13 0M9 16q3-3 6 0M12 20h.01',
   tv: 'M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M8 21h8',
   search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',
@@ -73,6 +74,15 @@ let options = pref.get('opts', {
   fallback: true,
   studio: true,
 });
+function backingLabel(track) {
+  if (!track?.audio) return '';
+  if (track.audio.startsWith('Минус · ')) return track.separator || track.audio.slice('Минус · '.length);
+  if (track.audio.startsWith('Готовый минус') || track.audio === 'Свой минус')
+    return track.separator ? track.audio + ' · Вокал · ' + track.separator : track.audio;
+  return '';
+}
+// Ignore legacy model identifiers. Only offer models advertised by this host.
+delete options.separator;
 const languages = {
   auto: 'Авто',
   ru: 'Русский',
@@ -87,6 +97,22 @@ const languages = {
   zh: 'Китайский',
   pt: 'Португальский',
 };
+function modelOptions() {
+  return Object.entries(flags.separators || {}).map(([key,label]) =>
+    `<option value="${esc(key)}"${key === options.separator ? ' selected' : ''}>${esc(label)}</option>`).join('');
+}
+function setModel(key, save = true) {
+  if (!Object.hasOwn(flags.separators || {}, key)) return;
+  options.separator = key;
+  $('modelChoice').value = key;
+  if (save) pref.set('karaokeModel', key);
+}
+function modelSetting() {
+  if (!flags.separators) return '';
+  return `<label class="separatorField"><span>Подавление вокала</span>
+    <select name="karaokeModel">${modelOptions()}</select>
+    <small>Fast — быстрая подготовка. Kim — баланс качества и скорости. RoFormer — для мощного ПК с видеокартой. Выбор применяется к новым песням.</small></label>`;
+}
 function languagesHTML() {
   return `<label><span>Язык песни</span><select name="lang">${Object.entries(languages)
     .map(([v, n]) => `<option value="${v}" ${options.lang === v ? 'selected' : ''}>${n}</option>`)
@@ -146,6 +172,7 @@ function guard(fn) {
 }
 const click = (k, fn) => ($(k).onclick = guard(fn));
 function modal(title, content) {
+  window.NaBisListen?.close();
   if ($('shade').hidden) popupBack = document.activeElement;
   $('shade').hidden = false;
   $('modalName').textContent = title;
@@ -211,7 +238,7 @@ function render() {
     song.temporary = !!byId[song.id].temporary;
     $('savePlaying').hidden = !song.temporary || display;
   }
-  const saved = data.tracks.filter((s) => s.id !== 'demo');
+  const saved = data.tracks;
   $('size').textContent = saved.length;
   $('qlen').textContent = data.queue.length;
   $('startQueue').hidden = !data.queue.length;
@@ -230,7 +257,7 @@ function render() {
     saved
       .map(
         (s) =>
-          `<div class="row track"><button class="disc" data-act="play" data-id="${s.id}" aria-label="Спеть ${esc(s.title)}">${icon('play')}</button>${name(s, (s.clip ? 'Клип' : 'Фон') + (s.text ? '' : ' · Без текста'), s.temporary ? `<div class="retention">До закрытия ${keepButton(s)}</div>` : '')}<time>${time(s.duration)}</time>${round('add', 'add', 'В очередь', s.id)}${round('dots', 'info', 'Подробнее', s.id)}</div>`,
+          `<div class="row track"><button class="disc" data-act="play" data-id="${s.id}" aria-label="Спеть ${esc(s.title)}">${icon('play')}</button>${name(s, [backingLabel(s), s.clip ? 'Клип' : 'Фон', s.text ? '' : 'Без текста'].filter(Boolean).join(' · '), s.temporary ? `<div class="retention">До закрытия ${keepButton(s)}</div>` : '')}<time>${time(s.duration)}</time>${round('add', 'add', 'В очередь', s.id)}${round('dots', 'info', 'Подробнее', s.id)}</div>`,
       )
       .join('') ||
       empty(
@@ -244,7 +271,7 @@ function render() {
     data.queue
       .map(
         (id, i) =>
-          `<div class="row"><span class="number">${i + 1}</span>${name(byId[id])}${round('close', 'remove', 'Убрать из очереди', id, i)}</div>`,
+          `<div class="row"><span class="number">${i + 1}</span>${name(byId[id], backingLabel(byId[id]))}${round('close', 'remove', 'Убрать из очереди', id, i)}</div>`,
       )
       .join('') ||
       empty('list', 'Очередь пуста', 'Нажми «+» у готовой песни, чтобы она прозвучала следующей.'),
@@ -272,13 +299,96 @@ function render() {
       }
     }
   }
-  $('demo').innerHTML = icon('play') + (data.tv && !display ? 'Демо на ТВ' : 'Спеть демо');
+
 }
 const command = (op, id = '', value = null, extra = {}) =>
   api('control', { op, id, value, client, ...extra });
 async function control(op, id = '', value = null, extra = {}) {
   await command(op, id, value, extra);
   await poll();
+}
+// Only the client that pressed Sing can auto-start a job. Background preparation
+// never changes what is already playing, and an old result cannot steal the stage.
+let preparation = null;
+function openPreparation(id, track) {
+  window.NaBisListen?.close();
+  if (!window.Encore) return;
+  const item = {id, display, tv: Boolean(data.tv)};
+  const leave = () => { if (preparation === item) preparation = null; };
+  preparation = item;
+  item.scene = window.Encore.begin({
+    title: track.title, artist: track.artist, origin: track.origin,
+    model: track.ready ? 'Готовый минус' : flags.separators?.[options.separator],
+    onMinimize() {
+      leave();
+      notify('Подготовка продолжится в фоне. Когда песня будет готова, нажми «Спеть».');
+    },
+    onCancel: guard(async () => { leave(); await control('dismiss', id); }),
+  });
+}
+async function followPreparation() {
+  const item = preparation;
+  if (!item) return;
+  const job = data.jobs.find(j => j.id === item.id);
+  if (!job) {
+    // The first poll may have been sent before the submit response.
+    if (!item.seen) return;
+    preparation = null;
+    window.Encore.close(item.scene);
+    return;
+  }
+  item.seen = true;
+  if (job.state === 'error' || job.cancel) {
+    preparation = null;
+    window.Encore.close(item.scene);
+    $('working').scrollIntoView({block:'nearest'});
+    return;
+  }
+  window.Encore.progress(job.progress, job.msg, item.scene);
+  if (job.state !== 'done') return;
+  preparation = null;
+  if (item.display !== display || item.tv !== Boolean(data.tv)) {
+    window.Encore.close(item.scene);
+    notify('Песня готова. Выбери экран и нажми «Спеть».');
+    return;
+  }
+  try {
+    await choose(item.id, item.scene);
+  } catch (e) {
+    window.Encore.close(item.scene);
+    notify(e.message);
+  }
+}
+async function singResult(b, background = false, triggerRect = null) {
+  const {id, ready, trackTitle, artist} = b.dataset;
+  if (ready === '1') return choose(id);
+  if (b.disabled) return;
+  b.disabled = true;
+  try {
+    const auto = !!window.Encore && !background;
+    // Measure before the request can change layout or replace the search row.
+    const box = auto ? triggerRect || b.getBoundingClientRect() : null;
+    const origin = box?.width && box.height ? {
+      x: (box.left + box.width / 2) / window.innerWidth,
+      y: (box.top + box.height / 2) / window.innerHeight,
+      width: box.width, height: box.height,
+    } : null;
+    const job = await api('prepare', {...options, id, save: $('keepTrack').checked,
+      queue: auto ? false : background || options.queue});
+    $('keepTrack').checked = false;
+    if (auto) {
+      if (song) stopSong();
+      connectWindowsSound();
+      openPreparation(job.id, {title:trackTitle, artist, origin});
+    } else {
+      $('results').hidden = true;
+      main.classList.remove('hasResults');
+    }
+    await poll();
+    if (!auto) notify('Подготовка началась');
+  } finally {
+    b.disabled = false;
+  }
 }
 let polling = false;
 async function poll() {
@@ -304,6 +414,7 @@ async function poll() {
       notify('Экран отключён');
     }
     render();
+    await followPreparation();
     for (let event of data.events) await receive(event);
   } catch (e) {
     $('connectState').className = 'error';
@@ -314,6 +425,9 @@ async function poll() {
   }
 }
 function showGate() {
+  window.NaBisListen?.close();
+  window.Encore?.close();
+  preparation = null;
   live = false;
   $('gate').hidden = false;
   main.hidden = $('controls').hidden = true;
@@ -326,6 +440,8 @@ function showGate() {
 async function boot() {
   flags = await api('init');
   $('network').hidden = $('upload').hidden = !flags.host;
+  $('guestTV').hidden = flags.host;
+  $('cardTitle').innerHTML = flags.host ? 'Своя<br>запись' : 'Экран<br>караоке';
   if (!flags.access) {
     showGate();
     return;
@@ -335,7 +451,20 @@ async function boot() {
   $('source').innerHTML = Object.entries(flags.services)
     .map(([k, n]) => `<option value="${k}">${esc(n)}</option>`)
     .join('');
-  if (flags.services[pref.get('service', 'auto')]) $('source').value = pref.get('service', 'auto');
+  const service = pref.get('service', flags.separators && flags.services.yt ? 'yt' : 'auto');
+  if (flags.services[service]) $('source').value = service;
+  if (flags.separators) {
+    if (!pref.get('opts', null)) {
+      // Keep the selected recording and use its own separated vocal for timing.
+      Object.assign(options, {studio:false, minus:false, fallback:false, video:false});
+    }
+    const choice = $('modelChoice');
+    choice.parentNode.hidden = false;
+    choice.innerHTML = modelOptions();
+    const key = pref.get('karaokeModel', flags.defaultSeparator);
+    setModel(Object.hasOwn(flags.separators, key) ? key : flags.defaultSeparator, false);
+    choice.onchange = () => setModel(choice.value);
+  }
   live = true;
   await poll();
 }
@@ -351,6 +480,7 @@ click('options', () => {
   modal(
     'Поиск и подготовка',
     `<form class="stack" id="opts">
+ ${modelSetting()}
  ${check('onlineHints', 'Подсказки из интернета при вводе', pref.get('onlineHints', true))}
  ${check('studio', 'Для ссылок и роликов YouTube искать студийный звук отдельно', options.studio !== false)}
  ${check('minus', 'Сначала искать готовый минус', options.minus)}${check('fallback', 'При ошибке искать ту же песню в другом сервисе', options.fallback !== false)}${check('video', 'Показывать клип, если доступен', options.video)}${check('queue', 'Добавлять готовые песни в очередь', options.queue)}${languagesHTML()}<p>В студийном режиме клип используется только для изображения. Если клип недоступен, появится динамический фон. Отключи студийный режим, чтобы взять звук прямо из выбранного ролика.</p><button class="accent">Сохранить</button></form>`,
@@ -367,6 +497,7 @@ click('options', () => {
       lang: d.get('lang'),
     };
     pref.set('onlineHints', d.has('onlineHints'));
+    setModel(d.get('karaokeModel'));
     pref.set('opts', options);
     dismiss();
   };
@@ -399,10 +530,18 @@ click('upload', () => {
     b.disabled = true;
     b.textContent = 'Загружаю…';
     try {
-      await api('upload', new FormData(form));
+      const payload = new FormData(form);
+      if (options.separator) payload.set('separator', options.separator);
+      const job = await api('upload', payload);
       dismiss();
+      const automatic = window.Encore && !payload.has('queue') && !song && !display && !data.tv;
+      if (automatic) openPreparation(job.id, {
+        title: payload.get('title') || payload.get('audio')?.name,
+        artist: payload.get('artist') || 'Свой файл',
+        ready: payload.has('ready'),
+      });
       await poll();
-      notify('Трек добавлен в обработку');
+      if (!automatic) notify('Трек добавлен в обработку');
     } finally {
       b.disabled = false;
       b.textContent = 'Подготовить';
@@ -442,10 +581,10 @@ click('help', () =>
     'Как петь',
     `<p>1. Введи название, имя исполнителя или несколько слов подряд. Для обычного YouTube выбери «YouTube» под поиском или вставь ссылку на один ролик. Выбери подсказку или нажми «Найти». Режим «Все источники» проверяет доступные сервисы. Сверь исполнителя, источник и длительность. Если песня уже есть в «Моих песнях», можно петь сразу.</p>
 <p>«Другие сайты» откроет поиск в браузере. Вставь прямую ссылку на трек из Apple Music или Spotify либо на клип из VK Видео, RUTUBE или YouTube. Для караоке программа отдельно подберёт доступную студийную запись.</p>
-<p>2. Нажми «Подготовить». Пока программа открыта, песню можно повторять. Чтобы оставить её на следующий раз, отметь «Сохранить после подготовки» или нажми «Сохранить» у готовой песни.</p>
+<p>2. Нажми «Спеть» для подготовки и перехода к караоке. Пока программа открыта, песню можно повторять. Чтобы оставить её на следующий раз, отметь «Сохранить после подготовки» или нажми «Сохранить» у готовой песни.</p>
 <p>3. Нажми ▶ у готового трека. В плеере можно сдвигать отдельно текст и видео. Кнопка «+» добавляет трек в очередь.</p>
 <p>4. Для телевизора открой «Подключить устройство» на компьютере. На ТВ открой показанный адрес и нажми «Экран ТВ». Теперь с телефона можно выбирать песни.</p>
-<p>Используй музыку и видео, на обработку которых у тебя есть разрешение. По умолчанию для ролика YouTube подбирается отдельный студийный трек. Его можно заменить звуком ролика в параметрах.</p>`,
+<p>Используй музыку и видео, на обработку которых у тебя есть разрешение. «Слушать» открывает исходную запись в плеере YouTube. «Спеть» запускает отдельную подготовку. Настройки звука и модель можно поменять в параметрах.</p>`,
   ),
 );
 
@@ -482,13 +621,16 @@ async function info(id) {
   const t = await api('track/' + id);
   modal(
     t.title,
-    `<h3>${esc(t.artist)}</h3><p>${esc(t.source)} · ${time(t.duration)}<br>${esc(t.audio)}<br>${t.video.length ? 'Клип без звука' : 'Динамический фон'}<br>${esc(t.timing)}</p>
+    `<h3>${esc(t.artist)}</h3><p>${esc(t.source)} · ${time(t.duration)}<br>${esc(t.audio)}<br>${t.video.length ? 'Клип без звука' : 'Динамический фон'}</p>
+ ${t.separator && !t.audio.includes(t.separator) ? '<p>Модель выделения вокала · ' + esc(t.separator) + '</p>' : ''}
+ <p>Текст и время — ${esc(t.timing).replace(/^lrc\.red/, '<a href="https://lrc.red/" target="_blank" rel="noopener noreferrer">lrc.red</a>')}</p>
  ${t.uploader ? '<p>Публикация · ' + esc(t.uploader) + '</p>' : ''}
- ${id === 'demo' ? '' : t.vocal ? '<p>В плеере можно добавить голос ползунком «Вокал». Начальная громкость — 0%.</p>' : '<p>Отдельного вокала нет. Для его регулировки подготовь песню заново из записи с голосом.</p>'}
+ ${t.vocal ? '<p>В плеере можно добавить голос ползунком «Вокал». Начальная громкость — 0%.</p>' : '<p>Отдельного вокала нет. Для его регулировки подготовь песню заново из записи с голосом.</p>'}
  ${t.temporary ? '<p>Песня доступна до закрытия программы.</p><button class="accent" id="saveInInfo">Сохранить песню</button>' : ''}
  ${t.notes.map((n) => `<p>${esc(n)}</p>`).join('')}
- ${id === 'demo' ? '' : '<div><small>Найти эту песню на других сайтах</small>' + siteLinks(trackQuery(t)) + '</div>'}
+ ${'<div><small>Найти эту песню на других сайтах</small>' + siteLinks(trackQuery(t)) + '</div>'}
  ${t.lines.length ? `<a class="btn" href="/media/${id}/words.lrc" download>Сохранить текст LRC</a>` : ''}
+ ${flags.host && t.vocal && t.lines.length && (t.lyrics_source || t.timing?.includes('Whisper')) ? '<button id="syncWords">Сверить с вокалом</button>' : ''}
  ${flags.host ? '<button id="editText">Изменить текст и время</button><button class="danger" id="delete">Удалить песню</button>' : ''}`,
   );
   if (t.temporary)
@@ -497,11 +639,10 @@ async function info(id) {
       dismiss();
     });
   if (!flags.host) return;
-  click('editText', async () => {
-    const text = await (await fetch('/media/' + id + '/words.lrc')).text();
+  function editWords(text, preview = false) {
     modal(
-      'Текст и время',
-      `<p>В квадратных скобках — начало строки, в угловых — границы слов. Можно вставить свой LRC целиком.</p>
+      preview ? 'Сверка с вокалом' : 'Текст и время',
+      `<p>${preview ? 'Метки уточнены по отдельной дорожке голоса. Нажми «Сохранить», чтобы применить их, или закрой окно, чтобы оставить прежние.' : 'В квадратных скобках — начало строки, в угловых — границы слов. Можно вставить свой LRC целиком.'}</p>
   <textarea id="words" spellcheck="false" aria-label="Метки LRC" placeholder="[00:01.00]Первая строка"></textarea>
   <button id="saveWords" class="accent">Сохранить</button>`,
     );
@@ -516,6 +657,25 @@ async function info(id) {
       await poll();
       notify(t.temporary ? 'Текст обновлён до закрытия программы' : 'Текст сохранён');
     });
+  }
+  click('editText', async () => {
+    const button = $('editText');
+    const text = await (await fetch('/media/' + id + '/words.lrc')).text();
+    if (button.isConnected) editWords(text);
+  });
+  if ($('syncWords')) click('syncWords', async () => {
+    const button = $('syncWords');
+    button.disabled = true;
+    button.textContent = 'Сверяю слова с вокалом…';
+    try {
+      const result = await api('lyrics-sync', { id });
+      if (!button.isConnected) return;
+      if (result.changed) editWords(result.text, true);
+      else notify('Уверенных поправок нет. Метки остались прежними.');
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Сверить с вокалом';
+    }
   });
   click('delete', () => {
     modal(
@@ -547,25 +707,20 @@ main.addEventListener(
       }
       return;
     }
-    if (act === 'prepare') {
-      b.disabled = true;
-      try {
-        await api('prepare', { ...options, id, save: $('keepTrack').checked });
-        $('keepTrack').checked = false;
-        $('results').hidden = true;
-        main.classList.remove('hasResults');
-        await poll();
-        notify('Подготовка началась');
-      } finally {
-        b.disabled = false;
-      }
+    if (act === 'listen') {
+      if (song) stopSong();
+      window.NaBisListen.open({
+        videoId: b.dataset.video, title: b.dataset.trackTitle, artist: b.dataset.artist,
+        onSing: guard(rect => singResult(b, false, rect)),
+      });
       return;
     }
+    if (act === 'prepare' || act === 'enqueue') return singResult(b, act === 'enqueue');
     await control(act, id, null, { index: +i });
     if (act === 'add') notify('Добавлено в очередь');
   }),
 );
-click('demo', () => choose('demo'));
+click('guestTV', () => $('display').click());
 click('startQueue', () => (data.tv && !display ? command('skip') : advance()));
 click('remoteToggle', () => command('toggle'));
 click('remoteNext', () => command('skip'));
@@ -593,7 +748,16 @@ let hudTimer,
   volume = pref.get('volume', 0.9);
 audio.volume = volume;
 slider($('volume'), volume * 100);
-let vocalLevel = 0, vocalBuffering = false;
+let vocalLevel = 0, vocalBuffering = false, previousVocal = 1;
+function showVocalButton() {
+  $('toggleVocal').textContent = vocalLevel ? 'Убрать вокал' : 'Вернуть вокал';
+  $('toggleVocal').setAttribute('aria-pressed', String(!vocalLevel));
+}
+click('toggleVocal', () => setVocal(vocalLevel ? 0 : previousVocal));
+function connectWindowsSound() {
+  window.NaBisWindows?.attach(audio, voice, () =>
+    notify('Часть звуковых эффектов недоступна. Проверь громкость.'));
+}
 function pauseVocal() {
   voice.muted = true;
   voice.pause();
@@ -601,6 +765,9 @@ function pauseVocal() {
 function clearVocal() {
   pauseVocal();
   vocalLevel = 0;
+  previousVocal = 1;
+  showVocalButton();
+  window.NaBisWindows?.balance(0);
   vocalBuffering = false;
   if (voice.hasAttribute('src')) {
     voice.removeAttribute('src');
@@ -651,6 +818,9 @@ function syncVocal() {
 function setVocal(value) {
   if (!song?.vocal || !Number.isFinite(value)) return;
   vocalLevel = clamp(value, 0, 1);
+  if (vocalLevel) previousVocal = vocalLevel;
+  showVocalButton();
+  window.NaBisWindows?.balance(vocalLevel);
   slider($('vocal'), Math.round(vocalLevel * 100));
   $('vocalPercent').textContent = $('vocal').value + '%';
   if (!vocalLevel) pauseVocal();
@@ -677,6 +847,7 @@ function showHUD() {
   }
 }
 function enterPlayer() {
+  window.NaBisListen?.close();
   player.hidden = false;
   $('mini').hidden = true;
   document.body.classList.add('playing');
@@ -705,6 +876,8 @@ function minimize() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 function stopSong() {
+  window.Encore?.close();
+  preparation = null;
   loadNo++;
   clearVocal();
   audio.pause();
@@ -728,16 +901,23 @@ async function advance() {
   } else if (!song || audio.ended) stopSong();
   else notify('В очереди пока нет песен');
 }
-async function choose(id) {
+async function choose(id, scene) {
+  window.NaBisListen?.close();
   if (data.tv && !display) {
     if (song) stopSong();
+    if (scene != null) window.Encore?.close(scene);
     await command('play', id);
     notify('Отправлено на экран');
     return;
   }
-  await playSong(id);
+  await playSong(id, scene);
 }
-async function playSong(id) {
+async function playSong(id, scene) {
+  window.NaBisListen?.close();
+  if (scene == null) {
+    window.Encore?.close();
+    preparation = null;
+  }
   const ver = ++loadNo;
   clearVocal();
   audio.pause();
@@ -747,8 +927,11 @@ async function playSong(id) {
   $('resume').hidden = true;
   // Set the source while the user's gesture is still active, including on mobile Safari.
   const meta = api('track/' + id);
+  connectWindowsSound();
   audio.src = '/media/' + id + '/music.mp3';
-  const start = audio.play().then(
+  // The desktop WebView permits delayed start. Other clients still need
+  // play() inside the original gesture to unlock audio.
+  const start = window.Encore ? null : audio.play().then(
     () => true,
     () => false,
   );
@@ -760,6 +943,7 @@ async function playSong(id) {
     throw e;
   }
   if (ver !== loadNo) return;
+  if (scene != null && !window.Encore.active(scene)) return stopSong();
   song = track;
   $('vocalControl').hidden = !song.vocal;
   lineIndex = -1;
@@ -781,6 +965,12 @@ async function playSong(id) {
   enterPlayer();
   updatePlay();
   drawCue(audio.currentTime);
+  if (window.Encore) {
+    if (!await window.Encore.reveal(scene) || ver !== loadNo) return;
+    showHUD();
+    if (!await audio.play().then(() => true, () => false) && ver === loadNo) $('resume').hidden = false;
+    if (ver !== loadNo) return;
+  }
   if (
     song.notes.length &&
     song.lines.length &&
@@ -790,7 +980,7 @@ async function playSong(id) {
   if (song.notes.some((n) => n.includes('Первый источник')))
     notify('Трек получен из ' + song.source + '. Подробнее в меню песни.');
   if (!song.lines.length) notify('Текст не найден. Можно добавить LRC в меню песни.');
-  if (!(await start) && ver === loadNo) $('resume').hidden = false;
+  if (start && !(await start) && ver === loadNo) $('resume').hidden = false;
 }
 function updatePlay() {
   for (let k of ['play', 'miniPlay']) $(k).innerHTML = icon(audio.paused ? 'play' : 'pause');
@@ -935,8 +1125,18 @@ click('display', async () => {
     return;
   }
   // Unlock audio from the click before receiving remote commands.
+  connectWindowsSound();
   audio.muted = true;
-  audio.src = '/media/demo/music.mp3';
+  // One short, silent PCM buffer unlocks playback under the user's gesture.
+  const pcm = new Uint8Array(44 + 800);
+  const view = new DataView(pcm.buffer);
+  for (const [at, text] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])
+    pcm.set(new TextEncoder().encode(text), at);
+  for (const [at, n] of [[4,pcm.length-8],[16,16],[24,8000],[28,16000],[40,pcm.length-44]])
+    view.setUint32(at,n,true);
+  for (const [at, n] of [[20,1],[22,1],[32,2],[34,16]]) view.setUint16(at,n,true);
+  const silent = URL.createObjectURL(new Blob([pcm], {type:'audio/wav'}));
+  audio.src = silent;
   const unlock = audio
     .play()
     .then(() => {
@@ -952,6 +1152,7 @@ click('display', async () => {
     stopSong();
     await poll();
   } finally {
+    URL.revokeObjectURL(silent);
     audio.muted = false;
   }
 });
@@ -1062,6 +1263,11 @@ function drawCue(t) {
   if (!song) return;
   const progress = song.duration > 0 ? clamp(t / song.duration, 0, 1) : 0;
   $('songProgress').firstElementChild.style.transform = 'scaleX(' + progress + ')';
+  if (window.NaBisWindows) {
+    window.NaBisWindows.draw(song, t + lyricsShift, lineIndex === -1, showCounter);
+    lineIndex = 0;
+    return;
+  }
   const rows = song.lines;
   let now = t + lyricsShift;
   if (!rows.length) {
@@ -1271,6 +1477,7 @@ window.addEventListener('pagehide', () => {
 });
 window.addEventListener('keydown', (e) => {
   const k = e.key;
+  if (window.NaBisListen?.active() || document.body.classList.contains('encoreOpen')) return;
   if (!$('shade').hidden) {
     if (k === 'Escape') {
       e.preventDefault();
@@ -1339,7 +1546,7 @@ async function init() {
     await poll();
     setTimeout(
       loop,
-      display ? 420 : data.tv ? 780 : data.jobs.some((x) => x.state === 'working') ? 1000 : 1850,
+      preparation ? 390 : display ? 420 : data.tv ? 780 : data.jobs.some((x) => x.state === 'working') ? 1000 : 1850,
     );
   }
   loop();

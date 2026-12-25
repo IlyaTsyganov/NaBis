@@ -22,8 +22,30 @@ def build(dst):
     runtime.mkdir()
     for path in (root / "tools/smoke.py", *root.glob("*.py")):
         shutil.copy2(path, app)
-    shutil.copytree(root / "web", app / "web")
+    shutil.copytree(root / "web", app / "web", ignore=shutil.ignore_patterns("demo.mp3","fx-sound.mp3","vocal-panel.js","vocal-fx.js"))
     shutil.copy2(root / "README.md", dst)
+    # Keep DirectML inside the isolated worker, away from the alignment
+    # libraries imported by the host. Include only the three licensed networks.
+    sys.path.insert(0, str(root))
+    import audio_engine as audio
+    worker = root / "NabyTune-Karaoke" / "separate.py"
+    assets = Path(os.environ.get("NABIS_SEPARATOR_ASSETS", root / "dist/NabyTune-Karaoke-Models/app"))
+    weights = app / "weights"
+    weights.mkdir()
+    for filename, digest in {
+        audio.KIM: audio.FILES[audio.KIM],
+        "urktv-sep-fast-v2.onnx": "4bd8a2a9aa6555f1e71258415b0e888baa36ac6a8fd33ac87db7354e4d33e6dc",
+        "mel-roformer.fp16.onnx": "adcbbb826f12453fbb86652b503242d565a9c81cdef1bca2fe0e54752eba91ef",
+    }.items():
+        source = assets / "weights" / filename
+        if not source.is_file() or not audio.verify(source, digest):
+            raise ValueError(f"Missing or invalid model: {source}")
+        shutil.copy2(source, weights)
+    for name in ("URKTV-LICENSE.txt", "Mel-LICENSE.txt"):
+        shutil.copy2(assets / "weights" / name, weights)
+    shutil.copy2(worker, app)
+    shutil.copytree(assets / "dml" / "onnxruntime", app / "dml" / "onnxruntime",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     for path in (base / "python.exe", base / "LICENSE.txt", *base.glob("*.dll")):
         shutil.copy2(path, runtime)
     for name in ("Lib", "DLLs"):

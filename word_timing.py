@@ -64,7 +64,7 @@ def join_punctuation(rows):
     return out
 
 
-def anchors(words, logits):
+def anchors(words, logits, radius=1.6):
     """Time-constrained weighted subsequence alignment of CTC peaks to text.
 
     Unlike a hard assignment of every character, allow skipped letters on
@@ -92,12 +92,12 @@ def anchors(words, logits):
     tail = np.zeros(len(ids)+1, dtype=int)
     nodes = [None]
     for i, j, ch, mid in sequence:
-        lo, hi = np.searchsorted(times, (mid-1.6, mid+1.6))
+        lo, hi = np.searchsorted(times, (mid-radius, mid+radius))
         hits = np.flatnonzero(symbols[lo:hi] == ch) + lo
         weight = .52 if j < 0 else 1.
         for h in hits[::-1]:
             delta = abs(times[h] - mid)
-            value = best[h] + weight / (1 + (delta / .40)**2)
+            value = best[h] + weight / (1 + (delta / (radius / 4))**2)
             if value <= best[h+1]:
                 continue
             end = best.searchsorted(value)
@@ -212,6 +212,128 @@ def refine(rows, logits, samples):
                     ends[i] = min(ends[i], last+.09+quiet[0]*.02)
         w[1:] = [float(starts[i]), float(min(limit, max(ends[i], starts[i]+.05)))]
     return aligned, int(reliable.sum())
+
+
+def _quiet_start(power, threshold, frames):
+    """First sustained dip, ignoring short closures inside consonants."""
+    if len(power) < frames:
+        return None
+    counts = np.convolve((power < threshold).astype(int), np.ones(frames), "valid")
+    rests = np.flatnonzero(counts == frames)
+    return int(rests[0]) if len(rests) else None
+
+
+def _release(power, start, scan, limit, fallback):
+    # The last CTC letter may be the beginning of a sustained vowel. Keep
+    # highlighting through the decay, stopping at a sustained 160 ms dip.
+    voice = power[round(start * 50):round((scan + .06) * 50)]
+    if len(voice):
+        gate = max(1e-6, np.percentile(voice, 90) * .015)
+        window = power[round(scan * 50):round(min(limit, scan + 1.5) * 50)]
+        rest = _quiet_start(window, gate, 8)
+        if rest is not None:
+            return min(limit, scan + .02 * rest + .08)
+        if limit - scan <= 1.5:
+            return limit
+    return min(limit, max(fallback, scan + .12))
+
+
+def sync_phrases(rows, samples, logits=None):
+    """Recheck displaced words across line breaks on an isolated vocal stem."""
+    words = [w for row in rows for w in row]
+    if not words or len(samples) < HOP * 10:
+        return rows
+    power = np.mean(samples[:len(samples)//HOP*HOP].reshape(-1, HOP)**2, axis=1)
+    if power.max() < 1e-5:
+        return rows
+    # A wider search is only for corroborated corrections, not weak individual
+    # letters. Align the whole text in order so neighbours cannot share a peak.
+    marks = anchors(words, logits, radius=3.2) if logits is not None else [{} for _ in words]
+    starts = [w[1] for w in words]
+    duration = max(len(samples) / RATE, words[-1][2])
+    tails = {}
+
+    def levels(a, b):
+        return power[max(0, round(a * 50)):round(b * 50)]
+
+    def quiet(a, b):
+        v = levels(a, b)
+        if len(v) < 15:
+            return False
+        threshold = max(1e-6, np.percentile(v, 90) * .012)
+        return _quiet_start(v, threshold, 15) is not None
+
+    # Move late words left to right, early ones right to left. That frees
+    # space for neighbours without pushing an unrelated phrase out of place.
+    late, remaining = [], []
+    for i, peaks in enumerate(marks):
+        if 0 in peaks:
+            target = late if peaks[0] - .06 < starts[i] - .18 else remaining
+            target.append(i)
+    for i in late + remaining[::-1]:
+        word, a, _ = words[i]
+        limit = starts[i+1] if i+1 < len(words) else duration
+        peaks = marks[i]
+        size = len(letters(word))
+        hits = sorted(j for j in peaks if j >= 0)
+        first, last = peaks[0], peaks[hits[-1]]
+        onset = round(first - .06, 3)
+        if onset < 0 or onset + .06 > limit or last > limit + .04:
+            continue
+        if i and onset < starts[i-1] + .06:
+            continue
+        if any(peaks[k] - peaks[j] > .40 for j, k in zip(hits, hits[1:])):
+            continue
+        nearby = levels(onset, last + .09)
+        if not len(nearby) or nearby.max() < 1e-5:
+            continue
+        strong = len(hits) >= max(3, size * .6)
+        if abs(onset - a) > .18:
+            # A distant monosyllable is ambiguous unless it rejoins the next
+            # anchored word immediately after a real break in the vocal.
+            after_break = onset > a + .4 and quiet(a, first + .1)
+            joins = (i+1 < len(words) and 0 in marks[i+1]
+                     and abs(marks[i+1][0] - .06 - limit) < .14 and limit - last < .24)
+            if i and len(hits) >= 2 and len(marks[i-1]) >= 3:
+                # The short word may finish the preceding, fully heard phrase.
+                joins |= 0 < first - max(marks[i-1].values()) < .22
+            if not strong and not (after_break and joins and len(hits) >= size * .6):
+                continue
+            if abs(onset - a) > 1.1 and not after_break and len(hits) < max(4, size * .8):
+                continue
+            starts[i] = onset
+        if hits[-1] >= size - 2 and (strong or starts[i] != a):
+            tails[i] = last
+
+    # A very short pickup can be inaudible to CTC (e.g. a single preposition).
+    # Do not flash it alone in silence several seconds before the phrase.
+    for i, (word, a, b) in enumerate(words[:-1]):
+        nxt = starts[i+1]
+        if (len(word) <= 2 and starts[i] == a and 0 not in marks[i]
+                and .6 <= nxt - b < 5 and nxt - a < 5 and quiet(a, nxt)
+                and levels(a, b).size and levels(a, b).max() < 1e-5):
+            voice = levels(nxt, nxt + .28)
+            if len(voice) and voice.max() > 1e-4:
+                starts[i] = round(nxt - .11, 3)
+
+    result = []
+    i = 0
+    for row in rows:
+        line = []
+        for word, a, b in row:
+            start = starts[i]
+            limit = starts[i+1] if i+1 < len(words) else duration
+            joined = i+1 < len(words) and words[i+1][1] - b < .07
+            end = min(limit, b)
+            tail = tails.get(i)
+            if start != a or (joined and limit > b + .07) or (
+                    tail is not None and tail > b - .08 and .12 < limit - b < 5):
+                scan = max(start + .06, tail if tail is not None else b)
+                end = _release(power, start, scan, limit, b)
+            line.append([word, start, round(float(end), 3)])
+            i += 1
+        result.append(line)
+    return result
 
 
 def restore_repeats(rows, samples):

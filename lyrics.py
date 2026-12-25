@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from difflib import SequenceMatcher
 
@@ -150,6 +151,28 @@ def compact(rows, duration):
             last = b
         out.extend(balanced(new))
     return out
+
+
+def sync_vocals(lines, samples, duration, scores=None, hints=None):
+    """Recheck automatic marks, then wrap the corrected phrases for display."""
+    import word_timing
+
+    if os.name == "nt":
+        import windows_timing
+        lines = windows_timing.polish(lines, samples, hints)
+    timed = word_timing.sync_phrases(lines, samples, scores)
+    phrases = []
+    for row in timed:
+        # A false rest may already have stranded the pickup in its own row.
+        # Rejoin only an immediate continuation, never a separate exclamation.
+        if (phrases and len(phrases[-1]) == 1
+                and phrases[-1][0][2] - phrases[-1][0][1] < .85
+                and row[0][1] - phrases[-1][0][2] < .18
+                and not re.search(r"[.!?…]$", phrases[-1][0][0])):
+            phrases[-1].extend(row)
+        else:
+            phrases.append(list(row))
+    return compact(phrases, duration) if phrases != lines else lines
 
 
 def approximate(a, b, text):
@@ -439,6 +462,7 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                                   lambda f, s: progress(f * (.48 if use_ctc else .93), s))
             del model
             label = origin + " + Whisper"
+            hints = scores = None
             if use_ctc:
                 try:
                     import word_timing
@@ -452,7 +476,10 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                             warnings.append(f"По звукам речи уточнено {count} из {total} слов. "
                                             "У остальных время приблизительное.")
                         missed = 0
+                    elif count:
+                        hints = improved
                 except (RuntimeError, ValueError, ImportError, OSError, UserError) as exc:
+                    scores = None
                     progress(.93, "Проверяю метки Whisper")
                     print("ru-golos:", exc)
                     warnings.append("Уточнение русских слов недоступно. Оставлены метки Whisper.")
@@ -464,16 +491,59 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                     warnings.append(f"По совпадению вокала восстановлены пропущенные строки ({extra}).")
             if missed:
                 warnings.append(f"Приблизительная подсветка в {missed} из {len(rows)} строк.")
-            return compact(data, duration), label
-        data, mismatch = recognize(model, samples, language, progress, plain)
+            lines = compact(data, duration)
+            if not manual and isolated:
+                progress(.99, "Сверяю границы фраз и повторы с вокалом")
+                if hints:
+                    hints = compact(hints, duration)
+                    if len(hints) != len(lines):
+                        hints = None
+                refined = sync_vocals(lines, samples, duration, scores, hints)
+                if refined != lines:
+                    lines = refined
+                    label += " · уточнение по вокалу"
+            return lines, label
+        data, mismatch = recognize(model, samples, language,
+                                   lambda f, s: progress(f * (.8 if isolated else 1), s), plain)
+        del model
         if mismatch:
-            warnings.append(
-                "Не получилось уверенно сопоставить свой текст с вокалом. Показано распознавание."
-            )
+            warnings.append("Не получилось уверенно сопоставить текст с вокалом. Показано распознавание.")
         if data:
-            return compact(data, duration), (
-                (origin or "Свой текст") + " + " if plain and not mismatch else ""
-            ) + "Whisper"
+            if isolated:
+                import word_timing
+                data, extra = word_timing.restore_repeats(data, samples)
+                if extra:
+                    warnings.append(f"По совпадению вокала восстановлены пропущенные строки ({extra}).")
+            lines = compact(data, duration)
+            label = ((origin or "Свой текст") + " + " if plain and not mismatch else "") + "Whisper"
+            if isolated:
+                scores = None
+                transcript = " ".join(w[0] for row in lines for w in row)
+                if language_for(transcript, language) == "ru":
+                    try:
+                        import word_timing
+                        scores = word_timing.emissions(samples, lambda f, s: progress(.8 + .18*f, s))
+                        # Untimed lyrics can have several interpolated words
+                        # between Whisper matches. Confirm close onsets with
+                        # the same CTC evidence used for line-timed lyrics.
+                        # Leave an unconfirmed transcript on the safer timeline.
+                        if plain and not mismatch:
+                            improved, count = word_timing.refine(lines, scores, samples)
+                            total = sum(map(len, improved))
+                            if count >= max(2, total * .23):
+                                lines = compact(improved, duration)
+                                label += " + ru-golos"
+                                if count < total:
+                                    warnings.append(f"По звукам речи уточнено {count} из {total} слов. "
+                                                    "У остальных время приблизительное.")
+                    except (RuntimeError, ValueError, ImportError, OSError, UserError):
+                        warnings.append("Уточнение русских слов недоступно. Оставлены метки Whisper.")
+                progress(.99, "Сверяю границы фраз с вокалом")
+                synced = sync_vocals(lines, samples, duration, scores)
+                if synced != lines:
+                    label += " · уточнение по вокалу"
+                lines = synced
+            return lines, label
     except (RuntimeError, UserError, ValueError, ImportError, OSError) as exc:
         if rows:
             warnings.append("Whisper недоступен. Время слов рассчитано приблизительно по строкам.")
