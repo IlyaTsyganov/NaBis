@@ -254,7 +254,7 @@ function render() {
   );
   setIf(
     'library',
-    saved
+    window.NaBisDesk?.libraryRows(saved) || saved
       .map(
         (s) =>
           `<div class="row track"><button class="disc" data-act="play" data-id="${s.id}" aria-label="Спеть ${esc(s.title)}">${icon('play')}</button>${name(s, [backingLabel(s), s.clip ? 'Клип' : 'Фон', s.text ? '' : 'Без текста'].filter(Boolean).join(' · '), s.temporary ? `<div class="retention">До закрытия ${keepButton(s)}</div>` : '')}<time>${time(s.duration)}</time>${round('add', 'add', 'В очередь', s.id)}${round('dots', 'info', 'Подробнее', s.id)}</div>`,
@@ -269,13 +269,17 @@ function render() {
   setIf(
     'queue',
     data.queue
-      .map(
-        (id, i) =>
-          `<div class="row"><span class="number">${i + 1}</span>${name(byId[id], backingLabel(byId[id]))}${round('close', 'remove', 'Убрать из очереди', id, i)}</div>`,
-      )
+      .map((id, i) => {
+        const track = byId[id];
+        const description = track
+          ? (window.NaBisDesk?.tiles(track) || '') + name(track, backingLabel(track))
+          : '<div class="stretch">Запись недоступна</div>';
+        return `<div class="row"><span class="number">${i + 1}</span>${description}${round('close', 'remove', 'Убрать из очереди', id, i)}</div>`;
+      })
       .join('') ||
       empty('list', 'Очередь пуста', 'Нажми «+» у готовой песни, чтобы она прозвучала следующей.'),
   );
+  window.NaBisDesk?.sync();
   $('connectState').className = '';
   $('connectState').textContent = data.network ? 'Доступ в домашней сети включён' : 'Локальное караоке';
   $('remote').hidden = !(data.tv && !display);
@@ -483,8 +487,9 @@ $('login').onsubmit = guard(async (e) => {
 });
 click('options', () => {
   modal(
-    'Поиск и подготовка',
+    window.NaBisDesk ? 'Настройки' : 'Поиск и подготовка',
     `<form class="stack" id="opts">
+ ${window.NaBisDesk?.layoutSetting() || ''}
  ${modelSetting()}
  ${check('onlineHints', 'Подсказки из интернета при вводе', pref.get('onlineHints', true))}
  ${check('studio', 'Для ссылок и роликов YouTube искать студийный звук отдельно', options.studio !== false)}
@@ -502,6 +507,7 @@ click('options', () => {
       lang: d.get('lang'),
     };
     pref.set('onlineHints', d.has('onlineHints'));
+    window.NaBisDesk?.setLayout(d.get('layout'));
     setModel(d.get('karaokeModel'));
     pref.set('opts', options);
     dismiss();
@@ -701,7 +707,7 @@ main.addEventListener(
     if (!b) return;
     const { act, id, i } = b.dataset;
     if (act === 'save') return saveTrack(id);
-    if (act === 'play') return window.Encore && b.classList.contains('accent') ? singResult(b) : choose(id);
+    if (act === 'play') return window.Encore && b.matches('.accent, .coverPlay') ? singResult(b) : choose(id);
     if (act === 'info') return info(id);
     if (act === 'recover') {
       const job = data.jobs.find((x) => x.id === id);

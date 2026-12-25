@@ -25,9 +25,11 @@ class MotionAssets(unittest.TestCase):
             previous = current
         self.assertLess(previous, page.index('src="/encore.js"'))
         self.assertLess(page.index('src="/encore.js"'), page.index('src="/main.js"'))
+        self.assertLess(page.index('src="/search.js"'), page.index('src="/motion/desk.js"'))
+        self.assertIn('href="/motion/desk.css"', page)
         self.assertNotIn('id="demo"', page)
         self.assertNotIn('previewButtons', page)
-        for name in (*server.MOTION_SCRIPTS, "stage.css"):
+        for name in (*server.MOTION_SCRIPTS, "stage.css", "desk.js", "desk.css"):
             asset = server.motion_asset(req, name)
             self.assertGreater(Path(asset.path).stat().st_size, 0)
             self.assertEqual(asset.media_type, "text/css" if name.endswith(".css") else "text/javascript")
@@ -53,5 +55,5 @@ class MotionAssets(unittest.TestCase):
             req = request(host)
             with patch.object(server, "WINDOWS_PLAYER", desktop):
                 self.assertEqual(Path(server.page(req).path), server.WEB / "index.html")
-                for name in ("studio.js", "sound.js", *server.MOTION_SOUNDS):
+                for name in ("studio.js", "sound.js", "desk.js", "desk.css", *server.MOTION_SOUNDS):
                     self.assertEqual(server.motion_asset(req, name).status_code, 404)

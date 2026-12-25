@@ -388,7 +388,9 @@ def page(req: Request):
         page = (WEB / "index.html").read_text(encoding="utf-8")
         page = page.replace('<div id="wordLine"><div></div></div>', '')
         page = page.replace('</head>', '<link rel="stylesheet" href="/listen.css">'
-                            '<link rel="stylesheet" href="/motion/stage.css"></head>')
+                            '<link rel="stylesheet" href="/motion/stage.css">'
+                            '<link rel="stylesheet" href="/motion/desk.css"></head>')
+        page = page.replace('</body>', '<script src="/motion/desk.js"></script></body>')
         motion = ''.join(f'<script src="/motion/{path}"></script>' for path in MOTION_SCRIPTS)
         return HTMLResponse(page.replace('<script src="/main.js">',
             '<script src="/windows.js"></script><script src="/listen.js"></script>'
@@ -764,11 +766,11 @@ def poll(body: dict):
 def motion_asset(req: Request, asset: str):
     if not WINDOWS_PLAYER or not local(req):
         return Response(status_code=404)
-    if asset == "stage.css":
+    if asset in ("stage.css", "desk.css"):
         return FileResponse(WEB / "motion" / asset, media_type="text/css")
     if asset in MOTION_SOUNDS:
         return FileResponse(WEB / "motion" / asset, media_type="audio/wav")
-    if asset in MOTION_SCRIPTS:
+    if asset in MOTION_SCRIPTS or asset == "desk.js":
         return FileResponse(WEB / "motion" / asset, media_type="text/javascript")
     return Response(status_code=404)
 

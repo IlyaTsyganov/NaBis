@@ -2,7 +2,7 @@
 
 // Desktop only. Keep the cues independent of the vocal mix and bass contour.
 window.EncoreSound = (() => {
-  const selector = 'button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic):enabled';
+  const selector = 'button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic):enabled, button.coverPlay[data-act="play"]:enabled';
   const player = document.getElementById('sound');
   let context, output, glassReady;
   const clips = {};

@@ -232,16 +232,16 @@
     if (r.externalUrl && /^https:\/\/(?:music\.apple\.com|open\.spotify\.com|vkvideo\.ru|rutube\.ru)\//.test(r.externalUrl))
       explanation += `<a class="watch-video" href="${esc(r.externalUrl)}" target="_blank" rel="noreferrer noopener">Открыть на сайте ↗</a>`;
     if (!(window.NaBisListen && r.videoId))
-      explanation += `<button class="siteChoice" data-sites="${esc(trackQuery(r))}">На других сайтах ↗</button>`;
+      explanation += `<button class="siteChoice" data-sites="${esc(trackQuery(r))}">На других сайтах ${window.NaBisDesk ? icon('external') : '↗'}</button>`;
     const metadata = `data-id="${esc(r.id)}" data-track-title="${esc(r.title)}" data-artist="${esc(r.artist)}" data-ready="${r.ready ? 1 : 0}"`;
     const listen = window.NaBisListen && /^[\w-]{11}$/.test(r.videoId || '')
       ? `<button data-act="listen" ${metadata} data-video="${r.videoId}" aria-label="Слушать ${esc(r.title)}">${icon('play')}Слушать</button>` : '';
     const action = r.ready
       ? `${round('add', 'add', 'В очередь', r.id)}${listen}<button class="accent" data-act="play" ${metadata}>Спеть</button>`
       : `${window.Encore ? round('add','enqueue','Подготовить и добавить в очередь',r.id) : ''}${listen}<button data-act="prepare" ${metadata} class="accent">${window.Encore ? 'Спеть' : 'Подготовить'}</button>`;
-    return `<div class="row track"><div class="stretch">
+    return `<div class="row track">${window.NaBisDesk?.tiles(r) || ''}<div class="stretch">
        <strong>${esc(r.title)}</strong><small>${esc(meta.join(' · '))}</small>${origin ? `<small class="release-origin">${esc(origin)}</small>` : ''}${explanation}
-       </div>${action}</div>`;
+       </div>${window.NaBisDesk?.favoriteButton(r) || ''}${action}</div>`;
   }
 
   async function find(pick = null) {
@@ -251,6 +251,7 @@
       notify('Введи название, исполнителя или несколько слов.');
       return;
     }
+    window.NaBisDesk?.searched(q);
     const link = isLink(q);
     const from = link ? 'auto' : service();
     stop();
