@@ -5,10 +5,11 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 const sources = [], handlers = {}, classes = new Set();
+let fade;
 const button = {
   closest() { return this; },
   classList: {add: name => classes.add(name), remove: name => classes.delete(name)},
-  click() { handlers.click({target:this}); }
+  click() { fade = window.EncoreSound.release(); }
 };
 const player = {volume:.7, addEventListener(type, cb) { handlers[type] = cb; }};
 const document = {
@@ -17,7 +18,7 @@ const document = {
 };
 const ctx = {
   currentTime:0,
-  decodeAudioData: async url => ({url, duration:8}),
+  decodeAudioData: async url => ({url, duration:6.75}),
   createGain: () => ({
     connect(){}, disconnect(){},
     gain:{value:1, cancelAndHoldAtTime(){}, setValueAtTime(v,t){this.at=t;},
@@ -48,7 +49,12 @@ const tick = () => new Promise(resolve=>setImmediate(resolve));
   assert.ok(classes.has('singHeld'));
   assert.equal(sources[0].buffer.url,'/motion/press.wav');
   handlers.keyup(event);
-  assert.equal(sources[1].buffer.url,'/motion/snap.wav');
+  // Both sources must start synchronously, with no fade-in or network wait.
+  assert.equal(sources[1].buffer.url,'/motion/boom.wav');
+  const bed = sources[2];
+  assert.equal(bed.buffer.url,'/motion/glass.wav');
+  assert.equal(bed.target.gain.value,1);
+  assert.deepEqual([bed.loop, bed.loopStart, bed.loopEnd],[true,.75,6.75]);
   assert.equal(classes.size,0);
   player.muted=true;
   handlers.volumechange();
@@ -56,12 +62,7 @@ const tick = () => new Promise(resolve=>setImmediate(resolve));
   handlers.keydown(event);
   handlers.blur();
   handlers.keyup(event);
-  assert.equal(sources.length,3); // no snap after lost focus
-  const fade = ambience();
-  await tick();
-  const bed = sources.at(-1);
-  assert.equal(bed.buffer.url,'/motion/glass.wav');
-  assert.deepEqual([bed.loop, bed.loopStart, bed.loopEnd],[true,2,8]);
+  assert.equal(sources.length,4); // no release after lost focus
   assert.equal(bed.stopTime,undefined);
   ctx.currentTime=41;
   fade(.5,1.28);

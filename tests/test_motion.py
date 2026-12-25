@@ -1,4 +1,5 @@
 """Check the real desktop page, asset order and isolation from other clients."""
+from array import array
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -30,14 +31,18 @@ class MotionAssets(unittest.TestCase):
             asset = server.motion_asset(req, name)
             self.assertGreater(Path(asset.path).stat().st_size, 0)
             self.assertEqual(asset.media_type, "text/css" if name.endswith(".css") else "text/javascript")
-        for name in ("press.wav", "snap.wav", "glass.wav"):
+        for name in ("press.wav", "boom.wav", "glass.wav"):
             asset = server.motion_asset(req, name)
             self.assertEqual(asset.media_type, "audio/wav")
             with wave.open(str(asset.path)) as clip:
                 self.assertEqual(clip.getnchannels(), 2)
                 length = clip.getnframes() / clip.getframerate()
+                if name != "press.wav":
+                    # No silent lead-in or slow attack on release.
+                    onset = array("h", clip.readframes(clip.getframerate() // 50))
+                    self.assertGreater(max(map(abs, onset)), 500)
                 if name == "glass.wav":
-                    self.assertEqual(length, 8)  # 2 s intro + 6 s seamless sustain
+                    self.assertEqual(length, 6.75)  # .75 s opening + 6 s sustain
                 else:
                     self.assertTrue(0 < length < .25)
         self.assertEqual(server.motion_asset(req, "unknown.wav").status_code, 404)

@@ -46,7 +46,7 @@ MOTION_SCRIPTS = (
     "synth.js", "guitar.js", "drums.js", "mic.js", "violin.js",
     "trumpet.js", "accordion.js", "studio.js", "sound.js",
 )
-MOTION_SOUNDS = ("press.wav", "snap.wav", "glass.wav")
+MOTION_SOUNDS = ("press.wav", "boom.wav", "glass.wav")
 HOME = Path(os.environ.get("NABIS_HOME", Path.home() / ".nabis"))
 STORE = Storage(HOME)
 TRACKS = STORE.library

@@ -20,7 +20,7 @@ window.EncoreSound = (() => {
     volume();
     player.addEventListener('volumechange', volume);
     load('press');
-    load('snap');
+    load('boom');
     glassReady = load('glass');
   } catch { /* Keep button interactions available without Web Audio. */ }
 
@@ -31,9 +31,9 @@ window.EncoreSound = (() => {
     source.buffer = clips[name];
     source.connect(target);
     if (name === 'glass') {
-      // Only the sustained chord loops. The initial swell plays once.
+      // Play the full chord on release, then loop just its six-second sustain.
       source.loop = true;
-      source.loopStart = 2;
+      source.loopStart = .75;
       source.loopEnd = source.buffer.duration;
     }
     source.start();
@@ -44,7 +44,7 @@ window.EncoreSound = (() => {
     if (!glassReady) return;
     let source, stopAt = Infinity;
     const gain = context.createGain();
-    glassReady.then(() => {
+    function startBed() {
       if (stopAt !== Infinity) return;
       source = play('glass', gain);
       if (!source) return;
@@ -53,7 +53,9 @@ window.EncoreSound = (() => {
         source = null;
         gain.disconnect();
       };
-    });
+    }
+    if (clips.glass) startBed();
+    else glassReady.then(startBed);
     return (delay = 0, duration = .09) => {
       const now = context.currentTime;
       const start = now + delay;
@@ -72,9 +74,11 @@ window.EncoreSound = (() => {
   document.addEventListener('pointerdown', e => {
     if (e.isPrimary && e.button === 0 && e.target.closest(selector)) play('press');
   });
-  document.addEventListener('click', e => {
-    if (e.target.closest(selector)) play('snap');
-  }, true);
+
+  function release() {
+    play('boom');
+    return ambience();
+  }
 
   // Enter normally clicks on keydown. Both keys should return the cap first.
   let held = null;
@@ -104,5 +108,5 @@ window.EncoreSound = (() => {
     if (e.target === held?.button) clear();
   });
   window.addEventListener('blur', clear);
-  return {ambience};
+  return {ambience, release};
 })();

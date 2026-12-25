@@ -415,7 +415,7 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
       }
     }
     s.start=time();
-    s.fadeSound=window.EncoreSound?.ambience();
+    s.fadeSound=info.fadeSound ?? window.EncoreSound?.ambience();
     const tick=()=>{
       if(s!==session)return;
       update(s,time());

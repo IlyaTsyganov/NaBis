@@ -310,14 +310,14 @@ async function control(op, id = '', value = null, extra = {}) {
 // Only the client that pressed Sing can auto-start a job. Background preparation
 // never changes what is already playing, and an old result cannot steal the stage.
 let preparation = null;
-function openPreparation(id, track) {
+function openPreparation(id, track, fadeSound) {
   window.NaBisListen?.close();
   if (!window.Encore) return;
   const item = {id, display, tv: Boolean(data.tv)};
   const leave = () => { if (preparation === item) preparation = null; };
   preparation = item;
   item.scene = window.Encore.begin({
-    title: track.title, artist: track.artist, origin: track.origin,
+    title: track.title, artist: track.artist, origin: track.origin, fadeSound,
     model: track.ready ? 'Готовый минус' : flags.separators?.[options.separator],
     onMinimize() {
       leave();
@@ -361,11 +361,14 @@ async function followPreparation() {
 }
 async function singResult(b, background = false, triggerRect = null) {
   const {id, ready, trackTitle, artist} = b.dataset;
-  if (ready === '1') return choose(id);
   if (b.disabled) return;
   b.disabled = true;
+  let fadeSound;
   try {
     const auto = !!window.Encore && !background;
+    // Start both sounds in the release gesture, before any server or 3D work.
+    if (auto) fadeSound = window.EncoreSound?.release();
+    if (ready === '1' || b.dataset.act === 'play') return await choose(id);
     // Measure before the request can change layout or replace the search row.
     const box = auto ? triggerRect || b.getBoundingClientRect() : null;
     const origin = box?.width && box.height ? {
@@ -379,7 +382,8 @@ async function singResult(b, background = false, triggerRect = null) {
     if (auto) {
       if (song) stopSong();
       connectWindowsSound();
-      openPreparation(job.id, {title:trackTitle, artist, origin});
+      openPreparation(job.id, {title:trackTitle, artist, origin}, fadeSound);
+      fadeSound = null; // The scene owns the loop until departure or cancellation.
     } else {
       $('results').hidden = true;
       main.classList.remove('hasResults');
@@ -387,6 +391,7 @@ async function singResult(b, background = false, triggerRect = null) {
     await poll();
     if (!auto) notify('Подготовка началась');
   } finally {
+    fadeSound?.(); // Ready track or failed submission, no scene to close.
     b.disabled = false;
   }
 }
@@ -696,7 +701,7 @@ main.addEventListener(
     if (!b) return;
     const { act, id, i } = b.dataset;
     if (act === 'save') return saveTrack(id);
-    if (act === 'play') return choose(id);
+    if (act === 'play') return window.Encore && b.classList.contains('accent') ? singResult(b) : choose(id);
     if (act === 'info') return info(id);
     if (act === 'recover') {
       const job = data.jobs.find((x) => x.id === id);
