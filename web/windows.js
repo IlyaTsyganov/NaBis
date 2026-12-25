@@ -122,17 +122,21 @@ window.NaBisWindows = (() => {
   // Connect the two existing local media elements once. During worklet
   // startup or failure the graph has a direct, audible path to the output.
   let context, output, effect;
+  // The Sing button can sound before the first track is attached.
+  function audioContext() {
+    return context ??= new AudioContext({latencyHint: 'interactive'});
+  }
   function balance(level) {
     if (!output) return;
     output.gain.setTargetAtTime(1 / (1 + .43 * level), context.currentTime, .02);
   }
   function attach(audio, voice, failed) {
-    if (context) {
+    if (output) {
       if (context.state === 'suspended') context.resume().catch(failed);
       return;
     }
     try {
-      context = new AudioContext({latencyHint: 'interactive'});
+      audioContext();
       output = context.createGain();
       output.connect(context.destination);
       const backing = context.createMediaElementSource(audio);
@@ -166,5 +170,5 @@ window.NaBisWindows = (() => {
       }).catch(failed);
     } catch { failed(); }
   }
-  return {draw, cueAt, splitRests, attach, balance};
+  return {draw, cueAt, splitRests, attach, balance, audioContext};
 })();

@@ -2,6 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+import wave
 from unittest.mock import patch
 
 import server
@@ -29,6 +30,17 @@ class MotionAssets(unittest.TestCase):
             asset = server.motion_asset(req, name)
             self.assertGreater(Path(asset.path).stat().st_size, 0)
             self.assertEqual(asset.media_type, "text/css" if name.endswith(".css") else "text/javascript")
+        for name in ("press.wav", "snap.wav", "glass.wav"):
+            asset = server.motion_asset(req, name)
+            self.assertEqual(asset.media_type, "audio/wav")
+            with wave.open(str(asset.path)) as clip:
+                self.assertEqual(clip.getnchannels(), 2)
+                length = clip.getnframes() / clip.getframerate()
+                if name == "glass.wav":
+                    self.assertEqual(length, 8)  # 2 s intro + 6 s seamless sustain
+                else:
+                    self.assertTrue(0 < length < .25)
+        self.assertEqual(server.motion_asset(req, "unknown.wav").status_code, 404)
         self.assertEqual(server.motion_asset(req, "unknown.js").status_code, 404)
 
     def test_other_clients(self):
@@ -36,4 +48,5 @@ class MotionAssets(unittest.TestCase):
             req = request(host)
             with patch.object(server, "WINDOWS_PLAYER", desktop):
                 self.assertEqual(Path(server.page(req).path), server.WEB / "index.html")
-                self.assertEqual(server.motion_asset(req, "studio.js").status_code, 404)
+                for name in ("studio.js", "sound.js", *server.MOTION_SOUNDS):
+                    self.assertEqual(server.motion_asset(req, name).status_code, 404)

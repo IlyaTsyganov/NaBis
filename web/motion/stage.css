@@ -34,3 +34,28 @@
   position:absolute; inset:12% 0 auto; margin:auto; height:45%; width:auto;
   transform:rotate(21deg); pointer-events:none; filter:drop-shadow(0 12px 20px #08041d80);
 }
+
+/* Sing key: keep its hit area stationary while the cap travels. */
+button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic) {
+  position:relative;
+  transform:translateY(-2px);
+  background:linear-gradient(#e2ff99,var(--lime) 68%,#c2ef56);
+  box-shadow:inset 0 1px 0 #ffffffa6,0 4px 0 #779439,0 7px 12px #0005;
+  transition:transform 90ms ease-out,box-shadow 90ms ease-out,filter 90ms;
+  touch-action:manipulation;
+}
+button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic)::before {
+  content:"";
+  position:absolute;
+  inset:-4px 0;
+  border-radius:inherit;
+}
+button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic):is(:active,.singHeld) {
+  transform:translateY(2px);
+  transition-duration:45ms;
+  box-shadow:inset 0 3px 6px #47582052,0 1px 0 #799730;
+  filter:brightness(.95);
+}
+@media (prefers-reduced-motion:reduce) {
+  button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic) { transition:none; }
+}

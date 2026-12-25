@@ -44,8 +44,9 @@ WINDOWS_PLAYER = os.name == "nt"
 MOTION_SCRIPTS = (
     "three.min.js", "turn.js", "vinyl.js", "tape.js", "devices.js",
     "synth.js", "guitar.js", "drums.js", "mic.js", "violin.js",
-    "trumpet.js", "accordion.js", "studio.js",
+    "trumpet.js", "accordion.js", "studio.js", "sound.js",
 )
+MOTION_SOUNDS = ("press.wav", "snap.wav", "glass.wav")
 HOME = Path(os.environ.get("NABIS_HOME", Path.home() / ".nabis"))
 STORE = Storage(HOME)
 TRACKS = STORE.library
@@ -765,6 +766,8 @@ def motion_asset(req: Request, asset: str):
         return Response(status_code=404)
     if asset == "stage.css":
         return FileResponse(WEB / "motion" / asset, media_type="text/css")
+    if asset in MOTION_SOUNDS:
+        return FileResponse(WEB / "motion" / asset, media_type="audio/wav")
     if asset in MOTION_SCRIPTS:
         return FileResponse(WEB / "motion" / asset, media_type="text/javascript")
     return Response(status_code=404)

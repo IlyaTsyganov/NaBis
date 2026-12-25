@@ -183,6 +183,7 @@ window.Encore = (() => {
     const s = session;
     if (!s || (id != null && id !== s.id)) return;
     session = null;
+    s.fadeSound?.();
     clearTimeout(s.timer);
     cancelAnimationFrame(s.raf);
     s.abort.abort();
@@ -414,6 +415,7 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
       }
     }
     s.start=time();
+    s.fadeSound=window.EncoreSound?.ambience();
     const tick=()=>{
       if(s!==session)return;
       update(s,time());
@@ -437,6 +439,8 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     s.releasing=true;
     const clock=time();
     s.ending=reduced.matches?clock:Math.max(clock,s.start+IN);
+    // Early completions still wait for the incoming turn. Fade during departure.
+    s.fadeSound?.((s.ending-clock)/1000, reduced.matches ? .06 : EncoreTurn.departure);
     s.timer=setTimeout(()=>update(s,s.ending+OUT+1),s.ending-clock+OUT+85);
     update(s,clock);
     return s.promise;
