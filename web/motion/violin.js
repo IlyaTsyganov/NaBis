@@ -445,9 +445,13 @@ window.makeViolin = function makeViolin(T) {
   }
   assemble(bow);
   function animate(t){
-    const phase=t*3.85+.21*sin(1.7*t);
-    pivot.rotation.set(-.108+.035*cos(phase),slope,0,'YXZ');
-    bow.position.y=98+58*sin(phase)+4*sin(3*phase);
+    // A legato stroke takes about 1.7 seconds. Travel steadily along the
+    // ribbon, easing the wrist at either end before reversing direction.
+    const phase=t*1.83+.10*sin(.93*t)-.36;
+    const stroke=Math.asin(.965*sin(phase))/Math.asin(.965);
+    const roll=-.108+.023*sin(phase-.34)+.009*sin(.73*t);
+    pivot.rotation.set(roll,slope,.012*sin(phase-.51),'YXZ');
+    bow.position.y=98+(56+3*sin(.82*t))*stroke;
   }
   animate(0);
   return {root,animate};
