@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as home:
                 assert b'/windows.js' in page and b'modelChoice' in page and b'id="demo"' not in page
                 for path in ("/windows.js", "/bass.js", "/limiter.js", "/listen.css", "/listen.js",
                              "/encore.js", "/motion/three.min.js", "/motion/stage.css",
-                             "/motion/turn.js", "/motion/studio.js"):
+                             "/motion/turn.js", "/motion/phrases.js", "/motion/studio.js"):
                     assert opener.open(url + path, timeout=4).read()
             print("Local server OK", status["services"])
         finally:

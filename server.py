@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 WINDOWS_PLAYER = os.name == "nt"
 MOTION_SCRIPTS = (
-    "three.min.js", "turn.js", "vinyl.js", "tape.js", "devices.js",
+    "three.min.js", "turn.js", "phrases.js", "vinyl.js", "tape.js", "devices.js",
     "synth.js", "guitar.js", "drums.js", "mic.js", "violin.js",
     "trumpet.js", "accordion.js", "studio.js", "sound.js",
 )

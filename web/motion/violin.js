@@ -360,6 +360,7 @@ window.makeViolin = function makeViolin(T) {
   bg.rotateX(pi/2);bg.rotateZ(pi/2);place(bg,pale,-105,0,0);
   const contact=new V(-81,0,0);
   let slope;
+  const bridgePoint=new V(),nut=new V();
   for(let i=0;i<4;i++){
     const y=1.5-i,Y=y*10.65, peak=60.81-.009*Y*Y;
     const end=top(190,y*.54)+2.25;
@@ -368,6 +369,8 @@ window.makeViolin = function makeViolin(T) {
     // The bow rides the second string between the bridge and fingerboard.
     if(i===1){
       const u=(contact.x+103)/293;
+      bridgePoint.set(-103,Y,peak);
+      nut.set(190,y*6.28,end);
       slope=Math.atan2(peak-end,293);
       contact.y=Y+u*(y*6.28-Y);
       contact.z=peak+u*(end-peak)+r+.94;
@@ -444,14 +447,18 @@ window.makeViolin = function makeViolin(T) {
     g.translate(-27,113,0).rotateZ(-Math.atan2(2,540)).rotateX(-pi/2).rotateZ(pi/2);
   }
   assemble(bow);
+  // A small reflection shows where the D string is stopped. Its vibrating
+  // length halves per octave. Leave the open string and rests unmarked.
+  const glint=new T.Mesh(new T.SphereGeometry(3.2,16,10),new T.MeshBasicMaterial({color:0xffe6a3}));
+  glint.name='Stop';
+  root.add(glint);
   function animate(t){
-    // A legato stroke takes about 1.7 seconds. Travel steadily along the
-    // ribbon, easing the wrist at either end before reversing direction.
-    const phase=t*1.83+.10*sin(.93*t)-.36;
-    const stroke=Math.asin(.965*sin(phase))/Math.asin(.965);
-    const roll=-.108+.023*sin(phase-.34)+.009*sin(.73*t);
-    pivot.rotation.set(roll,slope,.012*sin(phase-.51),'YXZ');
-    bow.position.y=98+(56+3*sin(.82*t))*stroke;
+    const {stroke,pitch}=EncorePhrases.violin(t);
+    glint.visible=pitch>62;
+    if(glint.visible)glint.position.lerpVectors(bridgePoint,nut,2**((62-pitch)/12));
+    const roll=-.108+.028*(2*stroke-1)+.006*sin(.73*t);
+    pivot.rotation.set(roll,slope,.012*(2*stroke-1),'YXZ');
+    bow.position.y=65+66*stroke;
   }
   animate(0);
   return {root,animate};

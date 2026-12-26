@@ -218,6 +218,7 @@ window.makeDrums = function makeDrums(T) {
   for(const s of [-1,1]){
     // Stick space: origin at the bead, +Y along the shaft towards the butt.
     const stick=group(root);
+    stick.name=s<0?'Left stick':'Right stick';
     lathe(stick,[[0,0],[2.5,.4],[4.4,2.1],[5.55,5],[5.6,10],[4.65,14],[3.4,18],
       [3.65,23],[4.5,43],[6.2,72],[7.7,99],[8.25,117],[8.25,325],[7.8,329],
       [5.4,331],[0,331.5]],wood,32);
@@ -227,9 +228,9 @@ window.makeDrums = function makeDrums(T) {
     }
     for(let i=0;i<7;i++)torus(stick,8.56,.36,obsidian,0,244+i*8,0,28);
     batch(stick);
-    const flashMat=metal(0x44e7c7,.1,.42,{transparent:true,opacity:0,depthWrite:false,
-      emissive:0x0d635a,emissiveIntensity:.7});
-    const flash=mesh(root,new T.RingGeometry(.923,1,72),flashMat);
+    const flashMat=metal(0x7639dc,.1,.42,{transparent:true,opacity:0,depthWrite:false,
+      emissive:0x310d65,emissiveIntensity:.7});
+    const flash=mesh(root,new T.RingGeometry(.90,1,72),flashMat);
     flash.rotation.x=-PI/2;
     const shadow=mesh(root,new T.PlaneGeometry(2,2),metal(0x161b30,0,1,
       {transparent:true,alphaMap:falloff,depthWrite:false}));
@@ -244,11 +245,8 @@ window.makeDrums = function makeDrums(T) {
   function animate(t,enter,exit,p){
     const fly=1-ease((enter-.18)/.82)+.09*ease(exit/.65);
     for(const {s,stick,shadow,flash} of sticks){
-      const speed=.47;
-      const beat=t/speed+(s===1?.5:0);
-      const phase=beat-Math.floor(beat);
-      const rebound=phase<.645?ease(phase/.645):ease((1-phase)/.355);
-      const height=(.84+.16*cos(turn*.5*beat))*rebound;
+      const hit=EncorePhrases.drums(t,s);
+      const height=hit.height;
       const lateral=28+13*sin(3*t+s*1.35);
       const depth=41+s*8+9*sin(2.4*t-s*2);
       stick.position.set(s*(lateral+height*14+fly*170),73.95+height*53+fly*206,depth+fly*64);
@@ -258,10 +256,10 @@ window.makeDrums = function makeDrums(T) {
       shadow.position.set(stick.position.x+s*35+height*5,73.17,depth-22);
       shadow.scale.set(14+height*24,72,1);
       shadow.material.opacity=.35-.26*height;
-      const age=phase/.56;
+      const age=hit.age/.215;
       flash.visible=age<1&&fly<.12;
       if(flash.visible){
-        const impact=t-phase*speed;
+        const impact=t-hit.age;
         flash.position.set(s*(28+13*sin(3*impact+s*1.35)),73.28,41+s*8+9*sin(2.4*impact-s*2));
         flash.scale.setScalar(7+64*(1-(1-age)*(1-age)));
         flash.material.opacity=.8*pow(1-age,1.12);

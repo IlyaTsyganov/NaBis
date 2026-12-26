@@ -181,7 +181,7 @@ window.OrbitStudio = (function(T) {
     if(inlet)rig.position.set((inlet.offsetX-ox)/scale,(oy-inlet.offsetY)/scale,0);
     else rig.position.set(dx*travel/scale-(s.variant==='trumpet'?25:0),y0-dy*travel/scale,0);
     rig.scale.setScalar(k0);
-    s.actor.animate(t*(s.variant==='keys'?.56:s.variant==='drums'?.71:1),enter,q,p);
+    s.actor.animate(t,enter,q,p);
     const canvas=renderer.domElement;
     canvas.style.opacity=inlet?ramp(enter,0,.042):ramp(enter,.002,.196);
     renderer.render(scene,camera);

@@ -199,10 +199,20 @@ window.makeAccordion = function makeAccordion(T) {
     bevel(keyboard,green,92,23,119,10,-1,sign*138,-5,4);
     bevel(keyboard,chrome,87,3.6,112,1.8,-1,sign*128,-4);
   }
-  const keyH=12.02;
+  const keyH=12.02, keys=[];
+  const manual=new T.Group();
+  manual.position.copy(keyboard.position);
+  manual.rotation.copy(keyboard.rotation);
   for(let i=0;i<21;++i){
     const y=(10-i)*keyH;
-    bevel(keyboard,ivory,73,keyH-.66,15,2.35,-3,y,60,1.3);
+    const pitch=48+12*Math.floor(i/7)+[0,2,4,5,7,9,11][i%7];
+    if(pitch>=60&&pitch<=69){
+      const hinge=group(manual,33.5,y,60);
+      hinge.name='Key '+pitch;
+      const material=ivory.clone();
+      bevel(hinge,material,73,keyH-.66,15,2.35,-36.5,0,0,1.3);
+      keys.push({hinge,material,pitch});
+    }else bevel(keyboard,ivory,73,keyH-.66,15,2.35,-3,y,60,1.3);
     if(i!==20 && ![2,6].includes(i%7)){
       bevel(keyboard,black,45.5,7.5,13,2.3,10,y-keyH/2,73,2);
       bevel(keyboard,leather,40,5.2,1.2,1.7,11,y-keyH/2,79.7);
@@ -304,12 +314,21 @@ window.makeAccordion = function makeAccordion(T) {
     }
   }
   batch(left);batch(right);batch(folds);
+  left.add(manual);
+  const mint=new T.Color(0x20eac3);
   const center=5.85;
   folds.position.x=center;
   left.position.x=center-half;
   right.position.x=center+half;
   return {root, animate(t,enter,exit,p){
-    const spread=half+5.4*Math.sin(t*2.25);
+    const {pitch,press,beat}=EncorePhrases.accordion(t);
+    for(const k of keys){
+      const value=k.pitch===pitch?press:0;
+      k.hinge.rotation.y=-.068*value;
+      k.material.color.copy(ivory.color).lerp(mint,value*.9);
+      k.material.emissive.copy(mint).multiplyScalar(value*.44);
+    }
+    const spread=half-14*Math.cos(beat*PI/8);
     left.position.x=center-spread;
     right.position.x=center+spread;
     folds.scale.x=spread/half;

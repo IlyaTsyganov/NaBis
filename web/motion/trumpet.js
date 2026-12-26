@@ -176,7 +176,7 @@ window.makeTrumpet = function makeTrumpet(T) {
   pipe([[-158,31,-19],[-158,40,-19],[-163,50,-19],[-176,55,-19],[-185,51,-19]],3.1,sterling);
   ball(-185,51,-19,3.8,sterling);
 
-  const valves=[];
+  const valves=[],mint=new T.Color(0x20eac3);
   for(let i=0;i<3;i++){
     const x=-82+40*i;
     // Valve casing, cork gasket and lower cap.
@@ -197,7 +197,10 @@ window.makeTrumpet = function makeTrumpet(T) {
       const a=j*tau/36;
       rod('y',x+15.2*sin(a),62.9,15.2*cos(a),.53,4.9,j%2?bright:bronze,5);
     }
-    const piston = new T.Group(); root.add(piston); valves.push(piston);
+    const piston = new T.Group(); root.add(piston);
+    const cap=pearl.clone();
+    valves.push({piston,cap});
+    piston.name='Valve '+(i+1);
     piston.position.x=x;
     function movable(profile,m,n=40){
       piston.add(new T.Mesh(new T.LatheGeometry(profile.map(([r,y])=>new T.Vector2(r,y)),n),m));
@@ -206,7 +209,7 @@ window.makeTrumpet = function makeTrumpet(T) {
       [16.2,103.3],[16.4,108.7],[15.5,110],[13.8,110.5],[13.1,109]],sterling);
     movable([[9,101],[11.5,100.3],[15,101.1],[16.3,102.2],[16.3,103.7],
       [15.7,104.1]],bright);
-    movable([[13.7,108.7],[13.7,110.1],[13,111.1],[11.4,111.8],[6,112.3],[0,112.6]],pearl);
+    movable([[13.7,108.7],[13.7,110.1],[13,111.1],[11.4,111.8],[6,112.3],[0,112.6]],cap);
     movable([[16.28,105.5],[16.63,106],[16.6,107.1],[16.35,107.7]],teal);
   }
   for(const x of [-62,-22]){
@@ -252,10 +255,14 @@ window.makeTrumpet = function makeTrumpet(T) {
   // Only short, eased piston movements; the outer rig owns all rotation.
   function animate(t,enter,exit,p){
     const mix=Math.min(1,Math.max(0,(enter-.5)*2))*(1-Math.min(1,exit*3));
+    const {from,to,blend}=EncorePhrases.trumpet(t);
     for(let i=0;i<3;i++){
-      const wave=sin(t*(3.74+i*.24)+i*2.15+.62*sin(t*1.35));
-      const v=Math.max(0,Math.min(1,(wave-.22)*1.6));
-      valves[i].position.y=-10.5*mix*v*v*(3-2*v);
+      const before=(from>>i)&1, after=(to>>i)&1;
+      const {piston,cap}=valves[i];
+      const press=mix*(before+(after-before)*blend);
+      piston.position.y=-10.5*press;
+      cap.color.copy(pearl.color).lerp(mint,press);
+      cap.emissive.copy(mint).multiplyScalar(press*.5);
     }
   }
   return {root,animate};

@@ -104,7 +104,9 @@ window.makeKeys=function(T){
     if(!d)box(group,w-3,3,3,silk,0,-h+.4,-5.5);
     const lit=basic(d?0x76feec:0xe4edff);
     box(group,w-4,2.5,1.5,lit,0,-h+6,d?10:9);
-    keys.push({group,x,mat,lit,d,i,orig:mat.color.clone(),initial:group.position.z});
+    const pitch=48+keys.length;
+    group.name='Key '+pitch;
+    keys.push({group,pitch,mat,lit,i,orig:mat.color.clone(),initial:group.position.z});
   }
   const mint=new T.Color(0x13efcc),lit=new T.Color(0x05a897);
   const paint=(t,p)=>{
@@ -124,19 +126,12 @@ window.makeKeys=function(T){
     ctx.fillStyle='#80ffe8';ctx.fillRect(5,57,326*p,2.3);scope.material.map.needsUpdate=true;
   };
   return {root,animate(t,enter,exit,p){
-    paint(t,p);
-    for(const [i,m] of pads.entries())m.material=Math.sin(i*12.37+t*6+i*i)<.47?cobalt:(i%3?stripe:pink);
-    for(const [i,m] of dials.entries())m.rotation.z=.36*Math.cos(i*2+t*1.95)+.98*Math.sin(i+3);
+    const {pitch,press,beat}=EncorePhrases.keys(t);
+    paint(t*.56,p);
+    for(const [i,m] of pads.entries())m.material=i===Math.floor(beat)%pads.length&&press>.1?(i%3?stripe:pink):cobalt;
+    for(const [i,m] of dials.entries())m.rotation.z=.36*Math.cos(i*2+t*1.09)+.98*Math.sin(i+3);
     for(const k of keys){
-      const phase=t*6.2,order=Math.floor(phase);
-      let value=0;
-      for(let j=0;j<3;j++){
-        const pos=Math.round(6*Math.cos((order-j)*.76)+10.5);
-        const delta=k.i-pos;
-        const age=phase-order+j;
-        if(k.d?delta===1:delta===0||delta===-4||delta===4)
-          value=Math.max(value,step(age,0,.42)*(1-step(age,.74,2.8)));
-      }
+      const value=k.pitch===pitch?press:0;
       k.group.rotation.x=value*.061;
       k.mat.color.copy(k.orig).lerp(mint,value*.8);k.mat.emissive.copy(lit).multiplyScalar(value*.73);
       k.lit.color.copy(k.orig).lerp(mint,value);
