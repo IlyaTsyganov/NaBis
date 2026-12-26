@@ -1,7 +1,6 @@
 'use strict';
 
-// Only an explicit Listen action creates an iframe. There is no remote
-// script in the host page, and the karaoke engine never reads the iframe.
+// Listen uses the same native Music audio source as karaoke preparation.
 window.NaBisListen = (() => {
   let current = null;
   const paths = {
@@ -44,7 +43,11 @@ window.NaBisListen = (() => {
     const session = current;
     if (!session) return;
     current = null;
-    session.panel.remove(); // Stop playback and dispose of the browsing context.
+    session.abort.abort();
+    session.audio.pause();
+    session.audio.removeAttribute('src');
+    session.audio.load();
+    session.panel.remove();
     document.body.classList.remove('listen-open');
     if (restoreFocus && session.trigger?.isConnected) session.trigger.focus({preventScroll: true});
     session.onClose?.();
@@ -52,25 +55,32 @@ window.NaBisListen = (() => {
 
   function open({videoId, title, artist, onSing, onClose}) {
     if (typeof videoId !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(videoId))
-      throw new Error('В этой записи нет ссылки на плеер YouTube.');
+      throw new Error('В этой записи нет идентификатора YouTube Music.');
     const trigger = document.activeElement;
     close();
     const panel = element('aside', 'listen-dock');
-    panel.setAttribute('aria-label', 'Оригинал на YouTube');
-    const session = current = {panel, trigger, onClose};
+    panel.setAttribute('aria-label', 'Аудиоплеер YouTube Music');
+    const audio = element('audio', 'listen-audio');
+    audio.controls = true;
+    audio.preload = 'none';
+    audio.setAttribute('aria-label', 'Воспроизведение · ' + (title || 'YouTube Music'));
+    const session = current = {panel, trigger, onClose, audio, abort: new AbortController()};
     const head = element('div', 'listen-head');
-    head.append(element('span', 'listen-source', 'YouTube'),
+    head.append(element('span', 'listen-source', 'YouTube Music'),
       element('span', 'listen-mode', 'Оригинал'),
-      button('close', '', 'Закрыть плеер YouTube', () => close(true)));
+      button('close', '', 'Закрыть аудиоплеер', () => close(true)));
 
-    const frame = element('iframe', 'listen-video');
-    frame.title = 'YouTube · ' + (title || 'Оригинал');
-    frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
-    frame.allowFullscreen = true;
+    const media = element('div', 'listen-media');
+    const record = element('div', 'listen-record');
+    record.setAttribute('aria-hidden', 'true');
+    record.append(element('span', 'listen-record-label', 'на бис'));
+    const status = element('p', 'listen-status', 'Подключаюсь к YouTube Music…');
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    media.append(record, audio, status);
 
     const copy = element('div', 'listen-copy');
-    const heading = element('h2', 'listen-title', title || 'Видео на YouTube');
+    const heading = element('h2', 'listen-title', title || 'Запись YouTube Music');
     heading.title = heading.textContent;
     copy.append(heading);
     if (artist) copy.append(element('p', 'listen-artist', artist));
@@ -94,8 +104,8 @@ window.NaBisListen = (() => {
         query.scrollIntoView({block: 'center', behavior: 'instant'});
       }));
     }
-    const link = element('a', 'listen-link', 'Открыть на YouTube');
-    link.href = 'https://www.youtube.com/watch?v=' + videoId;
+    const link = element('a', 'listen-link', 'Открыть в YouTube Music');
+    link.href = 'https://music.youtube.com/watch?v=' + videoId;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.append(glyph('link'));
@@ -104,21 +114,55 @@ window.NaBisListen = (() => {
       if (current === session) close(true);
     }, 0));
     copy.append(actions, link);
-    panel.append(head, frame, copy);
+    panel.append(head, media, copy);
     document.body.classList.add('listen-open');
     document.body.insertBefore(panel, document.querySelector('main'));
     if (getComputedStyle(panel).position !== 'fixed')
       panel.scrollIntoView({block: 'start', behavior: 'instant'});
     head.lastElementChild.focus({preventScroll: true});
 
-    // Keep YouTube's standard controls and branding visible. On small screens
-    // where the frame cannot be seen, leave playback to the built-in Play button.
-    const box = frame.getBoundingClientRect();
-    const width = Math.max(0, Math.min(box.right, innerWidth) - Math.max(box.left, 0));
-    const height = Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(box.top, 0));
-    const autoplay = !document.hidden && width * height > box.width * box.height / 2;
-    frame.src = 'https://www.youtube-nocookie.com/embed/' + videoId +
-      '?playsinline=1&controls=1&autoplay=' + Number(autoplay);
+    const say = text => { if (current === session) status.textContent = text; };
+    audio.addEventListener('playing', () => { say('Воспроизведение оригинала'); media.classList.add('is-playing'); });
+    audio.addEventListener('pause', () => { say('Пауза'); media.classList.remove('is-playing'); });
+    audio.addEventListener('waiting', () => say('Буферизация…'));
+    audio.addEventListener('ended', () => { say('Запись завершена'); media.classList.remove('is-playing'); });
+    audio.addEventListener('error', async () => {
+      media.classList.remove('is-playing');
+      let message = 'Не удалось воспроизвести аудиопоток. Открой запись заново.';
+      if (session.statusUrl) {
+        try {
+          const response = await fetch(session.statusUrl, {signal: session.abort.signal});
+          const details = await response.json();
+          if (details.error) message = details.error;
+        } catch (_) {}
+      }
+      say(message);
+    });
+    session.ready = (async () => {
+      try {
+        const response = await fetch('/api/listen', {
+          method: 'POST', headers: {'Content-Type': 'application/json', 'X-NaBis': '1'},
+          body: JSON.stringify({videoId}), signal: session.abort.signal,
+        });
+        const source = await response.json();
+        if (!response.ok) throw new Error(source.error || 'YouTube Music не ответил.');
+        if (current !== session) return;
+        if (!/^\/listen\/[a-f0-9]{20}$/.test(source.url || '') ||
+            !/^\/api\/listen\/[a-f0-9]{20}$/.test(source.statusUrl || ''))
+          throw new Error('Не удалось открыть аудиопоток YouTube Music.');
+        session.statusUrl = source.statusUrl;
+        audio.src = source.url;
+        say('Загружаю аудиопоток…');
+        try { await audio.play(); }
+        catch (error) {
+          if (error.name === 'NotAllowedError') say('Нажми ▶, чтобы начать воспроизведение.');
+          else if (current === session) say('Не удалось воспроизвести аудиопоток. Открой запись заново.');
+        }
+      } catch (error) {
+        if (error.name !== 'AbortError') say(error.message);
+      }
+    })();
+    return session.ready;
   }
 
   window.addEventListener('keydown', (event) => {

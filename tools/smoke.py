@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory() as home:
                 page = opener.open(url + "/", timeout=4).read()
                 assert b'wordLine' not in page and b'songProgress' in page
                 assert b'/windows.js' in page and b'modelChoice' in page and b'id="demo"' not in page
-                for path in ("/windows.js", "/bass.js", "/limiter.js", "/listen.css", "/listen.js",
+                for path in ("/windows.js", "/window.js", "/window.css", "/bass.js", "/limiter.js", "/listen.css", "/listen.js",
                              "/encore.js", "/motion/three.min.js", "/motion/stage.css",
                              "/motion/turn.js", "/motion/scores.js", "/motion/phrases.js",
                              "/motion/dj.js", "/motion/studio.js"):

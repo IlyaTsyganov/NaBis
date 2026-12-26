@@ -269,6 +269,9 @@ def download(item, folder, stem, video=False, *, picture_only=False):
     import external
 
     service, key = item["service"], item["key"]
+    if service == "yt" and not video and not picture_only:
+        from music_stream import client
+        return client.download(key, folder, stem)
     if service in external.CLIPS and video:
         url = external.url(service, key)
     elif service == "youtube" and re.fullmatch(r"[a-zA-Z0-9_-]{11}", key):

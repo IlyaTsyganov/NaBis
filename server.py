@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 import queue
+import re
 import secrets
 import shutil
 import signal
@@ -18,13 +19,14 @@ import threading
 import time
 import traceback
 import webbrowser
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 
 import audio_engine
 import discovery
 import external
 import lyrics
+import music_stream
 import prepare
 import qrcode
 import qrcode.image.svg
@@ -32,7 +34,7 @@ import uvicorn
 import videos
 from audio_engine import UserError
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from storage import Storage
@@ -63,6 +65,7 @@ lan = {}
 attempts = {}
 sessions = set()
 commands = deque(maxlen=50)
+listening = OrderedDict()
 room = {}
 port = 8765
 MAX_BODY = 650 * 1024 * 1024
@@ -375,7 +378,7 @@ async def guard(req: Request, call_next):
         "frame-src https://www.youtube-nocookie.com; img-src 'self' data:; media-src 'self' blob:"
     )
     if req.url.path.startswith("/motion/") or req.url.path in ("/", "/main.js", "/search.js", "/style.css", "/windows.js", "/bass.js",
-                        "/encore.js", "/listen.css", "/listen.js", "/limiter.js"):
+                        "/encore.js", "/listen.css", "/listen.js", "/limiter.js", "/window.js", "/window.css"):
         res.headers["Cache-Control"] = "no-cache"
     if req.url.path.startswith(("/api", "/media/")):
         res.headers["Cache-Control"] = "no-store"
@@ -389,11 +392,12 @@ def page(req: Request):
         page = page.replace('<div id="wordLine"><div></div></div>', '')
         page = page.replace('</head>', '<link rel="stylesheet" href="/listen.css">'
                             '<link rel="stylesheet" href="/motion/stage.css">'
-                            '<link rel="stylesheet" href="/motion/desk.css"></head>')
+                            '<link rel="stylesheet" href="/motion/desk.css">'
+                            '<link rel="stylesheet" href="/window.css"></head>')
         page = page.replace('</body>', '<script src="/motion/desk.js"></script></body>')
         motion = ''.join(f'<script src="/motion/{path}"></script>' for path in MOTION_SCRIPTS)
         return HTMLResponse(page.replace('<script src="/main.js">',
-            '<script src="/windows.js"></script><script src="/listen.js"></script>'
+            '<script src="/window.js"></script><script src="/windows.js"></script><script src="/listen.js"></script>'
             f'{motion}'
             '<script src="/encore.js"></script><script src="/main.js">'))
     return FileResponse(WEB / "index.html")
@@ -436,6 +440,88 @@ def network(req: Request, body: dict):
     if body.get("action") == "stop":
         unshare()
     return {"ips": addresses(), "url": lan.get("url"), "pin": lan.get("code")}
+
+
+@app.post("/api/listen")
+def listen(req: Request, body: dict):
+    require_host(req)
+    stream = music_stream.client.resolve(body.get("videoId"))
+    token = ids()
+    with LOCK:
+        listening[token] = {"stream": stream, "error": ""}
+        while len(listening) > 24:
+            listening.popitem(last=False)
+    return {"url": "/listen/" + token, "statusUrl": "/api/listen/" + token,
+            "duration": stream.duration, "type": stream.mime}
+
+
+@app.get("/api/listen/{token}")
+def listen_status(req: Request, token: str):
+    require_host(req)
+    with LOCK:
+        entry = listening.get(token)
+        return {"error": entry["error"] if entry else "Открой запись заново."}
+
+
+def audio_range(value, size):
+    if not value:
+        return 0, size - 1
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
+    if not match or not any(match.groups()):
+        raise ValueError("Invalid range")
+    first, last = match.groups()
+    if not first:
+        suffix = int(last)
+        if not suffix:
+            raise ValueError("Empty suffix")
+        return max(0, size - suffix), size - 1
+    start, end = int(first), min(size - 1, int(last)) if last else size - 1
+    if not 0 <= start <= end < size:
+        raise ValueError("Unsatisfiable range")
+    return start, end
+
+
+@app.api_route("/listen/{token}", methods=["GET", "HEAD"])
+def listen_audio(req: Request, token: str):
+    require_host(req)
+    with LOCK:
+        entry = listening.get(token)
+    if entry is None:
+        return Response(status_code=404)
+    stream = entry["stream"]
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+    try:
+        start, end = audio_range(req.headers.get("range"), stream.size)
+    except ValueError:
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{stream.size}"})
+    partial = bool(req.headers.get("range"))
+    headers["Content-Length"] = str(end - start + 1)
+    if partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{stream.size}"
+    if req.method == "HEAD":
+        return Response(status_code=206 if partial else 200, headers=headers, media_type=stream.mime)
+
+    def chunks():
+        try:
+            yield from music_stream.client.read(stream, start, end)
+        except UserError as exc:
+            with LOCK:
+                entry["error"] = str(exc)
+            raise
+
+    iterator = chunks()
+    # Fail before sending headers if the first byte range was refused.
+    first = next(iterator)
+
+    def body():
+        try:
+            yield first
+            yield from iterator
+        finally:
+            iterator.close()
+
+    return StreamingResponse(body(), status_code=206 if partial else 200,
+                             headers=headers, media_type=stream.mime)
 
 
 @app.get("/api/qr")
@@ -777,9 +863,9 @@ def motion_asset(req: Request, asset: str):
 
 @app.get("/{asset}")
 def asset_file(asset: str):
-    if WINDOWS_PLAYER and asset in ("windows.js", "bass.js", "limiter.js", "encore.js", "listen.js"):
+    if WINDOWS_PLAYER and asset in ("windows.js", "bass.js", "limiter.js", "encore.js", "listen.js", "window.js"):
         return FileResponse(WEB / asset, media_type="text/javascript")
-    if WINDOWS_PLAYER and asset == "listen.css":
+    if WINDOWS_PLAYER and asset in ("listen.css", "window.css"):
         return FileResponse(WEB / asset, media_type="text/css")
     if asset == "Manrope.ttf":
         return FileResponse(WEB / "fonts" / asset)

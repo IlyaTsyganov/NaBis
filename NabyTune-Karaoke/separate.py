@@ -58,7 +58,7 @@ class Separator:
                 raise ValueError(f'{key} checksum mismatch')
         count = os.cpu_count() or 2
         threads = min({'fast': 3, 'kim': 6, 'mel': 8}[key], max(1, count // 2))
-        self.net = session(model, key == 'mel', threads)
+        self.net = session(model, key in ('kim', 'mel'), threads)
         self.name = self.net.get_inputs()[0].name
         self.span = (self.frames - 1) * self.hop + self.n
         self.win = signal.windows.hann(self.n, sym=False).astype('f')

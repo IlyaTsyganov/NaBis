@@ -263,6 +263,15 @@ window.Encore = (() => {
     accordion:{color:'#9bffdf',ink:'#8fffee',span:793}
   };
   const time=()=>performance.now();
+  const surfaces={canvas:document.createElement('canvas'),ribbon:document.createElement('canvas')};
+  function prepareSurfaces(){
+    const density=window.OrbitStudio.renderDensity(innerWidth,innerHeight);
+    for(const surface of Object.values(surfaces)){
+      surface.width=Math.round(innerWidth*density);surface.height=Math.round(innerHeight*density);
+      const context=surface.getContext('2d');
+      if(context){context.fillRect(0,0,surface.width,surface.height);context.clearRect(0,0,surface.width,surface.height);}
+    }
+  }
   function star(g,x,y,w,c){
     g.save();g.translate(x,y);
     g.beginPath();g.moveTo(-w,0);
@@ -352,9 +361,13 @@ window.Encore = (() => {
 const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
   function update(s,now){
     if(session!==s)return;
-    const t=Math.max(0,(now-s.start)*.001);
+    const t=Math.max(0,now*.001);
     const enter=reduced.matches?1:unit(t*1000/IN);
-    const exit=s.releasing?reduced.matches?1:unit((now-s.ending)/OUT):0;
+    const exit=s.releasing?(reduced.matches||s.instant)?1:unit((now-s.ending)/OUT):0;
+    if(s.releasing && (s.instant||reduced.matches||now>=s.ending) && !s.fadeStarted){
+      s.fadeStarted=true;
+      s.fadeSound?.(0,(s.instant||reduced.matches) ? .06 : EncoreTurn.departure);
+    }
     if(exit===1){
       const resolve=s.resolve;
       s.resolve=null;
@@ -372,7 +385,7 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     if(!a||!b)return;
     // The full stroke on the E string needs clearance above the song title.
     const size=Math.min(b/(s.look.height||800),a/s.look.span);
-    const density=Math.min(2,1700/a,1200/b,window.devicePixelRatio || 1);
+    const density=window.OrbitStudio.renderDensity(a,b);
     const W=Math.round(a*density),H=Math.round(b*density);
     if(s.canvas.width!==W||s.canvas.height!==H){s.canvas.width=W;s.canvas.height=H}
     const g=s.ctx;
@@ -407,6 +420,7 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
   function create(info){
     const s=mount(info);
     s.origin=info.origin||null;
+    s.compact=info.ready===true;
     s.variant=nextInstrument();
     s.direction='auto';
     s.look=looks[s.variant];s.layer.className='encoreLayer instrumentTransition object-'+s.variant;
@@ -414,8 +428,8 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     s.bg=s.layer.querySelector('.encoreAtmosphere');
     s.caption=s.frame.querySelector('.encoreHero');
     s.sheet=document.createElement('div');s.sheet.className='loadingView';
-    s.canvas=document.createElement('canvas');s.canvas.className='motionSurface';
-    s.ribbon=document.createElement('canvas');s.ribbon.className='trail';
+    s.canvas=surfaces.canvas;s.canvas.className='motionSurface';
+    s.ribbon=surfaces.ribbon;s.ribbon.className='trail';
     s.sheet.append(s.bg,s.canvas,s.frame);
     s.layer.append(s.sheet,s.ribbon);s.ctx=s.canvas.getContext('2d');
     if(reduced.matches || !window.OrbitStudio?.attach(s)){
@@ -425,11 +439,11 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
         s.canvas.after(art);
       }
     }
-    s.start=time();
+    s.clock=EncoreTurn.createClock();
     s.fadeSound=info.fadeSound ?? window.EncoreSound?.ambience();
     const tick=()=>{
       if(s!==session)return;
-      update(s,time());
+      update(s,s.clock.step(time()));
       if(s===session && !reduced.matches)s.raf=requestAnimationFrame(tick);
     };
     reduced.addEventListener('change',()=>{
@@ -448,13 +462,26 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     progress(100,'Можно петь');
     s.promise=new Promise(resolve=>s.resolve=resolve);
     s.releasing=true;
-    const clock=time();
-    s.ending=reduced.matches?clock:Math.max(clock,s.start+IN);
-    // Early completions still wait for the incoming turn. Fade during departure.
-    s.fadeSound?.((s.ending-clock)/1000, reduced.matches ? .06 : EncoreTurn.departure);
-    s.timer=setTimeout(()=>update(s,s.ending+OUT+1),s.ending-clock+OUT+85);
+    const clock=s.clock.value;
+    s.instant=reduced.matches||document.hidden;
+    s.ending=s.instant?clock:Math.max(clock,IN);
+    // Visible transitions follow presented frames. A delayed main thread must
+    // never make the fallback timer cut away the unshown beginning.
+    const finishHidden=()=>{
+      if(session!==s)return;
+      if(document.hidden||reduced.matches)update(s,s.ending+OUT+1);
+      else s.timer=setTimeout(finishHidden,250);
+    };
+    s.timer=setTimeout(finishHidden,s.ending-clock+OUT+85);
     update(s,clock);
     return s.promise;
   }
-  return {begin,progress,reveal,close,active:id=>session?.id===id};
+  const warmup={prepared:0,fallback:false};
+  prepareSurfaces();
+  const graphics=reduced.matches?Promise.resolve({prepared:0,reduced:true}):window.OrbitStudio.prewarm(looks);
+  const fonts=document.fonts?document.fonts.load('600 16px Manrope').catch(()=>[]):Promise.resolve();
+  const ready=Promise.all([graphics,fonts,window.EncoreSound?.ready]).then(([status])=>{
+    Object.assign(warmup,status);return warmup;
+  });
+  return {begin,progress,reveal,close,ready,warmup,active:id=>session?.id===id};
 })();

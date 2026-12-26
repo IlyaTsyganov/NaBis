@@ -22,10 +22,14 @@
     const start=Math.hypot(...vector);
     tracks[name]={pose,axis:vector.map(n=>n/start),start,travel,scale};
   }
-  function angle(track,seconds,exit){
+  function angle(track,seconds,exit,compact=false){
     const power=2.5;
     let remaining;
-    if(seconds<arrival){
+    if(compact){
+      // Ready songs finish their incoming turn at arrival, with no idle coast.
+      const u=Math.min(1,Math.max(0,seconds)/arrival);
+      remaining=track.start*(1-u)**2.4*(1+1.22*u);
+    }else if(seconds<arrival){
       const u=Math.max(0,seconds)/arrival, left=1-u;
       // The linear term matches both velocities at the centre.
       const slope=tail*power*arrival/coast;
@@ -38,5 +42,13 @@
     // residual speed carries through without adding a delay to playback.
     return remaining-track.travel*exit*exit*(1.39-.39*exit);
   }
-  scope.EncoreTurn={arrival,departure,coast,tracks,angle};
+  function createClock(){
+    let value=0,last=null;
+    return {get value(){return value},step(stamp){
+      if(last!==null)value+=Math.min(1000/30,Math.max(0,stamp-last));
+      last=stamp;
+      return value;
+    }};
+  }
+  scope.EncoreTurn={arrival,departure,coast,tracks,angle,createClock};
 })(typeof window==='undefined'?module.exports:window);

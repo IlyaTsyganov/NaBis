@@ -9,12 +9,79 @@ using Microsoft.Web.WebView2.Core;
 
 class NaBis : Form {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wp, IntPtr lp);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+    [StructLayout(LayoutKind.Sequential)] struct MinMaxInfo {
+        public Point reserved, maxSize, maxPosition, minTrackSize, maxTrackSize;
+    }
     readonly Process host = new Process();
     readonly WebView2 web = new WebView2();
     readonly bool test;
     bool closing;
     string root = AppDomain.CurrentDomain.BaseDirectory;
     FormWindowState previous;
+    Rectangle previousBounds;
+    bool fullScreen;
+    protected override CreateParams CreateParams {
+        get {
+            var cp=base.CreateParams;
+            // Retain native sizing, taskbar controls and Windows snapping.
+            cp.Style=(cp.Style & ~0x00C00000) | 0x00040000 | 0x00080000 | 0x00020000 | 0x00010000;
+            return cp;
+        }
+    }
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        int round=2, noBorder=-2;
+        DwmSetWindowAttribute(Handle,33,ref round,4);
+        DwmSetWindowAttribute(Handle,34,ref noBorder,4);
+    }
+    protected override void WndProc(ref Message m) {
+        if(m.Msg==0x0083) { m.Result=IntPtr.Zero; return; } // Full client area, no system caption.
+        if(m.Msg==0x0024) {
+            base.WndProc(ref m);
+            var limits=(MinMaxInfo)Marshal.PtrToStructure(m.LParam,typeof(MinMaxInfo));
+            var screen=Screen.FromHandle(Handle);
+            var area=fullScreen?screen.Bounds:screen.WorkingArea;
+            limits.maxPosition=new Point(area.Left-screen.Bounds.Left,area.Top-screen.Bounds.Top);
+            limits.maxSize=new Point(area.Width,area.Height);
+            limits.minTrackSize=new Point(MinimumSize.Width,MinimumSize.Height);
+            Marshal.StructureToPtr(limits,m.LParam,false);
+            return;
+        }
+        base.WndProc(ref m);
+    }
+    protected override void OnResize(EventArgs e) {
+        base.OnResize(e);
+        if(web!=null && web.CoreWebView2!=null && !closing)
+            web.CoreWebView2.PostWebMessageAsJson("{\"type\":\"window-state\",\"maximized\":"+
+                (WindowState==FormWindowState.Maximized?"true":"false")+"}");
+    }
+    void WindowCommand(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
+        // Only the local top-level app can operate the native window.
+        if(e.Source!="http://127.0.0.1:8765/") return;
+        string command;
+        try { command=e.TryGetWebMessageAsString(); } catch(ArgumentException) { return; }
+        if(command=="window:minimize") WindowState=FormWindowState.Minimized;
+        else if(command=="window:maximize" && !fullScreen)
+            WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
+        else if(command=="window:close") Close();
+        else if(command=="window:state") OnResize(EventArgs.Empty);
+        else if(command.StartsWith("window:resize:",StringComparison.Ordinal) && WindowState==FormWindowState.Normal) {
+            int hit=0;
+            switch(command.Substring(14)) {
+                case "w": hit=10; break; case "e": hit=11; break;
+                case "n": hit=12; break; case "nw": hit=13; break; case "ne": hit=14; break;
+                case "s": hit=15; break; case "sw": hit=16; break; case "se": hit=17; break;
+            }
+            if(hit!=0) BeginInvoke(new Action(delegate {
+                var cursor=Cursor.Position;
+                var point=(IntPtr)((cursor.Y<<16)|(cursor.X & 0xFFFF));
+                ReleaseCapture(); SendMessage(Handle,0x00A1,(IntPtr)hit,point);
+            }));
+        }
+    }
     [STAThread] static int Main(string[] args) {
         SetProcessDPIAware();
         Application.EnableVisualStyles();
@@ -26,6 +93,7 @@ class NaBis : Form {
     NaBis(bool check) {
         test=check;
         Text = "На бис";
+        FormBorderStyle=FormBorderStyle.None;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -61,8 +129,11 @@ class NaBis : Form {
             var view=web.CoreWebView2;
             view.Settings.AreDevToolsEnabled=false;
             view.Settings.IsStatusBarEnabled=false;
-            view.Settings.IsWebMessageEnabled=false;
+            view.Settings.IsWebMessageEnabled=true;
             view.Settings.AreHostObjectsAllowed=false;
+            view.Settings.IsNonClientRegionSupportEnabled=true;
+            view.WebMessageReceived+=WindowCommand;
+            await view.AddScriptToExecuteOnDocumentCreatedAsync("window.NaBisNative=true;");
             view.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) {
                 if (!e.Uri.StartsWith("http://127.0.0.1:8765/", StringComparison.Ordinal)) e.Cancel=true;
             };
@@ -75,19 +146,23 @@ class NaBis : Form {
             view.ContainsFullScreenElementChanged += delegate {
                 if(view.ContainsFullScreenElement) {
                     previous=WindowState;
+                    previousBounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
+                    fullScreen=true;
                     WindowState=FormWindowState.Normal;
-                    FormBorderStyle=FormBorderStyle.None;
                     WindowState=FormWindowState.Maximized;
                 } else {
-                    FormBorderStyle=FormBorderStyle.Sizable;
+                    fullScreen=false;
+                    WindowState=FormWindowState.Normal;
+                    Bounds=previousBounds;
                     WindowState=previous;
                 }
             };
             view.NavigationCompleted += async delegate(object s, CoreWebView2NavigationCompletedEventArgs e) {
                 if (!e.IsSuccess) { Fail("Не удалось открыть окно караоке."); return; }
                 if (!test) return;
-                for(int i=0;i<80;i++) {
-                    if (await view.ExecuteScriptAsync("!!(window.NaBisWindows && document.querySelector('#source option') && document.querySelector('#countArc') && document.querySelector('#songProgress') && !document.querySelector('#wordLine'))")=="true") {
+                for(int i=0;i<250;i++) {
+                    if (await view.ExecuteScriptAsync("!!(window.NaBisWindows && window.NaBisNative && document.documentElement.classList.contains('motion-ready') && !document.querySelector('#startupCover') && window.Encore && (Encore.warmup.prepared===10 || Encore.warmup.reduced || Encore.warmup.fallback) && document.querySelector('#windowBar') && document.scrollingElement.scrollHeight<=innerHeight+1 && getComputedStyle(document.querySelector('#library')).overflowY==='auto' && getComputedStyle(document.querySelector('#query')).userSelect==='text' && getComputedStyle(document.body).userSelect==='none' && document.querySelector('#source option') && document.querySelector('#countArc') && document.querySelector('#songProgress') && !document.querySelector('#wordLine'))")=="true") {
+                        Console.WriteLine("NABIS_STARTUP " + await view.ExecuteScriptAsync("JSON.stringify(Encore.warmup)"));
                         Environment.ExitCode=0; break;
                     }
                     await System.Threading.Tasks.Task.Delay(100);

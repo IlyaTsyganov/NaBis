@@ -4,7 +4,7 @@
 window.EncoreSound = (() => {
   const selector = 'button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic):enabled, button.coverPlay[data-act="play"]:enabled';
   const player = document.getElementById('sound');
-  let context, output, glassReady;
+  let context, output, glassReady, ready=Promise.resolve();
   const clips = {};
   async function load(name) {
     try {
@@ -19,9 +19,10 @@ window.EncoreSound = (() => {
     const volume = () => { output.gain.value = player.muted ? 0 : player.volume; };
     volume();
     player.addEventListener('volumechange', volume);
-    load('press');
-    load('boom');
+    const pressReady=load('press');
+    const boomReady=load('boom');
     glassReady = load('glass');
+    ready=Promise.all([pressReady,boomReady,glassReady]);
   } catch { /* Keep button interactions available without Web Audio. */ }
 
   function play(name, target = output) {
@@ -108,5 +109,5 @@ window.EncoreSound = (() => {
     if (e.target === held?.button) clear();
   });
   window.addEventListener('blur', clear);
-  return {ambience, release};
+  return {ambience, release, ready};
 })();

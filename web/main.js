@@ -372,7 +372,6 @@ async function singResult(b, background = false, triggerRect = null) {
     const auto = !!window.Encore && !background;
     // Start both sounds in the release gesture, before any server or 3D work.
     if (auto) fadeSound = window.EncoreSound?.release();
-    if (ready === '1' || b.dataset.act === 'play') return await choose(id);
     // Measure before the request can change layout or replace the search row.
     const box = auto ? triggerRect || b.getBoundingClientRect() : null;
     const origin = box?.width && box.height ? {
@@ -380,6 +379,11 @@ async function singResult(b, background = false, triggerRect = null) {
       y: (box.top + box.height / 2) / window.innerHeight,
       width: box.width, height: box.height,
     } : null;
+    if (ready === '1' || b.dataset.act === 'play') {
+      const transition = {origin, fadeSound};
+      fadeSound = null;
+      return await choose(id, null, transition);
+    }
     const job = await api('prepare', {...options, id, save: $('keepTrack').checked,
       queue: auto ? false : background || options.queue});
     $('keepTrack').checked = false;
@@ -395,7 +399,7 @@ async function singResult(b, background = false, triggerRect = null) {
     await poll();
     if (!auto) notify('Подготовка началась');
   } finally {
-    fadeSound?.(); // Ready track or failed submission, no scene to close.
+    fadeSound?.(); // Failed submission, no scene to close.
     b.disabled = false;
   }
 }
@@ -907,21 +911,38 @@ function stopSong() {
 async function advance() {
   const result = await command('next');
   if (result.id) {
-    await playSong(result.id);
+    await choose(result.id);
     await poll();
   } else if (!song || audio.ended) stopSong();
   else notify('В очереди пока нет песен');
 }
-async function choose(id, scene) {
+async function choose(id, scene, transition) {
   window.NaBisListen?.close();
   if (data.tv && !display) {
     if (song) stopSong();
     if (scene != null) window.Encore?.close(scene);
+    transition?.fadeSound?.();
     await command('play', id);
     notify('Отправлено на экран');
     return;
   }
-  await playSong(id, scene);
+  if (scene == null && window.Encore) {
+    preparation = null;
+    if (song) stopSong();
+    connectWindowsSound();
+    const track = byId[id] || {};
+    scene = window.Encore.begin({
+      title: track.title, artist: track.artist, model: 'Готовый минус', ready: true,
+      origin: transition?.origin, fadeSound: transition?.fadeSound,
+      onMinimize: () => stopSong(), onCancel: () => stopSong(),
+    });
+  }
+  try {
+    await playSong(id, scene);
+  } catch (error) {
+    if (scene != null) window.Encore?.close(scene);
+    throw error;
+  }
 }
 async function playSong(id, scene) {
   window.NaBisListen?.close();
@@ -1543,16 +1564,24 @@ window.addEventListener('keydown', (e) => {
 async function init() {
   resize();
   requestAnimationFrame(frame);
-  const pin = location.hash.slice(1);
-  if (/^\d{6}$/.test(pin)) {
-    history.replaceState(null, '', '/');
-    try {
-      await join(pin);
-    } catch (e) {
-      notify(e.message);
+  try {
+    // Warm every instrument and cue at startup, before exposing song buttons.
+    // Song selection itself stays synchronous and never waits for compilation.
+    await window.Encore?.ready;
+    const pin = location.hash.slice(1);
+    if (/^\d{6}$/.test(pin)) {
+      history.replaceState(null, '', '/');
+      try {
+        await join(pin);
+      } catch (e) {
+        notify(e.message);
+      }
     }
+    if (!live) await boot();
+  } finally {
+    document.documentElement.classList.add('motion-ready');
+    document.getElementById('startupCover')?.remove();
   }
-  if (!live) await boot();
   async function loop() {
     await poll();
     setTimeout(

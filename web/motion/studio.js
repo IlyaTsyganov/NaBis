@@ -4,8 +4,69 @@ window.OrbitStudio = (function(T) {
   const {sin,cos,PI}=Math, unit=x=>Math.min(1,Math.max(0,x));
   const ease=x=>(x=unit(x),x*x*(3-2*x));
   const ramp=(x,a,b)=>ease((x-a)/(b-a));
+  function renderDensity(width,height,ratio=window.devicePixelRatio||1){
+    // Supersample normal displays, retain Retina detail, bound render-target memory.
+    return Math.min(2,Math.max(1.5,ratio),Math.sqrt(12000000/Math.max(1,width*height)));
+  }
   let renderer,scene,camera,rig,old,glow,failed;
   const stash=new Map();
+  const makers={vinyl:'makeVinyl',tape:'makeTape',keys:'makeKeys',mic:'makeMic',drums:'makeDrums',guitar:'makeGuitar',trumpet:'makeTrumpet',violin:'makeViolin',accordion:'makeAccordion',dj:'makeDJ'};
+  function actorFor(variant){
+    if(!stash.has(variant)){
+      const actor=window[makers[variant]](T);
+      const anisotropy=Math.min(16,renderer.capabilities.getMaxAnisotropy());
+      actor.root.traverse(node=>{
+        const materials=Array.isArray(node.material)?node.material:[node.material];
+        for(const material of materials){
+          const map=material?.map;
+          if(map && map.anisotropy<anisotropy){map.anisotropy=anisotropy;map.needsUpdate=true;}
+        }
+      });
+      stash.set(variant,actor);
+    }
+    return stash.get(variant);
+  }
+  function configure(w,h,scale,cy,dpr){
+    const fov=2*Math.atan(h/(scale*3100))*180/PI;
+    const key=[w,h,cy,fov,dpr].join('/');
+    if(old!==key){
+      renderer.setSize(Math.round(w*dpr),Math.round(h*dpr),false);
+      camera.fov=fov;camera.setViewOffset(w,h,0,h*(.5-cy),w,h);old=key;
+    }
+  }
+  let warming;
+  function prewarm(looks){
+    if(warming)return warming;
+    warming=(async()=>{
+      const started=performance.now();
+      if(!T || !CSS.supports('clip-path','path(evenodd, "M0 0 H10 V10 Z")'))
+        return {prepared:0,fallback:true};
+      try{
+        if(!renderer)init();
+        for(const [variant,look] of Object.entries(looks)){
+          const actor=actorFor(variant), track=EncoreTurn.tracks[variant];
+          const w=innerWidth,h=innerHeight,scale=Math.min(h/(look.height||800),w/look.span);
+          configure(w,h,scale,look.cy??(w/h<.94?.425:.392),renderDensity(w,h));
+          glow.color.set(look.ink);
+          rig.clear();rig.add(actor.root);
+          rig.rotation.set(...track.pose,'ZYX');rig.position.set(0,0,0);rig.scale.setScalar(track.scale);
+          actor.animate(EncoreTurn.arrival,1,0,1);
+          // Compile every material, then upload geometry/textures and allocate
+          // the full-resolution targets before the working UI becomes visible.
+          await renderer.compileAsync(scene,camera);
+          renderer.render(scene,camera);
+          await new Promise(resolve=>setTimeout(resolve,0));
+        }
+        renderer.getContext().finish();
+        rig.clear();
+        return {prepared:stash.size,fallback:false,milliseconds:performance.now()-started};
+      }catch(error){
+        console.error(error);failed=true;
+        return {prepared:0,fallback:true};
+      }
+    })();
+    return warming;
+  }
   function lighting(gl){
     const pm=new T.PMREMGenerator(gl),room=new T.Scene();
     room.background=new T.Color(.07,.08,.14);
@@ -26,7 +87,7 @@ window.OrbitStudio = (function(T) {
     return env.texture;
   }
   function init(){
-    renderer=new T.WebGLRenderer({alpha:true,antialias:true,powerPreference:'low-power'});
+    renderer=new T.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'});
     renderer.setClearColor(0,0);
     renderer.domElement.className='orbitModel';
     renderer.domElement.setAttribute('aria-hidden','true');
@@ -46,9 +107,7 @@ window.OrbitStudio = (function(T) {
     if(failed || !T || !CSS.supports('clip-path', 'path(evenodd, "M0 0 H10 V10 Z")'))return false;
     try{
       if(!renderer)init();
-      const names={vinyl:'makeVinyl',tape:'makeTape',keys:'makeKeys',mic:'makeMic',drums:'makeDrums',guitar:'makeGuitar',trumpet:'makeTrumpet',violin:'makeViolin',accordion:'makeAccordion',dj:'makeDJ'};
-      if(!stash.has(s.variant))stash.set(s.variant,window[names[s.variant]](T));
-      s.actor=stash.get(s.variant);
+      s.actor=actorFor(s.variant);
       rig.clear();rig.add(s.actor.root);
       glow.color.set(s.look.ink);
       s.layer.append(renderer.domElement);
@@ -159,12 +218,7 @@ window.OrbitStudio = (function(T) {
     return clip;
   }
   function draw(s,t,enter,exit,p,w,h,scale,cy,dpr){
-    const fov=2*Math.atan(h/(scale*3100))*180/PI;
-    const key=[w,h,cy,fov,dpr].join('/');
-    if(old!==key){
-      renderer.setSize(Math.round(w*dpr),Math.round(h*dpr),false);
-      camera.fov=fov;camera.setViewOffset(w,h,0,h*(.5-cy),w,h);old=key;
-    }
+    configure(w,h,scale,cy,dpr);
     const path=pathData(s,w,h,scale,cy);
     const {ax,ay,dx,dy,ox,oy,distance}=path;
     // Cubic-out arrival and accelerating departure have zero speed at rest.
@@ -173,7 +227,7 @@ window.OrbitStudio = (function(T) {
     const q=exit*exit*(1.17-.17*exit);
     const travel=distance*q-Math.min(path.back*.84,scale*550)*a;
     const track=EncoreTurn.tracks[s.variant];
-    const angle=EncoreTurn.angle(track,t,exit);
+    const angle=EncoreTurn.angle(track,t,exit,s.compact);
     const k0=track.scale*(inlet?inlet.grow:1-.52*a+.195*q);
     if(!s.axis)s.axis=new T.Vector3(...track.axis);
     rig.rotation.set(...track.pose,'ZYX');
@@ -254,7 +308,7 @@ window.OrbitStudio = (function(T) {
         const inlet = flyIn(wave,q,w,h,scale,.5);
         const {dx,dy,offsetX,offsetY,lip} = inlet;
         const clip = uncover(wave,inlet,offsetX+dx*lip,offsetY+dy*lip,q,
-                             w,h,Math.min(devicePixelRatio,2),true);
+                             w,h,renderDensity(w,h),true);
         root.style.setProperty('--theme-mask',clip);
         if (q < 1) frame = requestAnimationFrame(drawWave);
       };
@@ -269,5 +323,5 @@ window.OrbitStudio = (function(T) {
       root.classList.remove('themeWave');
     });
   }
-  return {attach,draw,revealTheme};
+  return {attach,draw,revealTheme,renderDensity,prewarm};
 })(window.THREE);
