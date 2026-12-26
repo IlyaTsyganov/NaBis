@@ -362,6 +362,12 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
       if(!document.getElementById('stage').hidden)document.getElementById('stage').focus({preventScroll:true});
       resolve(true);return;
     }
+    // Keep the arrival path even when preparation ends mid-flight.
+    // The model and reveal mask share one heading for the whole exit.
+    if(exit>0 && s.direction==='auto'){
+      const directions=['n','ne','e','se','s','sw','w','nw'];
+      s.direction=directions[Math.floor(Math.random()*directions.length)];
+    }
     const a=window.innerWidth, b=window.innerHeight;
     if(!a||!b)return;
     // The full stroke on the E string needs clearance above the song title.
