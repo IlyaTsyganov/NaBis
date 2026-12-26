@@ -489,7 +489,7 @@ click('options', () => {
   modal(
     window.NaBisDesk ? 'Настройки' : 'Поиск и подготовка',
     `<form class="stack" id="opts">
- ${window.NaBisDesk?.layoutSetting() || ''}
+ ${window.NaBisDesk?.viewSetting() || ''}
  ${modelSetting()}
  ${check('onlineHints', 'Подсказки из интернета при вводе', pref.get('onlineHints', true))}
  ${check('studio', 'Для ссылок и роликов YouTube искать студийный звук отдельно', options.studio !== false)}
@@ -507,7 +507,7 @@ click('options', () => {
       lang: d.get('lang'),
     };
     pref.set('onlineHints', d.has('onlineHints'));
-    window.NaBisDesk?.setLayout(d.get('layout'));
+    window.NaBisDesk?.setPresentation(d.get('presentation'));
     setModel(d.get('karaokeModel'));
     pref.set('opts', options);
     dismiss();

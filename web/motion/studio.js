@@ -119,8 +119,8 @@ window.OrbitStudio = (function(T) {
     const W=Math.round(w*dpr),H=Math.round(h*dpr);
     if(s.ribbon.width!==W||s.ribbon.height!==H){s.ribbon.width=W;s.ribbon.height=H}
     g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);
-    if(incoming&&q<=0){s.sheet.style.clipPath='inset(50%)';return}
-    if(!incoming&&q<.0004){s.sheet.style.clipPath='';return}
+    if(incoming&&q<=0)return 'inset(50%)';
+    if(!incoming&&q<.0004)return '';
     const {dx,dy,distance,across,back}=track;
     const length=incoming?track.length:q*distance+back*1.84*(1-(1-q**1.34)**5.5);
     const spread=incoming?track.spread:across*2.75*q**1.14/(.9+.10*q);
@@ -136,7 +136,7 @@ window.OrbitStudio = (function(T) {
         +' C '+at(.20,-1)+' '+at(.008,-.53)+' '+at(0,0)+' Z';
     }
     const hole=outline(0);
-    s.sheet.style.clipPath=incoming?"path('"+hole+"')":"path(evenodd, 'M -2 -2 H "+(w+2)+" V "+(h+2)+" H -2 Z "+hole+"')";
+    const clip=incoming?"path('"+hole+"')":"path(evenodd, 'M -2 -2 H "+(w+2)+" V "+(h+2)+" H -2 Z "+hole+"')";
     // Five fine lines like a stave. The illuminated lip is fixed to the very
     // same contour used by the cut-out. No artificial streak across the lyrics.
     const z=Math.min(w/1040,h/670,1.3);
@@ -155,6 +155,7 @@ window.OrbitStudio = (function(T) {
       g.stroke(new Path2D(outline(z*(2.5+i*6+i*i*1.35)*ramp(q,0,.24))));
     }
     g.restore();
+    return clip;
   }
   function draw(s,t,enter,exit,p,w,h,scale,cy,dpr){
     const fov=2*Math.atan(h/(scale*3100))*180/PI;
@@ -186,14 +187,77 @@ window.OrbitStudio = (function(T) {
     renderer.render(scene,camera);
     if(inlet){
       const {dx,dy,offsetX,offsetY,lip}=inlet;
-      uncover(s,inlet,offsetX+dx*lip,offsetY+dy*lip,enter,w,h,dpr,true);
+      s.sheet.style.clipPath=uncover(s,inlet,offsetX+dx*lip,offsetY+dy*lip,enter,w,h,dpr,true);
     }else if(q>0){
       const anchor=new T.Vector3(ax,ay,0).applyMatrix4(s.actor.root.matrixWorld).project(camera);
-      uncover(s,path,w*.5*(1+anchor.x),h*.5*(1-anchor.y),q,w,h,dpr);
+      s.sheet.style.clipPath=uncover(s,path,w*.5*(1+anchor.x),h*.5*(1-anchor.y),q,w,h,dpr);
     }else if(s.sheet.style.clipPath){
       s.sheet.style.clipPath='';
       s.ribbon.getContext('2d').clearRect(0,0,s.ribbon.width,s.ribbon.height);
     }
   }
-  return {attach,draw};
+  // Theme changes share the song's expanding outline and five-line rim.
+  // The new page is the reveal surface. No scene, model or audio is started.
+  let themeTransition;
+  function revealTheme(button, apply) {
+    themeTransition?.skipTransition();
+    const root = document.documentElement;
+    const rect = button.getBoundingClientRect();
+    const w = innerWidth, h = innerHeight;
+    const origin = {x:(rect.x+rect.width/2)/w, y:(rect.y+rect.height/2)/h,
+                    width:rect.width, height:rect.height};
+    function change() {
+      apply();
+      const svg = button.querySelector('svg');
+      const tilt = button.value === 'light' ? -95 : button.value === 'dark' ? 45 : -12;
+      svg.animate([
+        {transform:'scale(.64) rotate('+tilt+'deg)'},
+        {transform:'scale(1.25) rotate('+(-tilt*.18)+'deg)', offset:.55},
+        {transform:'scale(1) rotate(0)'}
+      ], {duration:560, easing:'ease-out', delay:80, fill:'backwards'});
+    }
+    if (!document.startViewTransition) return change();
+
+    const ribbon = document.createElement('canvas');
+    ribbon.className = 'themeRim';
+    ribbon.setAttribute('aria-hidden','true');
+    const transition = document.startViewTransition(() => {
+      if (themeTransition !== transition) return;
+      change();
+      document.body.append(ribbon);
+      root.classList.add('themeWave');
+    });
+    themeTransition = transition;
+    let frame;
+    transition.ready.then(() => {
+      if (themeTransition !== transition) return;
+      const color = getComputedStyle(document.body).getPropertyValue('--rim').trim();
+      const wave = {origin, ribbon, look:{color}};
+      const duration = EncoreTurn.arrival * 1000;
+      const clock = root.animate({opacity:[1,1]}, {
+        duration, pseudoElement:'::view-transition-new(root)'
+      });
+      const scale = Math.min(w/1040,h/670,1.3);
+      const drawWave = () => {
+        if (themeTransition !== transition) return;
+        const q = unit(clock.currentTime / duration);
+        const inlet = flyIn(wave,q,w,h,scale,.5);
+        const {dx,dy,offsetX,offsetY,lip} = inlet;
+        const clip = uncover(wave,inlet,offsetX+dx*lip,offsetY+dy*lip,q,
+                             w,h,Math.min(devicePixelRatio,2),true);
+        root.style.setProperty('--theme-mask',clip);
+        if (q < 1) frame = requestAnimationFrame(drawWave);
+      };
+      drawWave();
+    }, () => {}); // A resize or a second choice may skip the animation.
+    transition.finished.finally(() => {
+      cancelAnimationFrame(frame);
+      ribbon.remove();
+      if (themeTransition !== transition) return;
+      themeTransition = null;
+      root.style.removeProperty('--theme-mask');
+      root.classList.remove('themeWave');
+    });
+  }
+  return {attach,draw,revealTheme};
 })(window.THREE);
