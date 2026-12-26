@@ -1,6 +1,7 @@
 .encoreLayer.instrumentTransition{background:transparent}
 .instrumentTransition .motionSurface{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .instrumentTransition .encoreAtmosphere{background:radial-gradient(ellipse at 49% 35%,#623ea5 0,#392264 27%,#19132c 58%,#0d0a16 91%)}
+.instrumentTransition.object-dj .encoreAtmosphere{background:radial-gradient(ellipse at 48% 34%,#466591 0,#223365 35%,#211943 58%,#0b0c1a 92%)}
 .instrumentTransition.object-tape .encoreAtmosphere{background:radial-gradient(ellipse at 50% 34%,#9a4935 0,#512231 33%,#241323 65%,#110f19 95%)}
 .instrumentTransition.object-keys .encoreAtmosphere{background:radial-gradient(ellipse at 51% 32%,#245e80 0,#173362 30%,#151335 59%,#0a0a1e 96%)}
 .instrumentTransition .encoreAtmosphere:before,.instrumentTransition .encoreAtmosphere:after{display:none}

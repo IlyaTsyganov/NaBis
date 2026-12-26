@@ -203,19 +203,28 @@ window.makeAccordion = function makeAccordion(T) {
   const manual=new T.Group();
   manual.position.copy(keyboard.position);
   manual.rotation.copy(keyboard.rotation);
+  const moving=new Set(EncoreScores.accordion.notes.map(n=>n[3]));
+  function key(pitch,y,sharp){
+    const hinge=group(manual,33.5,y,sharp?73:60);
+    const rest=sharp?black:ivory, material=rest.clone();
+    if(sharp){
+      bevel(hinge,material,45.5,7.5,13,2.3,-23.5,0,0,2);
+      bevel(hinge,material,40,5.2,1.2,1.7,-22.5,0,6.7);
+    }else bevel(hinge,material,73,keyH-.66,15,2.35,-36.5,0,0,1.3);
+    hinge.name='Key '+pitch;
+    keys.push({hinge,material,rest,pitch,sharp});
+  }
   for(let i=0;i<21;++i){
     const y=(10-i)*keyH;
     const pitch=48+12*Math.floor(i/7)+[0,2,4,5,7,9,11][i%7];
-    if(pitch>=60&&pitch<=69){
-      const hinge=group(manual,33.5,y,60);
-      hinge.name='Key '+pitch;
-      const material=ivory.clone();
-      bevel(hinge,material,73,keyH-.66,15,2.35,-36.5,0,0,1.3);
-      keys.push({hinge,material,pitch});
-    }else bevel(keyboard,ivory,73,keyH-.66,15,2.35,-3,y,60,1.3);
+    if(moving.has(pitch))key(pitch,y,false);
+    else bevel(keyboard,ivory,73,keyH-.66,15,2.35,-3,y,60,1.3);
     if(i!==20 && ![2,6].includes(i%7)){
-      bevel(keyboard,black,45.5,7.5,13,2.3,10,y-keyH/2,73,2);
-      bevel(keyboard,leather,40,5.2,1.2,1.7,11,y-keyH/2,79.7);
+      if(moving.has(pitch+1))key(pitch+1,y-keyH/2,true);
+      else {
+        bevel(keyboard,black,45.5,7.5,13,2.3,10,y-keyH/2,73,2);
+        bevel(keyboard,leather,40,5.2,1.2,1.7,11,y-keyH/2,79.7);
+      }
     }
   }
   bevel(left,chrome,8,256,12,4,-78,0,72);
@@ -321,14 +330,14 @@ window.makeAccordion = function makeAccordion(T) {
   left.position.x=center-half;
   right.position.x=center+half;
   return {root, animate(t,enter,exit,p){
-    const {pitch,press,beat}=EncorePhrases.accordion(t);
+    const frame=EncorePhrases.frame('accordion',t);
     for(const k of keys){
-      const value=k.pitch===pitch?press:0;
-      k.hinge.rotation.y=-.068*value;
-      k.material.color.copy(ivory.color).lerp(mint,value*.9);
-      k.material.emissive.copy(mint).multiplyScalar(value*.44);
+      const value=frame.keys[k.pitch]||0;
+      k.hinge.rotation.y=-(k.sharp?.095:.068)*value;
+      k.material.color.copy(k.rest.color).lerp(mint,value*(.28+.58*(frame.levels[1]||0)));
+      k.material.emissive.copy(mint).multiplyScalar(value*(.15+.30*(frame.levels[1]||0)));
     }
-    const spread=half-14*Math.cos(beat*PI/8);
+    const spread=half-16*Math.cos(frame.phase*PI*2);
     left.position.x=center-spread;
     right.position.x=center+spread;
     folds.scale.x=spread/half;

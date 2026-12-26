@@ -63,5 +63,5 @@ class MotionAssets(unittest.TestCase):
             req = request(host)
             with patch.object(server, "WINDOWS_PLAYER", desktop):
                 self.assertEqual(Path(server.page(req).path), server.WEB / "index.html")
-                for name in ("phrases.js", "studio.js", "sound.js", "desk.js", "desk.css", *server.MOTION_SOUNDS):
+                for name in (*server.MOTION_SCRIPTS, "desk.js", "desk.css", *server.MOTION_SOUNDS):
                     self.assertEqual(server.motion_asset(req, name).status_code, 404)

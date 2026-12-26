@@ -46,7 +46,7 @@ window.OrbitStudio = (function(T) {
     if(failed || !T || !CSS.supports('clip-path', 'path(evenodd, "M0 0 H10 V10 Z")'))return false;
     try{
       if(!renderer)init();
-      const names={vinyl:'makeVinyl',tape:'makeTape',keys:'makeKeys',mic:'makeMic',drums:'makeDrums',guitar:'makeGuitar',trumpet:'makeTrumpet',violin:'makeViolin',accordion:'makeAccordion'};
+      const names={vinyl:'makeVinyl',tape:'makeTape',keys:'makeKeys',mic:'makeMic',drums:'makeDrums',guitar:'makeGuitar',trumpet:'makeTrumpet',violin:'makeViolin',accordion:'makeAccordion',dj:'makeDJ'};
       if(!stash.has(s.variant))stash.set(s.variant,window[names[s.variant]](T));
       s.actor=stash.get(s.variant);
       rig.clear();rig.add(s.actor.root);
@@ -58,6 +58,7 @@ window.OrbitStudio = (function(T) {
 // A single coordinate system for the prop and the edge which uncovers the stage.
   // Local X points towards the exit. The Y axis spans the trail.
   const paths={
+    dj:       ['ne',   0,   0,396,561],
     vinyl:    ['n',    0,   0,405,505],
     tape:     ['e',    0,   0,420,478],
     keys:     ['n',    0,   0,322,568],
@@ -180,6 +181,15 @@ window.OrbitStudio = (function(T) {
     const y0=s.variant==='trumpet'?-9:14;
     if(inlet)rig.position.set((inlet.offsetX-ox)/scale,(oy-inlet.offsetY)/scale,0);
     else rig.position.set(dx*travel/scale-(s.variant==='trumpet'?25:0),y0-dy*travel/scale,0);
+    // Slow changes in viewing angle move specular highlights across the
+    // hardware. Ease them out before departure without disturbing the spin.
+    const sway=ramp(enter,.55,1)*(1-ramp(exit,0,.7));
+    const held=['guitar','violin','trumpet','accordion'].includes(s.variant);
+    const amount=sway*(held?1:.5);
+    rig.rotateY(amount*(.052*sin(t*1.37)+.016*sin(t*2.15+.7)));
+    rig.rotateX(amount*.032*sin(t*1.03+.6));
+    rig.rotateZ(amount*.018*sin(t*1.55));
+    rig.position.y+=amount*4.5*sin(t*1.72);
     rig.scale.setScalar(k0);
     s.actor.animate(t,enter,q,p);
     const canvas=renderer.domElement;

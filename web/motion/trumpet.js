@@ -255,11 +255,12 @@ window.makeTrumpet = function makeTrumpet(T) {
   // Only short, eased piston movements; the outer rig owns all rotation.
   function animate(t,enter,exit,p){
     const mix=Math.min(1,Math.max(0,(enter-.5)*2))*(1-Math.min(1,exit*3));
-    const {from,to,blend}=EncorePhrases.trumpet(t);
+    const {mask,press:depth}=EncorePhrases.trumpet(t);
+    const {levels,wheel,energy}=EncorePhrases.frame('trumpet',t);
+    root.rotation.z=.017*energy+.012*(levels[3]||0)+.03*(wheel[6]||0);
     for(let i=0;i<3;i++){
-      const before=(from>>i)&1, after=(to>>i)&1;
       const {piston,cap}=valves[i];
-      const press=mix*(before+(after-before)*blend);
+      const press=mix*((mask>>i)&1)*depth;
       piston.position.y=-10.5*press;
       cap.color.copy(pearl.color).lerp(mint,press);
       cap.emissive.copy(mint).multiplyScalar(press*.5);

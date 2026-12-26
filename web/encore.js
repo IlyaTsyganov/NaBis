@@ -251,13 +251,14 @@ window.Encore = (() => {
   const unit=x=>Math.max(0,Math.min(1,x));
   function ramp(x,a,b){const u=unit((x-a)/(b-a));return u*u*(3-2*u)}
   const looks={
+    dj:{color:'#78f9ff',ink:'#87bfff',span:932},
     vinyl:{color:'#d5ff78',ink:'#baa1ff',span:810},
     tape:{color:'#ffd084',ink:'#ff9166',span:780},
     keys:{color:'#70ffe7',ink:'#5fffdc',span:920},
     guitar:{color:'#ffb2a1',ink:'#ffc294',span:898},
     drums:{color:'#e4c4ff',ink:'#d9b2ff',span:826},
     mic:{color:'#ffe8a4',ink:'#ffe7a2',span:680},
-    violin:{color:'#ffd79b',ink:'#ffc796',span:830},
+    violin:{color:'#ffd79b',ink:'#ffc796',span:830,height:940,cy:.36},
     trumpet:{color:'#ffe699',ink:'#ffd270',span:850},
     accordion:{color:'#9bffdf',ink:'#8fffee',span:793}
   };
@@ -268,7 +269,8 @@ window.Encore = (() => {
     for(let i=0;i<4;i++){g.quadraticCurveTo(0,0,0,-w);g.rotate(Math.PI/2)}
     g.fillStyle=c;g.fill();g.restore();
   }
-  function atmosphere(g,s,t,open,away){
+  function atmosphere(g,s,seconds,open,away){
+    const t=seconds*.42;
     const c=s.look.ink, move=Math.sin(t*.84), k=s.variant;
     g.save();g.globalAlpha*=open*(1-away);
     // Each object gets a different way of tracing its motion in space.
@@ -295,9 +297,11 @@ window.Encore = (() => {
         g.strokeStyle=band;g.lineWidth=14;g.stroke();
         g.translate(0,-6);g.lineWidth=1.3;g.strokeStyle='#ffa16a82';g.stroke();g.translate(0,6);
       }
-}else if(k==='mic'){
+    }else if(k==='mic'){
+      const choir=s.actor?EncorePhrases.frame('mic',seconds):null;
       for(let j=0;j<68;j++){
-        const amp=54+34*Math.cos(j*.17)+36*Math.sin(j*.29+1.9*t)+22*Math.sin(j*.8-2.6*t);
+        const amp=(32+74*(choir?.energy||0)+33*(choir?.attack||0))*
+          (.69+.31*Math.cos(j*.19)+.2*Math.sin(j*.33+1.9*t)+.18*Math.sin(j*.8-2.6*t));
         const h=Math.abs(amp)*(.5+.51*Math.sin(j/67*Math.PI));
         const x=(j-33.5)*20;
         g.fillStyle=c+(j%4?'22':'38');
@@ -360,7 +364,8 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     }
     const a=window.innerWidth, b=window.innerHeight;
     if(!a||!b)return;
-    const size=Math.min(b/800,a/s.look.span);
+    // The full stroke on the E string needs clearance above the song title.
+    const size=Math.min(b/(s.look.height||800),a/s.look.span);
     const density=Math.min(2,1700/a,1200/b,window.devicePixelRatio || 1);
     const W=Math.round(a*density),H=Math.round(b*density);
     if(s.canvas.width!==W||s.canvas.height!==H){s.canvas.width=W;s.canvas.height=H}
@@ -372,9 +377,9 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     s.frame.style.transform='translateY('+((1-ramp(enter,.08,.72))*19)+'px)';
     s.caption.style.opacity=ramp(enter,.425,.712)*(1-ramp(exit,.055,.237));
 
-    const y=a/b<.94?.425:.392;
+    const y=s.look.cy??(a/b<.94?.425:.392);
     g.setTransform(density*size,0,0,density*size,W/2,H*y);
-    atmosphere(g,s,reduced.matches?0:t*.42,visible,0);
+    atmosphere(g,s,reduced.matches?0:t,visible,0);
     if(s.actor)OrbitStudio.draw(s,reduced.matches?EncoreTurn.arrival+EncoreTurn.coast:t,enter,exit,(s.value||0)/100,a,b,size,y,density);
     else {
       s.sheet.style.clipPath='inset(0 0 0 '+(100*exit*exit)+'%)';

@@ -6,6 +6,7 @@
   const tail = 11 * Math.PI / 180;
   const curves = {
     // Rest pose XYZ, axis times entry angle (rad), departure angle, scale
+    dj:        [[-.23,.07,-.048],[-2.2,1.6,.41],6.02,.92],
     tape:      [[0,0,0],       [-.62,3.8,.23],     5.96,1.01],
     keys:      [[0,0,0],       [-2.27,-.55,-.13],  5.68,.95],
     vinyl:     [[0,0,0],       [1.53,1.36,.46],    5.72,.935],

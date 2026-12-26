@@ -68,6 +68,7 @@ window.makeMic = function makeMic(T) {
     g.setIndex(indices); g.computeVertexNormals();
     return mesh(parent,g,paint);
   }
+  const lights=[];
   const pivot=group(root,0,43,0);
   const head=group(pivot,0,35,0);
   const cloth=material(0xffffff,.25,.69);
@@ -120,7 +121,9 @@ window.makeMic = function makeMic(T) {
       round(front,gold,33,45,5,13,0,-12,58.4);
       round(front,enamel,28.5,40,1.3,11,0,-12,61.5);
       [6,14,22,13,5].forEach((h,i)=>{
-        round(front,gold,2.1,h,.9,1,4.35*(i-2),-12,63).rotation.z=-.12;
+        const inlay=gold.clone();
+        lights.push(inlay);
+        round(front,inlay,2.1,h,.9,1,4.35*(i-2),-12,63).rotation.z=-.12;
       });
     } else {
       round(front,black,13,39,3,5,0,-4,57.5);
@@ -227,6 +230,14 @@ window.makeMic = function makeMic(T) {
   batch(root);
   root.add(pivot);
   return {root, animate(t,enter,exit,p) {
-    pivot.rotation.x=-.075+.055*Math.sin(t*1.6);
+    const frame=EncorePhrases.frame('mic',t);
+    const voice=frame.levels[4]||0;
+    pivot.rotation.x=-.14+.025*Math.sin(t*1.52)+.088*frame.energy+.022*frame.attack;
+    cloth.emissive.setHex(0xf99042).multiplyScalar(.15*frame.energy+.055*frame.attack);
+    for(let i=0;i<lights.length;i++){
+      const p=61+3*i;
+      const active=Math.max(frame.keys[p]||0,frame.keys[p+1]||0,frame.keys[p+2]||0);
+      lights[i].emissive.setHex(0xffbf55).multiplyScalar(active*voice*1.5);
+    }
   }};
 };

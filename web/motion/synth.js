@@ -1,6 +1,6 @@
 window.makeKeys=function(T){
   const {put,mesh,std,basic,box,drum,ring,slab,sheet,face,pad,step}=instrumentShapes;
-  const root=new T.Group(),bed=put(root,new T.Group()),keys=[],dials=[];
+  const root=new T.Group(),bed=put(root,new T.Group()),keys=[];
   const shell=std(0x1b2445,.42,.33),cobalt=std(0x353c69,.45,.28),chrome=std(0xa6afce,.76,.26),
     navy=std(0x0d1020,.14,.4),black=std(0x080a16,.18,.47),stripe=basic(0x8affef),
     graphite=std(0x120f21,.32,.38),silk=std(0x616d8f,.55,.31),pink=basic(0xc3b5ff);
@@ -37,7 +37,7 @@ window.makeKeys=function(T){
   for(let i=0;i<4;i++){
     const x=-229+i*40;
     const knob=put(bed,new T.Group(),x,96,46);
-    dials.push(knob);
+    knob.rotation.z=.98*Math.sin(i+3);
     drum(knob,17.2,2,navy,0,0,0,36);
     drum(knob,14.2,18,silk,0,0,9,36);
     drum(knob,12.6,2,graphite,0,0,18,36);
@@ -92,7 +92,7 @@ window.makeKeys=function(T){
     }
   }
   // Batch only the rigid housing. Keep all moving parts independent.
-  const independent=[...pads,...dials,scope];
+  const independent=[...pads,scope];
   bed.remove(...independent);batch(bed);bed.add(...independent);
   // 37 keys. The local pivot is the rear hinge. Each press lowers only the tip.
   for(let i=0;i<22;i++)for(let d=0;d<2;d++){
@@ -109,7 +109,7 @@ window.makeKeys=function(T){
     keys.push({group,pitch,mat,lit,i,orig:mat.color.clone(),initial:group.position.z});
   }
   const mint=new T.Color(0x13efcc),lit=new T.Color(0x05a897);
-  const paint=(t,p)=>{
+  const paint=(t,p,level)=>{
     ctx.fillStyle='#06132b';ctx.fillRect(0,0,336,63);
     for(let i=0;i<41;i++){
       ctx.fillStyle='#192e43';ctx.fillRect(i*8,0,.5,63);
@@ -119,19 +119,21 @@ window.makeKeys=function(T){
       ctx.strokeStyle=['#affff0','#52c8ed','#a987ff'][j];
       ctx.lineWidth=j?1.35:2.1;ctx.beginPath();
       for(let x=0;x<=336;x++){
-        const amp=Math.sin(x*Math.PI/336),a=x*.087+t*4+j*.44;
+        const amp=Math.sin(x*Math.PI/336)*(.4+level),a=x*.087+t*4+j*.44;
         ctx.lineTo(x,30+amp*(13*Math.cos(a)+6*Math.sin(x*.224-6*t+j*.6)+3*Math.cos(.18*x+1.6*t)));
       }ctx.stroke();
     }
     ctx.fillStyle='#80ffe8';ctx.fillRect(5,57,326*p,2.3);scope.material.map.needsUpdate=true;
   };
   return {root,animate(t,enter,exit,p){
-    const {pitch,press,beat}=EncorePhrases.keys(t);
-    paint(t*.56,p);
-    for(const [i,m] of pads.entries())m.material=i===Math.floor(beat)%pads.length&&press>.1?(i%3?stripe:pink):cobalt;
-    for(const [i,m] of dials.entries())m.rotation.z=.36*Math.cos(i*2+t*1.09)+.98*Math.sin(i+3);
+    const frame=EncorePhrases.frame("keys",t);
+    paint(t*.56,p,frame.energy+frame.attack*.19);
+    for(const [i,m] of pads.entries()){
+      const active=frame.keys[64+i]||0;
+      m.material=active>.1?(i%3?stripe:pink):cobalt;
+    }
     for(const k of keys){
-      const value=k.pitch===pitch?press:0;
+      const value=frame.keys[k.pitch]||0;
       k.group.rotation.x=value*.061;
       k.mat.color.copy(k.orig).lerp(mint,value*.8);k.mat.emissive.copy(lit).multiplyScalar(value*.73);
       k.lit.color.copy(k.orig).lerp(mint,value);

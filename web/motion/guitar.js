@@ -93,7 +93,7 @@ window.makeGuitar = function makeGuitar(T) {
     parts.push(geometry.index ? geometry.toNonIndexed() : geometry);
     if(geometry.index) geometry.dispose();
   }
-  function assemble(){
+  function assemble(parent=root){
     for(const [material,parts] of surfaces) {
       const merged=new T.BufferGeometry();
       for(const field of Object.keys(parts[0].attributes)){
@@ -106,7 +106,7 @@ window.makeGuitar = function makeGuitar(T) {
       merged.computeBoundingSphere();
       const mesh=new T.Mesh(merged,material);
       mesh.castShadow=mesh.receiveShadow=true;
-      root.add(mesh);
+      parent.add(mesh);
       for(const g of parts) g.dispose();
     }
     surfaces.clear();
@@ -260,6 +260,7 @@ window.makeGuitar = function makeGuitar(T) {
   };
   pickup(-176,8.6,-.18);pickup(-145,8.35,0);pickup(-114,8,0);
 
+  const wires=[];
   // Individually intonated saddles and height adjusters on a chrome bridge.
   pad(-208,0,17.5,31,66,2.2,3.8,ink,0,.7);
   pad(-208,0,18.75,30,65,2.6,3.1,chrome,0,.8);
@@ -276,7 +277,18 @@ window.makeGuitar = function makeGuitar(T) {
     // The string makes real contact with the saddle and nut, then winds
     // around its tuning post. Each successive string has a smaller gauge.
     rod(x-4,y,25.2,x+4,y,26.29,radius,strings,7);
-    rod(x+4,y,26.29,233.1,Y,26.46,radius,strings,8);
+    if(i<3){
+      // Keep the vibrating span separate from the wound ends and the static
+      // strings. Bend the mesh between its actual bridge, fret and nut.
+      const geo=new T.CylinderGeometry(radius,radius,1,8,56);
+      geo.rotateZ(-pi/2);
+      const mat=strings.clone(), wire=new T.Mesh(geo,mat);
+      const dot=new T.Mesh(new T.SphereGeometry(3.1,14,10),finish(0x91ffdb,.18,.27,{emissive:0x1e9882}));
+      wire.name='String '+(6-i);
+      dot.name='Fret '+(6-i);
+      root.add(wire,dot);
+      wires.push({x:x+4,y,Y,mat,geo,dot,rest:geo.attributes.position.array.slice()});
+    }else rod(x+4,y,26.29,233.1,Y,26.46,radius,strings,8);
     const [tx,ty]=keyPositions[i];
     rod(233.1,Y,26.46,tx,ty-2.24,21.7,radius,strings,7);
     ring(tx,ty,21.7,2.21,radius,strings,16);
@@ -338,5 +350,70 @@ window.makeGuitar = function makeGuitar(T) {
     rod(x+.11*h,-h/2,-20.68,x-.11*h,h/2,-20.68,1.06,red,8);
   }
   assemble();
-  return {root,animate(){}};
+  // Tip is the origin. A bevel, inset border and a satin grip catch the light
+  // separately when the pick rolls away from the strings on its return.
+  const pick=new T.Group();
+  pick.name='Pick';
+  root.add(pick);
+  const outline=contour([[0,0],[-4,.2,-18,19,-18,29],[-18,46,18,46,18,29],
+    [18,19,4,.2,0,0]]);
+  const sea=finish(0x10b6ae,.32,.19,{envMapIntensity:1.2});
+  const edge=finish(0x073c4a,.34,.23);
+  plate(outline,-1.25,1.25,edge,.85,4);
+  const inset=new T.ExtrudeGeometry(outline,{depth:.54,bevelThickness:.18,bevelSize:.24,bevelSegments:2});
+  inset.scale(.91,.91,1);
+  place(inset,sea,0,1.9,1.24);
+  for(let i=0;i<5;i++){
+    const x=(i-2)*3.3, h=[5,10,15,9,4][i];
+    rod(x-.1*h,26-h/2,1.99,x+.1*h,26+h/2,1.99,1,ivory,8);
+  }
+  assemble(pick);
+
+  const {ease,pressure}=EncorePhrases;
+  const pickX=-157, gap=.022;
+  const attackLine=w=>w.y+(w.Y-w.y)*(pickX-w.x)/(233.1-w.x);
+  const first=attackLine(wires[0]),last=attackLine(wires[2]);
+  const up=27, down=1;
+  function animate(t){
+    const {current,age,until}=EncorePhrases.guitar(t);
+    const pass=age-2*gap;
+    // Start outside the low E, cross three strings, clear the treble strings
+    // and lift back into position. Even the shortest gap allows the return.
+    let y=up;
+    if(until<.065)y=up+(first-up)*ease(1-until/.065);
+    else if(age<=2*gap)y=first+(last-first)*age/(2*gap);
+    else if(pass<.028)y=last+(down-last)*ease(pass/.028);
+    else y=down+(up-down)*ease((pass-.028)/.125);
+    const lift=ease(Math.min((pass-.002)/.045,until/.062))*(age>=2*gap?1:0);
+    const roll=Number.isFinite(age)?Math.sin(age*39)*Math.exp(-age*18):0;
+    pick.position.set(pickX+(5+2*Math.sin(t*5))*lift,y,26.35+14*lift);
+    root.rotation.z=.008*roll;
+    root.rotation.x=.021*roll;
+    pick.rotation.set(.57+.23*lift-.13*roll,.17+.18*roll,-.22+.16*lift+.05*roll,'ZYX');
+
+    for(const [i,w] of wires.entries()){
+      const n=current.notes[i];
+      const dt=age-i*gap;
+      const amount=pressure(dt,n.duration,n.velocity);
+      const stop=fret(n.pitch-[40,45,50][i]);
+      const stopU=(stop-w.x)/(233.1-w.x);
+      const strength=amount*Math.exp(-Math.max(0,dt)*4)*n.velocity;
+      const wave=dt>0&&strength>0?strength*Math.sin(dt*(46+4*i))*2.7:0;
+      w.dot.visible=amount>.01;
+      w.dot.position.set(stop+4,w.y+(w.Y-w.y)*stopU,26.8-1.6*amount);
+      w.dot.scale.setScalar(amount);
+      w.mat.emissive.setRGB(.02+.26*amount,.017+.59*amount,.013+.41*amount);
+      const p=w.geo.attributes.position;
+      for(let j=0;j<p.count;j++){
+        const u=w.rest[3*j]+.5, v=u/stopU;
+        const bend=u<=stopU?v:(1-u)/(1-stopU);
+        const displacement=v<1?wave*Math.sin(pi*v):0;
+        p.setXYZ(j,w.x+u*(233.1-w.x),w.rest[3*j+1]+w.y+u*(w.Y-w.y)+displacement,
+          w.rest[3*j+2]+26.29+.17*u-amount*1.65*bend);
+      }
+      p.needsUpdate=true;
+    }
+  }
+  animate(0);
+  return {root,animate};
 };

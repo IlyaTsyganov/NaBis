@@ -366,8 +366,8 @@ window.makeViolin = function makeViolin(T) {
     const end=top(190,y*.54)+2.25;
     const r=.68-.07*i;
     const wire=i===0?gold:string;
-    // The bow rides the second string between the bridge and fingerboard.
-    if(i===1){
+    // This part lies on the treble E string.
+    if(i===3){
       const u=(contact.x+103)/293;
       bridgePoint.set(-103,Y,peak);
       nut.set(190,y*6.28,end);
@@ -447,18 +447,20 @@ window.makeViolin = function makeViolin(T) {
     g.translate(-27,113,0).rotateZ(-Math.atan2(2,540)).rotateX(-pi/2).rotateZ(pi/2);
   }
   assemble(bow);
-  // A small reflection shows where the D string is stopped. Its vibrating
+  // A small reflection shows where the E string is stopped. Its vibrating
   // length halves per octave. Leave the open string and rests unmarked.
   const glint=new T.Mesh(new T.SphereGeometry(3.2,16,10),new T.MeshBasicMaterial({color:0xffe6a3}));
   glint.name='Stop';
   root.add(glint);
   function animate(t){
-    const {stroke,pitch}=EncorePhrases.violin(t);
-    glint.visible=pitch>62;
-    if(glint.visible)glint.position.lerpVectors(bridgePoint,nut,2**((62-pitch)/12));
-    const roll=-.108+.028*(2*stroke-1)+.006*sin(.73*t);
-    pivot.rotation.set(roll,slope,.012*(2*stroke-1),'YXZ');
-    bow.position.y=65+66*stroke;
+    const {offset,pitch,finger,vibrato}=EncorePhrases.violin(t);
+    glint.visible=finger>.01;
+    glint.scale.setScalar(finger);
+    if(glint.visible)glint.position.lerpVectors(bridgePoint,nut,2**((76-pitch)/12)+.003*vibrato);
+    // Keep the ribbon tangent at the contact point as the wrist turns.
+    const roll=.286+.015*sin(.94*t)+.00031*offset;
+    pivot.rotation.set(roll,slope,.00026*offset,'YXZ');
+    bow.position.y=53+offset;
   }
   animate(0);
   return {root,animate};

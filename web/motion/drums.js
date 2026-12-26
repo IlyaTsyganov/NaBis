@@ -214,6 +214,39 @@ window.makeDrums = function makeDrums(T) {
     }
   }
   batch(fixed);
+  // Pair the snare with a real, two-plate open hi-hat. The last accent is
+  // a separate crash behind it. Each cymbal rocks about its mounting felt.
+  const cymbal=metal(0xe2a451,.84,.29), groove=metal(0xa56629,.79,.43);
+  function plate(x,y,z,r,hat){
+    const mount=group(root,x,y,z), disc=group(mount);
+    disc.name=hat?'Hi-hat':'Crash';
+    const stand=group(mount);
+    cylinder(stand,3.8,y+108,chrome,0,(-y-68)/2,0,18);
+    for(const dy of [-y-12,-28,13])cylinder(stand,7,9,black,0,dy,0,18);
+    cylinder(stand,5,8,chrome,0,20,0,18);
+    const profile=[[4,12],[r*.14,11],[r*.2,6],[r*.28,4],[r*.95,.2],[r,0],
+      [r,-1.7],[r*.28,2.4],[r*.2,4.2],[r*.14,9],[4,10],[4,12]];
+    lathe(disc,profile,cymbal,92);
+    if(hat){
+      const lower=lathe(stand,profile,cymbal,80);
+      lower.rotation.x=PI;
+      lower.position.y=-8;
+    }
+    for(let i=0;i<13;i++){
+      const radius=r*(.33+.05*i);
+      torus(disc,radius,i%4?.24:.56,groove,0,(1-radius/r)*5.8,0,84);
+    }
+    torus(disc,r-.4,1.05,cymbal,0,-.8,0,88);
+    batch(stand);batch(disc);
+    return disc;
+  }
+  const hat=plate(220,108,5,101,true);
+  const crash=plate(143,149,-155,113,false);
+  const pedal=group(root,0,-76,39);
+  bevel(pedal,37,10,106,4,obsidian,0,0,0);
+  bevel(pedal,31,5,88,3,chrome,0,6,0);
+  // A low kick accent is shown by the foot pedal rather than a stick.
+  batch(pedal);
   const sticks=[];
   for(const s of [-1,1]){
     // Stick space: origin at the bead, +Y along the shaft towards the butt.
@@ -244,25 +277,34 @@ window.makeDrums = function makeDrums(T) {
   const direction=new T.Vector3();
   function animate(t,enter,exit,p){
     const fly=1-ease((enter-.18)/.82)+.09*ease(exit/.65);
+    const {kit}=EncorePhrases.frame('drums',t);
+    pedal.rotation.x=-.22*(kit[36]||0);
+    const right=EncorePhrases.drums(t,1);
+    const {age,velocity}=right;
+    const ring=Number.isFinite(age)?velocity*sin(age*48)*exp(-age*9):0;
+    hat.rotation.z=right.crash?0:.036*ring;
+    crash.rotation.z=right.crash?.14*ring:0;
     for(const {s,stick,shadow,flash} of sticks){
-      const hit=EncorePhrases.drums(t,s);
-      const height=hit.height;
-      const lateral=28+13*sin(3*t+s*1.35);
-      const depth=41+s*8+9*sin(2.4*t-s*2);
-      stick.position.set(s*(lateral+height*14+fly*170),73.95+height*53+fly*206,depth+fly*64);
-      direction.set(s*(268+height*14+25*fly),54-height*45-67*fly,-168+47*fly);
+      const snare=s<0;
+      const hit=snare?EncorePhrases.drums(t,s):right;
+      const crashReach=snare?0:hit.approach+(hit.crash?1-ease((hit.age-.035)/.26):0);
+      const h=hit.height, x=snare?-24-11*sin(2.45*t):148+6*sin(3*t)-26*crashReach;
+      const z=snare?42+13*sin(3*t):18+9*sin(2*t)-102*crashReach;
+      const y=snare?73.95:110.4+41.9*crashReach;
+      stick.position.set(x+s*(h*11+fly*170),y+h*(snare?61:49)+fly*206,z+fly*64);
+      direction.set(s*(snare?268:180)+s*18*fly,61-h*49-67*fly,snare?-168:235);
       stick.quaternion.setFromUnitVectors(up,direction.normalize());
-      shadow.visible=fly<.12;
-      shadow.position.set(stick.position.x+s*35+height*5,73.17,depth-22);
-      shadow.scale.set(14+height*24,72,1);
-      shadow.material.opacity=.35-.26*height;
-      const age=hit.age/.215;
-      flash.visible=age<1&&fly<.12;
+      shadow.visible=snare&&fly<.12;
+      shadow.position.set(x+s*35+h*5,73.17,z-22);
+      shadow.scale.set(14+h*24,72,1);
+      shadow.material.opacity=.35-.26*h;
+      const decay=hit.age/.165;
+      flash.visible=snare&&decay<1&&fly<.12;
       if(flash.visible){
         const impact=t-hit.age;
-        flash.position.set(s*(28+13*sin(3*impact+s*1.35)),73.28,41+s*8+9*sin(2.4*impact-s*2));
-        flash.scale.setScalar(7+64*(1-(1-age)*(1-age)));
-        flash.material.opacity=.8*pow(1-age,1.12);
+        flash.position.set(-24-11*sin(2.45*impact),73.28,42+13*sin(3*impact));
+        flash.scale.setScalar(7+(38+33*hit.velocity)*(1-(1-decay)**2));
+        flash.material.opacity=.75*hit.velocity*pow(1-decay,1.12);
       }
     }
   }

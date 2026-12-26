@@ -42,9 +42,9 @@ ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 WINDOWS_PLAYER = os.name == "nt"
 MOTION_SCRIPTS = (
-    "three.min.js", "turn.js", "phrases.js", "vinyl.js", "tape.js", "devices.js",
+    "three.min.js", "turn.js", "scores.js", "phrases.js", "vinyl.js", "tape.js", "devices.js",
     "synth.js", "guitar.js", "drums.js", "mic.js", "violin.js",
-    "trumpet.js", "accordion.js", "studio.js", "sound.js",
+    "trumpet.js", "accordion.js", "dj.js", "studio.js", "sound.js",
 )
 MOTION_SOUNDS = ("press.wav", "boom.wav", "glass.wav")
 HOME = Path(os.environ.get("NABIS_HOME", Path.home() / ".nabis"))

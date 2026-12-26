@@ -44,6 +44,42 @@
     return sheet(g,w,h,material,x,y,z,r);
   }
   const pad=(w,h)=>{const a=document.createElement('canvas');a.width=w;a.height=h;return a};
+  function batch(parent) {
+    const groups = new Map();
+    parent.updateMatrixWorld(true);
+    parent.traverse(node=>{
+      if (!node.isMesh) return;
+      if (!groups.has(node.material)) groups.set(node.material,[]);
+      groups.get(node.material).push(node.geometry.applyMatrix4(node.matrixWorld));
+    });
+    parent.clear();
+    for(const [paint, geometries] of groups) {
+      const vertices=geometries.reduce((n,g)=>n+g.attributes.position.count,0);
+      const indices=geometries.reduce((n,g)=>n+(g.index||g.attributes.position).count,0);
+      const g=new T.BufferGeometry();
+      const index=vertices>65535 ? new Uint32Array(indices) : new Uint16Array(indices);
+      for(const field of ['position','normal','uv']) {
+        const n=field==='uv'?2:3;
+        const values=new Float32Array(n*vertices);
+        let offset=0;
+        for(const piece of geometries) {
+          values.set(piece.attributes[field].array,offset);
+          offset+=piece.attributes[field].array.length;
+        }
+        g.setAttribute(field,new T.BufferAttribute(values,n));
+      }
+      let first=0, at=0;
+      for(const piece of geometries) {
+        const num=piece.attributes.position.count;
+        if(piece.index) for(const value of piece.index.array) index[at++]=first+value;
+        else for(let j=0;j<num;++j) index[at++]=first+j;
+        first+=num;
+        piece.dispose();
+      }
+      g.setIndex(new T.BufferAttribute(index,1));
+      parent.add(new T.Mesh(g,paint));
+    }
+  }
   window.makeTape=function(){
     const root=new T.Group(), sides=[],art=window.tapeArt();
     const amber=std(0xf2530b,.18,.27),clear=std(0xff9430,.23,.22),
@@ -84,42 +120,6 @@
       }
       sides.push({hubs,packs});
     }
-  function batch(parent) {
-    const groups = new Map();
-    parent.updateMatrixWorld(true);
-    parent.traverse(node=>{
-      if (!node.isMesh) return;
-      if (!groups.has(node.material)) groups.set(node.material,[]);
-      groups.get(node.material).push(node.geometry.applyMatrix4(node.matrixWorld));
-    });
-    parent.clear();
-    for(const [paint, geometries] of groups) {
-      const vertices=geometries.reduce((n,g)=>n+g.attributes.position.count,0);
-      const indices=geometries.reduce((n,g)=>n+(g.index||g.attributes.position).count,0);
-      const g=new T.BufferGeometry();
-      const index=vertices>65535 ? new Uint32Array(indices) : new Uint16Array(indices);
-      for(const field of ['position','normal','uv']) {
-        const n=field==='uv'?2:3;
-        const values=new Float32Array(n*vertices);
-        let offset=0;
-        for(const piece of geometries) {
-          values.set(piece.attributes[field].array,offset);
-          offset+=piece.attributes[field].array.length;
-        }
-        g.setAttribute(field,new T.BufferAttribute(values,n));
-      }
-      let first=0, at=0;
-      for(const piece of geometries) {
-        const num=piece.attributes.position.count;
-        if(piece.index) for(const value of piece.index.array) index[at++]=first+value;
-        else for(let j=0;j<num;++j) index[at++]=first+j;
-        first+=num;
-        piece.dispose();
-      }
-      g.setIndex(new T.BufferAttribute(index,1));
-      parent.add(new T.Mesh(g,paint));
-    }
-  }
     batch(ridges);
     for(const x of [-155,-92,0,92,155]){
       box(root,x===0?78:45,4,36,brown,x,-156,0);
@@ -130,12 +130,40 @@
       box(root,39,2,29,brown,x,156,0);box(root,35,2,25,deep,x,156.3,0);
       box(root,32,2,3,clear,x,157,-11);
     }
+    // Two rows behind the tape counter. The upper one follows the rhythm
+    // section, the lower one the brass, vocals and keyboard layers.
+    const meters=[];
+    for(const dir of [-1,1]){
+      const group=put(root,new T.Group());
+      group.rotation.y=dir===1?0:PI;
+      slab(group,70,19,1,3,.32,deep,0,1,27);
+      for(let lane=0;lane<2;lane++)for(let j=0;j<12;j++){
+        const light=basic(j<9?0xffcd6c:0xff6147);
+        box(group,4,4,1,light,-30.25+5.5*j,4.6-7.2*lane,28);
+        meters.push({light,lane,j,color:light.color.clone()});
+      }
+    }
     return {root,animate(t,e,f,p){
+      const {levels,accents}=EncorePhrases.frame('tape',t);
+      const volume=[0,0];
+      for(const [ch,value] of levels.entries()){
+        if(!value)continue;
+        volume[[2,10,13,15].includes(ch)?0:1]+=value*.44+accents[ch]*.7;
+      }
+      for(const m of meters){
+        const level=1-Math.exp(-volume[m.lane]);
+        m.light.color.copy(m.color).multiplyScalar(.055+ease(level*14-m.j));
+      }
+      // Constant tape speed. Integrate 1/radius instead of multiplying the
+      // current reel speed by elapsed time, which would jump on progress updates.
       for(const [j,side] of sides.entries())for(let i=0;i<2;i++){
-        const right=i!==j,q=right?p:1-p;
-        const radius=Math.sqrt(53**2+(89**2-53**2)*q);
+        const right=i!==j, k=right?1:-1;
+        const r0=right?59:86;
+        const seconds=Math.min(t,180);
+        const radius=Math.sqrt(r0*r0+k*seconds*20);
+        const angle=116*(2*seconds/(r0+radius)+(t-seconds)/radius);
         side.packs[i].scale.setScalar(radius/98);
-        side.hubs[i].rotation.z=(j?-1:1)*(t*(right?1.86:1.55)+i*1.5+f*3);
+        side.hubs[i].rotation.z=(j?-1:1)*(angle+i*1.5+f*3);
       }
     }};
   };
@@ -152,13 +180,29 @@
     const gloss=face(disc,art.grooves,368,368,0,0,0,2.25,{alphaTest:.45});
     const halo=face(disc,art.light,368,368,0,0,0,2.37,{transparent:true,depthWrite:false});
     const sticker=face(disc,art.sticker,128,128,0,0,0,2.54,{alphaTest:.5});
+    const reflections=[91,115,137,160].map(r=>{
+      const light=basic(0xb9a0ff,{transparent:true,opacity:0,depthWrite:false});
+      const band=mesh(disc,new T.RingGeometry(r-1,r+1,144),light,0,0,2.44);
+      band.renderOrder=1;
+      return light;
+    });
     return {root,animate(t,e,f,p){
+      const {levels,accents,kit,wheel}=EncorePhrases.frame('vinyl',t);
       const a=step(e,.14,1);
       jacket.position.x=-111*a;
       disc.position.x=123*a;
-      halo.rotation.z=sticker.rotation.z=-t*1.6-5*f;
-      gloss.rotation.z=.22*sin(t*3);
+      // The label says 33 1/3 rpm. Drive the reflections, not the motor,
+      // with the attacks in the bass, guitar, synth and percussion tracks.
+      const speed=tau*5/9;
+      const rotation=-speed*(t-.45*(1-Math.exp(-t/.45)))-5*f;
+      halo.rotation.z=sticker.rotation.z=rotation;
+      const signals=[accents[2],Math.max(accents[1]||0,accents[3]||0,accents[7]||0),
+        Math.max(levels[4]||0,levels[5]||0)*.62,Math.max(kit[36]||0,accents[10]||0)];
+      reflections.forEach((m,i)=>m.opacity=(signals[i]||0)*.67);
+      gloss.rotation.z=.12*sin(rotation)+.13*(wheel[4]||0);
+      disc.rotation.y=.008*sin(rotation);
+      disc.rotation.x=.008*cos(rotation);
     }};
   };
-  window.instrumentShapes={put,mesh,std,basic,box,drum,ring,slab,sheet,face,pad,step};
+  window.instrumentShapes={put,mesh,std,basic,box,drum,ring,slab,sheet,face,pad,step,batch};
 })();

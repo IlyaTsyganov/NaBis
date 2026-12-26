@@ -4,7 +4,7 @@ const { EncoreTurn: motion } = require('../web/motion/turn.js');
 const { tracks, angle, arrival, departure, coast } = motion;
 const rad = Math.PI / 180;
 const dt = 1e-5;
-assert.equal(Object.keys(tracks).length, 9);
+assert.equal(Object.keys(tracks).length, 10);
 for (const [name, track] of Object.entries(tracks)) {
   const turn = t => angle(track, t, 0);
   assert.ok(Math.abs(Math.hypot(...track.axis) - 1) < 1e-8, name);
@@ -34,4 +34,4 @@ for (const [name, track] of Object.entries(tracks)) {
     assert.ok(spin(departure) < -300 * rad, name + ' exit angle');
   }
 }
-console.log('Nine instruments: continuous same-axis coast, early handoff and accelerating exit OK');
+console.log('Ten instruments: continuous same-axis coast, early handoff and accelerating exit OK');
