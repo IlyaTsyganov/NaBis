@@ -7,7 +7,7 @@ const env = {window: {},document:{getElementById() {},documentElement:{classList
 function run(file, ctx) {
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','web',file),'utf8'), ctx);
 }
-run('windows.js',env);
+run('desktop.js',env);
 {
   const src = fs.readFileSync(path.join(__dirname, '..', 'web', 'main.js'), 'utf8');
   const settings = {pref:{get:()=>({lang:'ru',video:false,separator:'urktv'})}};
@@ -18,7 +18,7 @@ run('windows.js',env);
   assert.equal(settings.backingLabel({audio:'Минус · URKTV Fast V2'}),'URKTV Fast V2');
   assert.equal(settings.backingLabel({audio:'Минус · Kim Vocal 2',separator:'Kim Vocal 2'}),'Kim Vocal 2');
 }
-const {cueAt,splitRests} = env.window.NaBisWindows;
+const {cueAt,splitRests} = env.window.NaBisDesktop;
 const rows=splitRests([[['one',8,9],['two',9,10]],[['three',10,11]],[['four',11,12],['five',20,21]],[['six',21,22]]]);
 assert.equal(rows.length,5);
 const check=(time,top,bottom,count=null)=>{
@@ -131,15 +131,21 @@ async function checkRouting() {
   }
   const back=new Node(), voice=new Node(), gain=new Node(), dest=new Node();
   let effect, limiter, errors=0;
+  const requests=[];
   env.AudioContext = class {
     destination=dest;
-    audioWorklet={addModule:async () => {}};
+    audioWorklet={addModule:async path => {requests.push(path);}};
     createGain() {return gain;}
     createMediaElementSource(element) {return element;}
     async resume() {}
   };
   env.AudioWorkletNode=class extends Node {constructor(ctx,name){super();if(name==='stereo-ceiling')limiter=this;else effect=this;}};
-  env.window.NaBisWindows.attach(back,voice,()=>errors++);
+  const prepared=env.window.NaBisDesktop.prepareAudio();
+  assert.equal(prepared,env.window.NaBisDesktop.prepareAudio());
+  await Promise.all(Object.values(prepared));
+  assert.deepEqual(requests,['/limiter.js','/bass.js']);
+  env.window.NaBisDesktop.attach(back,voice,()=>errors++);
+  assert.equal(requests.length,2,'first play cannot reload worklets');
   const feeds = (node,next) => assert.ok(node.links.size===1 && node.links.has(next));
   feeds(back,gain); feeds(voice,gain); feeds(gain,dest);
   await new Promise(resolve=>setImmediate(resolve));

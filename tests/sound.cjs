@@ -30,7 +30,7 @@ const ctx = {
     stop(t) { this.stopTime = t; },
   }),
 };
-const window = {NaBisWindows:{audioContext:()=>ctx}, addEventListener:player.addEventListener};
+const window = {NaBisDesktop:{audioContext:()=>ctx}, addEventListener:player.addEventListener};
 const fetch = async url => ({ok:true, arrayBuffer:async()=>url});
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/motion/sound.js'),'utf8'),
                    {document, window, fetch});

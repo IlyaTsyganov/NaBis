@@ -51,15 +51,16 @@ with tempfile.TemporaryDirectory() as home:
             assert status["host"] and set(status["services"]) == {"auto", "youtube", "yt", "sc"}
             for path in ("/", "/main.js", "/search.js", "/style.css", "/Manrope.ttf"):
                 assert opener.open(url + path, timeout=4).read()
-            if os.name == "nt":
+            if sys.platform in ("win32", "darwin"):
                 assert status["defaultSeparator"] == "kim"
                 assert set(status["separators"]) == {"kim", "mel", "fast"}
                 assert not (root / "web/demo.mp3").exists()
+                assert (root / "separate.py").is_file()
                 assert len(list((root / "weights").glob("*.onnx"))) == 3
                 page = opener.open(url + "/", timeout=4).read()
                 assert b'wordLine' not in page and b'songProgress' in page
-                assert b'/windows.js' in page and b'modelChoice' in page and b'id="demo"' not in page
-                for path in ("/windows.js", "/window.js", "/window.css", "/bass.js", "/limiter.js", "/listen.css", "/listen.js",
+                assert b'/desktop.js' in page and b'modelChoice' in page and b'id="demo"' not in page
+                for path in ("/desktop.js", "/window.js", "/window.css", "/bass.js", "/limiter.js", "/listen.css", "/listen.js",
                              "/encore.js", "/motion/three.min.js", "/motion/stage.css",
                              "/motion/turn.js", "/motion/scores.js", "/motion/phrases.js",
                              "/motion/dj.js", "/motion/studio.js"):

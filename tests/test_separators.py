@@ -1,5 +1,5 @@
-"""Windows karaoke networks, fallback processing and compatibility with earlier mixes."""
-import os
+"""Desktop karaoke networks, fallback processing and compatibility with earlier mixes."""
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -39,10 +39,10 @@ class Separators(unittest.TestCase):
 
     def test_platform_model(self):
         expected = ({"fast": "URKTV Fast V2", "kim": "Kim Vocal 2", "mel": "Mel-Band RoFormer"}
-                    if os.name == "nt" else {"mdx": "MDX-Net"})
+                    if sys.platform in ("win32", "darwin") else {"mdx": "MDX-Net"})
         self.assertEqual(audio.SEPARATORS, expected)
         self.assertIn(audio.DEFAULT_SEPARATOR, expected)
-        if os.name == "nt":
+        if sys.platform in ("win32", "darwin"):
             self.assertEqual(audio.DEFAULT_SEPARATOR, "kim")
 
     def test_windows_shapes_normalization_joins_and_short_tail(self):
@@ -134,7 +134,7 @@ class Separators(unittest.TestCase):
             track = dict(prepare.demo(), youtube_id="abcdefghijk", studio=True, id="old",
                          audio="Минус · " + label, separator=label)
             with (self.subTest(label=label), patch.object(server, "songs", {"old": track}),
-                  patch.object(server, "WINDOWS_PLAYER", True),
+                  patch.object(server, "DESKTOP_PLAYER", True),
                   patch("videos.from_id", side_effect=AssertionError("network"))):
                 result, = server.search({"query": "https://youtu.be/abcdefghijk"})
                 self.assertEqual((result["id"], result["separator"]), ("old", label))

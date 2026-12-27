@@ -48,9 +48,10 @@ let flags = {},
   live = false,
   popupBack = null;
 const player = $('stage'),
-  audio = $('sound'),
+  nativeAudio = $('sound'),
   voice = $('voiceTrack'),
   film = $('film');
+let audio = nativeAudio, loadingPair;
 const main = document.querySelector('main');
 const pref = {
   get(k, d) {
@@ -230,7 +231,9 @@ function setIf(k, html) {
   if ($(k)._html !== html) {
     $(k).innerHTML = html;
     $(k)._html = html;
+    return true;
   }
+  return false;
 }
 function render() {
   byId = Object.fromEntries(data.tracks.map((t) => [t.id, t]));
@@ -243,15 +246,21 @@ function render() {
   $('qlen').textContent = data.queue.length;
   $('startQueue').hidden = !data.queue.length;
   $('working').hidden = !data.jobs.length;
-  setIf(
+  const jobsChanged = setIf(
     'jobs',
     data.jobs
       .map(
         (j) =>
-          `<div class="row"><div class="stretch"><strong>${esc(j.title)} · ${esc(j.artist)}</strong><p class="${j.state === 'error' ? 'error' : ''}">${esc(j.msg)}</p>${j.state === 'done' ? keepButton(byId[j.id]) : ''}${j.state === 'error' && j.youtube ? `<button class="sub" data-videos="${j.id}">Другие ролики</button>` : ''}${j.state === 'error' && flags.host && j.youtube ? `<button class="sub" data-act="recover" data-id="${j.id}">Выбрать свой файл</button>` : ''}${['pending', 'working'].includes(j.state) ? `<div class="jobbar"><span style="width:${j.progress}%"></span></div>` : ''}</div>${j.state === 'done' ? `<button class="accent" data-act="play" data-id="${j.id}">${icon('play')}Спеть</button>` : j.state === 'working' ? j.progress + '%' : ''}${round('close', 'dismiss', 'Отменить или скрыть', j.id)}</div>`,
+          `<div class="row"><div class="stretch"><strong>${esc(j.title)} · ${esc(j.artist)}</strong><p class="${j.state === 'error' ? 'error' : ''}">${esc(j.msg)}</p>${j.state === 'done' ? keepButton(byId[j.id]) : ''}${j.state === 'error' && j.youtube ? `<button class="sub" data-videos="${j.id}">Другие ролики</button>` : ''}${j.state === 'error' && flags.host && (j.youtube || j.music) ? `<button class="sub" data-act="recover" data-id="${j.id}">Выбрать свой файл</button>` : ''}${['pending', 'working'].includes(j.state) ? `<div class="jobbar"><span style="width:${j.progress}%"></span></div>` : ''}</div>${j.state === 'done' ? `<button class="accent" data-act="play" data-id="${j.id}">${icon('play')}Спеть</button>` : j.state === 'working' ? j.progress + '%' : ''}${round('close', 'dismiss', 'Отменить или скрыть', j.id)}</div>`,
       )
       .join(''),
   );
+  if (jobsChanged && flags.host && window.NaBisListen) {
+    data.jobs.forEach((job, index) => {
+      if (job.state === 'error' && job.diagnostic)
+        window.NaBisListen.addDiagnostic($('jobs').children[index].querySelector('.stretch'), job.diagnostic);
+    });
+  }
   setIf(
     'library',
     window.NaBisDesk?.libraryRows(saved) || saved
@@ -315,6 +324,7 @@ async function control(op, id = '', value = null, extra = {}) {
 // never changes what is already playing, and an old result cannot steal the stage.
 let preparation = null;
 function openPreparation(id, track, fadeSound) {
+  window.NaBisMusicSite?.close();
   window.NaBisListen?.close();
   if (!window.Encore) return;
   const item = {id, display, tv: Boolean(data.tv)};
@@ -389,7 +399,7 @@ async function singResult(b, background = false, triggerRect = null) {
     $('keepTrack').checked = false;
     if (auto) {
       if (song) stopSong();
-      connectWindowsSound();
+      connectDesktopSound();
       openPreparation(job.id, {title:trackTitle, artist, origin}, fadeSound);
       fadeSound = null; // The scene owns the loop until departure or cancellation.
     } else {
@@ -438,6 +448,7 @@ async function poll() {
   }
 }
 function showGate() {
+  window.NaBisMusicSite?.close();
   window.NaBisListen?.close();
   window.Encore?.close();
   preparation = null;
@@ -489,16 +500,62 @@ $('login').onsubmit = guard(async (e) => {
   e.preventDefault();
   await join($('pin').value);
 });
+function musicMode() {
+  // Keep explicit website opt-ins. Retired video modes fall back to audio.
+  const mode = pref.get('listenMode', pref.get('listenOnSite', false) ? 'site' : 'audio');
+  return mode === 'site' ? 'site' : 'audio';
+}
+function musicSiteSetting(firstRun = false) {
+  if (!flags.host || !window.NaBisMusicSite) return '';
+  const mode = musicMode();
+  return `<section class="music-account">
+    ${firstRun ? '' : '<strong>YouTube Music</strong>'}
+    <label><span>По кнопке «Слушать»</span><select name="listenMode">
+      <option value="audio" ${mode === 'audio' ? 'selected' : ''}>Аудиоплеер «На бис»</option>
+      <option value="site" ${mode === 'site' ? 'selected' : ''}>Сайт YouTube Music</option>
+    </select></label>
+    <p>Вход действует в отдельном окне сайта YouTube Music. Аудиоплеер «На бис» и «Спеть» работают без аккаунта.</p>
+    <div class="music-account-buttons">
+      <button type="button" class="accent" id="musicLogin">Войти в YouTube</button>
+      ${firstRun ? '<button type="button" class="dim" id="musicSkip">Пропустить</button>'
+        : '<button type="button" class="dim" id="musicHome">Открыть сайт</button>'}
+    </div>
+    ${firstRun ? '<small>Войти позже можно в настройках.</small>' : ''}
+  </section>`;
+}
+function offerMusicSite() {
+  if (!flags.host || !live || display || song || !$('shade').hidden ||
+      !window.NaBisMusicSite || pref.get('musicIntro', false)) return;
+  modal('YouTube Music', musicSiteSetting(true));
+  pref.set('musicIntro', true);
+  function finish() {
+    pref.set('listenMode', $('content').querySelector('[name=listenMode]').value);
+    dismiss();
+  }
+  click('musicSkip', finish);
+  click('musicLogin', () => {
+    finish();
+    window.NaBisMusicSite.signIn();
+  });
+}
 click('options', () => {
   modal(
     window.NaBisDesk ? 'Настройки' : 'Поиск и подготовка',
     `<form class="stack" id="opts">
+ ${musicSiteSetting()}
  ${window.NaBisDesk?.viewSetting() || ''}
  ${modelSetting()}
  ${check('onlineHints', 'Подсказки из интернета при вводе', pref.get('onlineHints', true))}
  ${check('studio', 'Для ссылок и роликов YouTube искать студийный звук отдельно', options.studio !== false)}
  ${check('minus', 'Сначала искать готовый минус', options.minus)}${check('fallback', 'При ошибке искать ту же песню в другом сервисе', options.fallback !== false)}${check('video', 'Показывать клип, если доступен', options.video)}${check('queue', 'Добавлять готовые песни в очередь', options.queue)}${languagesHTML()}<p>В студийном режиме клип используется только для изображения. Если клип недоступен, появится динамический фон. Отключи студийный режим, чтобы взять звук прямо из выбранного ролика.</p><button class="accent">Сохранить</button></form>`,
   );
+  if (flags.host && window.NaBisMusicSite) {
+    click('musicLogin', () => window.NaBisMusicSite.signIn());
+    click('musicHome', () => {
+      if (song) stopSong();
+      window.NaBisMusicSite.home();
+    });
+  }
   $('opts').onsubmit = (e) => {
     e.preventDefault();
     const d = new FormData(e.target);
@@ -511,6 +568,7 @@ click('options', () => {
       lang: d.get('lang'),
     };
     pref.set('onlineHints', d.has('onlineHints'));
+    if (flags.host && window.NaBisMusicSite) pref.set('listenMode', d.get('listenMode'));
     window.NaBisDesk?.setPresentation(d.get('presentation'));
     setModel(d.get('karaokeModel'));
     pref.set('opts', options);
@@ -519,6 +577,16 @@ click('options', () => {
 });
 function fileInput(n, label, accept, req = false) {
   return `<label><span>${label}</span><input type="file" name="${n}" accept="${accept}" ${req ? 'required' : ''}></label>`;
+}
+function useLocalRecording({artist, title}) {
+  if (!flags.host) return;
+  $('upload').click();
+  const fields = $('files').elements;
+  fields.artist.value = artist || '';
+  fields.title.value = title || '';
+  // Start with just the selected file. Network lookups remain opt-in for recovery.
+  fields.online.checked = false;
+  fields.audio.focus();
 }
 click('upload', () => {
   const aud = '.wav,.flac,.mp3,.ogg,.m4a,.mp4,.webm,.aac,.aiff,.opus';
@@ -715,18 +783,22 @@ main.addEventListener(
     if (act === 'info') return info(id);
     if (act === 'recover') {
       const job = data.jobs.find((x) => x.id === id);
-      if (job) {
-        $('upload').click();
-        $('files').elements.artist.value = job.artist;
-        $('files').elements.title.value = job.title;
-      }
+      if (job) useLocalRecording(job);
       return;
     }
     if (act === 'listen') {
       if (song) stopSong();
+      const mode = flags.host && window.NaBisMusicSite ? musicMode() : 'audio';
+      if (mode === 'site') {
+        window.NaBisListen.close();
+        return window.NaBisMusicSite.open(b.dataset.video);
+      }
+      window.NaBisMusicSite?.close();
       window.NaBisListen.open({
         videoId: b.dataset.video, title: b.dataset.trackTitle, artist: b.dataset.artist,
+        catalogSeconds: Number(b.dataset.seconds), saved: b.dataset.ready === '1',
         onSing: guard(rect => singResult(b, false, rect)),
+        onFile: flags.host ? useLocalRecording : null,
       });
       return;
     }
@@ -769,8 +841,8 @@ function showVocalButton() {
   $('toggleVocal').setAttribute('aria-pressed', String(!vocalLevel));
 }
 click('toggleVocal', () => setVocal(vocalLevel ? 0 : previousVocal));
-function connectWindowsSound() {
-  window.NaBisWindows?.attach(audio, voice, () =>
+function connectDesktopSound() {
+  window.NaBisDesktop?.attach(nativeAudio, voice, () =>
     notify('Часть звуковых эффектов недоступна. Проверь громкость.'));
 }
 function pauseVocal() {
@@ -778,11 +850,19 @@ function pauseVocal() {
   voice.pause();
 }
 function clearVocal() {
+  loadingPair?.abort();
+  loadingPair = null;
+  if (audio.paired) {
+    audio.dispose();
+    audio = nativeAudio;
+    audio.volume = volume;
+    audio.muted = volume === 0;
+  }
   pauseVocal();
   vocalLevel = 0;
   previousVocal = 1;
   showVocalButton();
-  window.NaBisWindows?.balance(0);
+  window.NaBisDesktop?.balance(0);
   vocalBuffering = false;
   if (voice.hasAttribute('src')) {
     voice.removeAttribute('src');
@@ -800,6 +880,7 @@ function vocalError() {
   notify('Не получилось включить вокал. Минус продолжает играть.');
 }
 function syncVocal() {
+  if (audio.paired) return;
   if (!song?.vocal || !vocalLevel || audio.paused || audio.ended || audio.seeking ||
       vocalBuffering || audio.readyState < 2) {
     if (!voice.paused) pauseVocal();
@@ -835,10 +916,11 @@ function setVocal(value) {
   vocalLevel = clamp(value, 0, 1);
   if (vocalLevel) previousVocal = vocalLevel;
   showVocalButton();
-  window.NaBisWindows?.balance(vocalLevel);
+  window.NaBisDesktop?.balance(vocalLevel);
   slider($('vocal'), Math.round(vocalLevel * 100));
   $('vocalPercent').textContent = $('vocal').value + '%';
-  if (!vocalLevel) pauseVocal();
+  if (audio.paired) audio.setVocal(vocalLevel);
+  else if (!vocalLevel) pauseVocal();
   else syncVocal();
   showHUD();
 }
@@ -929,7 +1011,7 @@ async function choose(id, scene, transition) {
   if (scene == null && window.Encore) {
     preparation = null;
     if (song) stopSong();
-    connectWindowsSound();
+    connectDesktopSound();
     const track = byId[id] || {};
     scene = window.Encore.begin({
       title: track.title, artist: track.artist, model: 'Готовый минус', ready: true,
@@ -945,6 +1027,7 @@ async function choose(id, scene, transition) {
   }
 }
 async function playSong(id, scene) {
+  window.NaBisMusicSite?.close();
   window.NaBisListen?.close();
   if (scene == null) {
     window.Encore?.close();
@@ -959,8 +1042,9 @@ async function playSong(id, scene) {
   $('resume').hidden = true;
   // Set the source while the user's gesture is still active, including on mobile Safari.
   const meta = api('track/' + id);
-  connectWindowsSound();
-  audio.src = '/media/' + id + '/music.mp3';
+  connectDesktopSound();
+  const pairOnMac = window.NaBisMusicSite && window.NaBisDesktop?.loadPair && window.Encore;
+  if (!pairOnMac) audio.src = '/media/' + id + '/music.mp3';
   // The desktop WebView permits delayed start. Other clients still need
   // play() inside the original gesture to unlock audio.
   const start = window.Encore ? null : audio.play().then(
@@ -976,8 +1060,31 @@ async function playSong(id, scene) {
   }
   if (ver !== loadNo) return;
   if (scene != null && !window.Encore.active(scene)) return stopSong();
+  if (pairOnMac) {
+    let pair;
+    if (track.vocal) {
+      const controller = loadingPair = new AbortController();
+      try {
+        pair = await window.NaBisDesktop.loadPair(id, track.duration, nativeAudio, controller.signal);
+      } catch {
+        controller.abort(); // Leave the existing media-element fallback available.
+      }
+      if (ver !== loadNo || (scene != null && !window.Encore.active(scene))) {
+        pair?.dispose();
+        if (ver === loadNo) stopSong();
+        return;
+      }
+      loadingPair = null;
+    }
+    if (pair) audio = pair;
+    else audio.src = '/media/' + id + '/music.mp3';
+  }
   song = track;
   $('vocalControl').hidden = !song.vocal;
+  if (window.NaBisMusicSite) {
+    $('vocal').setAttribute('aria-label', audio.paired
+      ? 'Громкость вокала · синхронное воспроизведение' : 'Громкость вокала');
+  }
   lineIndex = -1;
   const shifts = (song.temporary ? temporaryShifts.get(id) : pref.get('shifts.' + id, [0, 0])) || [
     0, 0,
@@ -994,15 +1101,19 @@ async function playSong(id, scene) {
   if (song.video.length) film.src = '/media/' + id + '/clip.mp4';
   film.load();
   clipSync = 0;
-  enterPlayer();
-  updatePlay();
-  drawCue(audio.currentTime);
+  // Keep the originating cover visible until the incoming wave fills the window.
+  const showPlayer = () => {
+    if (ver !== loadNo) return;
+    enterPlayer();
+    updatePlay();
+    drawCue(audio.currentTime);
+  };
   if (window.Encore) {
-    if (!await window.Encore.reveal(scene) || ver !== loadNo) return;
+    if (!await window.Encore.reveal(scene, showPlayer) || ver !== loadNo) return;
     showHUD();
     if (!await audio.play().then(() => true, () => false) && ver === loadNo) $('resume').hidden = false;
     if (ver !== loadNo) return;
-  }
+  } else showPlayer();
   if (
     song.notes.length &&
     song.lines.length &&
@@ -1085,6 +1196,9 @@ function settings(remote = false) {
  <div class="sync fine"><button data-shift="words" data-by="-0.02">−20 мс</button><small>Точная настройка</small><button data-shift="words" data-by="0.02">+20 мс</button></div>
  ${hasVideo ? adjust('video', 'Клип') : ''}
  <p>«+» покажет текст или кадры раньше. «−» задержит их.</p>
+ ${!remote && song?.vocal && window.NaBisMusicSite
+    ? '<small>' + (audio.paired ? 'Вокал и минус синхронизированы по одним часам.' :
+      'Вокал и минус воспроизводятся отдельно с коррекцией времени.') + '</small>' : ''}
  <button id="resetShift">Сбросить сдвиг</button>
  ${hasVideo ? '<button id="backdrop">Переключить клип и фон</button>' : ''}
  ${remote ? '<label>Громкость ТВ<input style="width:100%" type="range" min="0" max="100" id="remoteVol"></label><button id="stopRemote">Остановить песню</button>' : ''}`,
@@ -1157,7 +1271,8 @@ click('display', async () => {
     return;
   }
   // Unlock audio from the click before receiving remote commands.
-  connectWindowsSound();
+  if (audio.paired || loadingPair) stopSong();
+  connectDesktopSound();
   audio.muted = true;
   // One short, silent PCM buffer unlocks playback under the user's gesture.
   const pcm = new Uint8Array(44 + 800);
@@ -1295,8 +1410,8 @@ function drawCue(t) {
   if (!song) return;
   const progress = song.duration > 0 ? clamp(t / song.duration, 0, 1) : 0;
   $('songProgress').firstElementChild.style.transform = 'scaleX(' + progress + ')';
-  if (window.NaBisWindows) {
-    window.NaBisWindows.draw(song, t + lyricsShift, lineIndex === -1, showCounter);
+  if (window.NaBisDesktop) {
+    window.NaBisDesktop.draw(song, t + lyricsShift, lineIndex === -1, showCounter);
     lineIndex = 0;
     return;
   }
@@ -1582,6 +1697,7 @@ async function init() {
     document.documentElement.classList.add('motion-ready');
     document.getElementById('startupCover')?.remove();
   }
+  if (window.NaBisMusicSite) offerMusicSite();
   async function loop() {
     await poll();
     setTimeout(

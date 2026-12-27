@@ -21,9 +21,9 @@ MODELS = {
 }
 
 
-def session(model, use_gpu, threads):
+def session(model, use_gpu, threads, *, profile=None):
     # Keep the original CPU library isolated from the DirectML wheel.
-    if use_gpu and (ROOT / 'dml/onnxruntime').is_dir():
+    if sys.platform == 'win32' and use_gpu and (ROOT / 'dml/onnxruntime').is_dir():
         sys.path.insert(0, str(ROOT / 'dml'))
     import onnxruntime as rt
     opt = rt.SessionOptions()
@@ -33,8 +33,24 @@ def session(model, use_gpu, threads):
     opt.enable_mem_pattern = False
     opt.execution_mode = rt.ExecutionMode.ORT_SEQUENTIAL
     opt.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    if profile:
+        opt.enable_profiling = True
+        opt.profile_file_prefix = str(profile)
     cpu = ['CPUExecutionProvider']
-    if use_gpu and 'DmlExecutionProvider' in rt.get_available_providers():
+    if sys.platform == 'darwin' and use_gpu and 'CoreMLExecutionProvider' in rt.get_available_providers():
+        # Keep the original ONNX tensors and accumulation precision. A registered
+        # Core ML provider alone is not evidence that a GPU or ANE executed nodes.
+        options = {"ModelFormat": "MLProgram", "MLComputeUnits": "ALL",
+                   "AllowLowPrecisionAccumulationOnGPU": "0"}
+        if profile:
+            opt.log_severity_level = 1
+            options["ProfileComputePlan"] = "1"
+        try:
+            return rt.InferenceSession(str(model), sess_options=opt,
+                                       providers=[('CoreMLExecutionProvider', options), *cpu])
+        except Exception as exc:
+            print("Core ML initialization failed, using CPU:", exc, file=sys.stderr)
+    if sys.platform == 'win32' and use_gpu and 'DmlExecutionProvider' in rt.get_available_providers():
         try:
             return rt.InferenceSession(str(model), sess_options=opt, providers=['DmlExecutionProvider', *cpu])
         except Exception:
@@ -45,7 +61,7 @@ def session(model, use_gpu, threads):
 
 
 class Separator:
-    def __init__(self, rate, key):
+    def __init__(self, rate, key, *, cpu_only=False, profile=None):
         if rate not in (44100, 48000):
             raise ValueError('unsupported sample rate')
         self.key = key
@@ -58,7 +74,7 @@ class Separator:
                 raise ValueError(f'{key} checksum mismatch')
         count = os.cpu_count() or 2
         threads = min({'fast': 3, 'kim': 6, 'mel': 8}[key], max(1, count // 2))
-        self.net = session(model, key in ('kim', 'mel'), threads)
+        self.net = session(model, key in ('kim', 'mel') and not cpu_only, threads, profile=profile)
         self.name = self.net.get_inputs()[0].name
         self.span = (self.frames - 1) * self.hop + self.n
         self.win = signal.windows.hann(self.n, sym=False).astype('f')
@@ -97,7 +113,13 @@ def main():
     rate, key = int(sys.argv[1]), sys.argv[2]
     # ONNX Runtime can print diagnostics to stdout during provider fallback.
     # Keep those messages out of the binary PCM pipe.
-    pcm = sys.stdout.buffer
+    # Native providers can also write directly to fd 1, bypassing sys.stdout.
+    # Preserve the PCM destination and move all diagnostics to stderr first.
+    if sys.platform == 'darwin':
+        pcm = os.fdopen(os.dup(sys.stdout.fileno()), 'wb', buffering=0)
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    else:
+        pcm = sys.stdout.buffer
     sys.stdout = sys.stderr
     separator = Separator(rate, key)
     size = rate * separator.seconds * 2 * 4

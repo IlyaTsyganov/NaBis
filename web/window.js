@@ -1,13 +1,49 @@
 'use strict';
 
 (() => {
-  // Keep selection in the search field; dragging the app should never select its copy.
+  // Allow the read-only log to be copied if the clipboard is unavailable.
   document.addEventListener('selectstart', event => {
-    if (!event.target.closest?.('#query')) event.preventDefault();
+    if (!event.target.closest?.('#query, .music-log-text[readonly]')) event.preventDefault();
   });
   const bridge = window.NaBisNative && window.chrome?.webview;
-  if (!bridge) return;
+  const mac = window.webkit?.messageHandlers?.nabisWindow;
+  if (!bridge && !mac) return;
   document.documentElement.classList.add('native-window');
+  const startup = document.createElement('div');
+  startup.id = 'startupCover';
+  startup.setAttribute('role', 'status');
+  startup.innerHTML = '<img src="/logo.svg" alt=""><strong>на бис</strong><span>Готовимся к выходу на сцену</span>';
+  document.body.append(startup);
+  // The Mac title bar, controls, zoom, drag and resize belong to AppKit.
+  // Reserve the same strip in the page, including during WebGL warmup.
+  if (mac) {
+    // The local UI sends only actions and video IDs. WebKit owns sign-in.
+    window.NaBisMusicSite = Object.freeze({
+      signIn: () => mac.postMessage('music:login'),
+      home: () => mac.postMessage('music:home'),
+      open(id) {
+        if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(id))
+          throw new Error('Некорректный идентификатор YouTube Music.');
+        mac.postMessage('music:track:' + id);
+      },
+      close: () => mac.postMessage('music:close'),
+    });
+    document.documentElement.classList.add('mac-window');
+    const strip = document.createElement('div');
+    strip.id = 'windowBar';
+    strip.setAttribute('aria-hidden', 'true');
+    document.body.prepend(strip);
+    let nativeFull = false;
+    const sync = () => document.documentElement.classList.toggle(
+      'native-fullscreen', nativeFull || Boolean(document.fullscreenElement));
+    window.addEventListener('nabis-fullscreen', event => {
+      nativeFull = event.detail === true;
+      sync();
+    });
+    document.addEventListener('fullscreenchange', sync);
+    mac.postMessage('state');
+    return;
+  }
   const send = command => bridge.postMessage('window:' + command);
   const bar = document.createElement('div');
   bar.id = 'windowBar';
@@ -33,11 +69,6 @@
   const maximize = button('maximize', 'Развернуть окно');
   button('close', 'Закрыть окно');
   document.body.prepend(bar);
-  const startup = document.createElement('div');
-  startup.id = 'startupCover';
-  startup.setAttribute('role', 'status');
-  startup.innerHTML = '<img src="/logo.svg" alt=""><strong>на бис</strong><span>Готовимся к выходу на сцену</span>';
-  document.body.append(startup);
   for (const edge of ['n','s','e','w','ne','nw','se','sw']) {
     const grip = document.createElement('div');
     grip.className = 'windowGrip grip-' + edge;

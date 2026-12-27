@@ -193,7 +193,7 @@ def kugou(artist, title, duration, deadline):
     lines = []
     for line in text.splitlines():
         body = lyrics.LINE.sub("", line).strip()
-        if re.match(r"^(?:作词|作曲|词|曲|编曲|演唱|混音|制作人|Written by|Lyrics by)\s*[:：]", body, re.I):
+        if lyrics.KUGOU_CREDIT.match(body):
             continue
         if not lines and catalog.norm(body) in (catalog.norm(f"{artist} {title}"),
                                                catalog.norm(f"{title} {artist}")):

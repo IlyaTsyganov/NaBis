@@ -235,7 +235,7 @@
       explanation += `<button class="siteChoice" data-sites="${esc(trackQuery(r))}">На других сайтах ${window.NaBisDesk ? icon('external') : '↗'}</button>`;
     const metadata = `data-id="${esc(r.id)}" data-track-title="${esc(r.title)}" data-artist="${esc(r.artist)}" data-ready="${r.ready ? 1 : 0}"`;
     const listen = window.NaBisListen && /^[\w-]{11}$/.test(r.videoId || '')
-      ? `<button data-act="listen" ${metadata} data-video="${r.videoId}" aria-label="Слушать ${esc(r.title)}">${icon('play')}Слушать</button>` : '';
+      ? `<button data-act="listen" ${metadata} data-video="${r.videoId}" data-seconds="${r.service === 'yt' ? Number(r.duration) || 0 : 0}" aria-label="Слушать ${esc(r.title)}">${icon('play')}Слушать</button>` : '';
     const action = r.ready
       ? `${round('add', 'add', 'В очередь', r.id)}${listen}<button class="accent" data-act="play" ${metadata}>Спеть</button>`
       : `${window.Encore ? round('add','enqueue','Подготовить и добавить в очередь',r.id) : ''}${listen}<button data-act="prepare" ${metadata} class="accent">${window.Encore ? 'Спеть' : 'Подготовить'}</button>`;

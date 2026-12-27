@@ -14,7 +14,7 @@ def request(client):
 
 
 class MotionAssets(unittest.TestCase):
-    @patch.object(server, "WINDOWS_PLAYER", True)
+    @patch.object(server, "DESKTOP_PLAYER", True)
     def test_local_motion(self):
         req = request("127.0.0.1")
         page = server.page(req).body.decode()
@@ -61,7 +61,7 @@ class MotionAssets(unittest.TestCase):
     def test_other_clients(self):
         for host, desktop in [("127.0.0.1", False), ("192.0.2.1", True)]:
             req = request(host)
-            with patch.object(server, "WINDOWS_PLAYER", desktop):
+            with patch.object(server, "DESKTOP_PLAYER", desktop):
                 self.assertEqual(Path(server.page(req).path), server.WEB / "index.html")
                 for name in (*server.MOTION_SCRIPTS, "desk.js", "desk.css", *server.MOTION_SOUNDS):
                     self.assertEqual(server.motion_asset(req, name).status_code, 404)

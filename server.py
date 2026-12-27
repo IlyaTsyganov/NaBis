@@ -35,6 +35,7 @@ import videos
 from audio_engine import UserError
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from playback_log import PlaybackLog
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from storage import Storage
@@ -42,7 +43,7 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
-WINDOWS_PLAYER = os.name == "nt"
+DESKTOP_PLAYER = sys.platform in ("win32", "darwin")
 MOTION_SCRIPTS = (
     "three.min.js", "turn.js", "scores.js", "phrases.js", "vinyl.js", "tape.js", "devices.js",
     "synth.js", "guitar.js", "drums.js", "mic.js", "violin.js",
@@ -55,6 +56,7 @@ TRACKS = STORE.library
 TEMP = STORE.input
 LOCK = threading.RLock()
 SYNC_LOCK = threading.Lock()
+REPEAT_LOCK = threading.Lock()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 songs = {}
 found = {}
@@ -66,6 +68,7 @@ attempts = {}
 sessions = set()
 commands = deque(maxlen=50)
 listening = OrderedDict()
+playback_log = PlaybackLog()
 room = {}
 port = 8765
 MAX_BODY = 650 * 1024 * 1024
@@ -80,6 +83,7 @@ EXTS["audio"] |= EXTS["video"]
 
 def bootstrap():
     STORE.open()
+    playback_log.path = HOME / "playback.log"
     STORE.watch_console()
     for data in TRACKS.glob("*/song.json"):
         try:
@@ -87,6 +91,8 @@ def bootstrap():
             if (data.parent / "music.mp3").is_file() and record.get("id") == data.parent.name:
                 record["temporary"] = False
                 record["vocal"] = bool(record.get("vocal") and (data.parent / "vocal.mp3").is_file())
+                if record.get("lyrics_source") == "KuGou" and record.get("lines"):
+                    record["lines"] = lyrics.without_kugou_credits(record["lines"])
                 songs[record["id"]] = record
         except (ValueError, OSError, AttributeError):
             continue
@@ -155,9 +161,12 @@ def worker():
                 if options.get("queue"):
                     playlist.append(uid)
         except Exception as exc:  # noqa: BLE001 - A single job failure must not stop the queue.
+            diagnostic = playback_log.record(exc, "sing") if isinstance(exc, music_stream.StreamError) else None
             with LOCK:
                 if isinstance(exc, UserError):
                     job.update(state="error", msg=str(exc))
+                    if diagnostic:
+                        job["diagnostic"] = diagnostic
                 else:
                     traceback.print_exc()
                     job.update(
@@ -192,6 +201,7 @@ def start_job(uid, item, files, opts):
         "artist": item["artist"],
         "state": "pending",
         "youtube": item.get("service") == "youtube",
+        "music": item.get("service") == "yt",
         "progress": 0,
         "msg": "В очереди на обработку",
     }
@@ -332,7 +342,11 @@ def connected():
 
 @app.exception_handler(UserError)
 async def bad(request: Request, exc: UserError):
-    return JSONResponse({"error": str(exc)}, 400)
+    result = {"error": str(exc)}
+    if local(request) and request.url.path == "/api/listen" and isinstance(exc, music_stream.StreamError):
+        result["diagnostic"] = await run_in_threadpool(playback_log.record, exc, "listen")
+        result["loginRequired"] = exc.facts.get("reason") == "LOGIN_REQUIRED"
+    return JSONResponse(result, 400)
 
 
 @app.middleware("http")
@@ -375,9 +389,9 @@ async def guard(req: Request, call_next):
     res.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; "
         "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-        "frame-src https://www.youtube-nocookie.com; img-src 'self' data:; media-src 'self' blob:"
+        "frame-src 'none'; img-src 'self' data:; media-src 'self' blob:"
     )
-    if req.url.path.startswith("/motion/") or req.url.path in ("/", "/main.js", "/search.js", "/style.css", "/windows.js", "/bass.js",
+    if req.url.path.startswith("/motion/") or req.url.path in ("/", "/main.js", "/search.js", "/style.css", "/desktop.js", "/bass.js",
                         "/encore.js", "/listen.css", "/listen.js", "/limiter.js", "/window.js", "/window.css"):
         res.headers["Cache-Control"] = "no-cache"
     if req.url.path.startswith(("/api", "/media/")):
@@ -387,7 +401,7 @@ async def guard(req: Request, call_next):
 
 @app.get("/")
 def page(req: Request):
-    if WINDOWS_PLAYER and local(req):
+    if DESKTOP_PLAYER and local(req):
         page = (WEB / "index.html").read_text(encoding="utf-8")
         page = page.replace('<div id="wordLine"><div></div></div>', '')
         page = page.replace('</head>', '<link rel="stylesheet" href="/listen.css">'
@@ -397,7 +411,7 @@ def page(req: Request):
         page = page.replace('</body>', '<script src="/motion/desk.js"></script></body>')
         motion = ''.join(f'<script src="/motion/{path}"></script>' for path in MOTION_SCRIPTS)
         return HTMLResponse(page.replace('<script src="/main.js">',
-            '<script src="/window.js"></script><script src="/windows.js"></script><script src="/listen.js"></script>'
+            '<script src="/window.js"></script><script src="/desktop.js"></script><script src="/listen.js"></script>'
             f'{motion}'
             '<script src="/encore.js"></script><script src="/main.js">'))
     return FileResponse(WEB / "index.html")
@@ -406,7 +420,7 @@ def page(req: Request):
 @app.get("/api/init")
 def init(req: Request):
     result = {"host": local(req), "access": auth(req), "services": discovery.SOURCES}
-    if WINDOWS_PLAYER and result["host"]:
+    if DESKTOP_PLAYER and result["host"]:
         result["separators"] = audio_engine.SEPARATORS
         result["defaultSeparator"] = audio_engine.DEFAULT_SEPARATOR
     return result
@@ -445,14 +459,38 @@ def network(req: Request, body: dict):
 @app.post("/api/listen")
 def listen(req: Request, body: dict):
     require_host(req)
-    stream = music_stream.client.resolve(body.get("videoId"))
+    stream = music_stream.client.resolve(body.get("videoId"), initial=True)
     token = ids()
     with LOCK:
         listening[token] = {"stream": stream, "error": ""}
         while len(listening) > 24:
             listening.popitem(last=False)
     return {"url": "/listen/" + token, "statusUrl": "/api/listen/" + token,
-            "duration": stream.duration, "type": stream.mime}
+            "duration": stream.duration, "trackSeconds": stream.track_seconds, "type": stream.mime}
+
+
+@app.post("/api/listen/{token}/duration")
+def listen_duration(req: Request, token: str, body: dict):
+    """At most one mismatch per preview. No track, URL or session identifier in the log."""
+    require_host(req)
+    def seconds(key):
+        value = body.get(key)
+        return value if type(value) is int and 0 <= value <= 86400 else 0
+    native, catalog, shown = seconds("native"), seconds("catalog"), seconds("shown")
+    with LOCK:
+        entry = listening.get(token)
+        if not entry or entry.get("timingReported") or entry["error"] or not native or not shown:
+            return {}
+        stream = entry["stream"]
+        audio = round(stream.duration)
+        track = stream.track_seconds
+        values = [v for v in (native, catalog, shown, audio, track) if v > 0]
+        if max(values) - min(values) <= 2:
+            return {}
+        entry["timingReported"] = True
+    playback_log.record(music_stream.StreamError("", stage="timing", reason="DURATION_MISMATCH",
+        media_s=native, catalog_s=catalog, audio_s=audio, track_s=track, shown_s=shown), "listen")
+    return {}
 
 
 @app.get("/api/listen/{token}")
@@ -460,6 +498,9 @@ def listen_status(req: Request, token: str):
     require_host(req)
     with LOCK:
         entry = listening.get(token)
+        if entry and "diagnostic" in entry:
+            return {"error": entry["error"], "diagnostic": entry["diagnostic"],
+                    "loginRequired": entry.get("loginRequired", False)}
         return {"error": entry["error"] if entry else "Открой запись заново."}
 
 
@@ -486,8 +527,12 @@ def listen_audio(req: Request, token: str):
     require_host(req)
     with LOCK:
         entry = listening.get(token)
-    if entry is None:
-        return Response(status_code=404)
+        if entry is None:
+            return Response(status_code=404)
+        if entry["error"]:
+            # WebKit can request further ranges after an interrupted response.
+            # A failed preview stays closed until the user opens a new one.
+            raise UserError(entry["error"])
     stream = entry["stream"]
     headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
     try:
@@ -506,7 +551,11 @@ def listen_audio(req: Request, token: str):
             yield from music_stream.client.read(stream, start, end)
         except UserError as exc:
             with LOCK:
-                entry["error"] = str(exc)
+                if not entry["error"]:
+                    entry["error"] = str(exc)
+                    if isinstance(exc, music_stream.StreamError):
+                        entry["loginRequired"] = "LOGIN_REQUIRED" in (exc.facts.get("reason"), exc.facts.get("hint"))
+                        entry["diagnostic"] = playback_log.record(exc, "listen")
             raise
 
     iterator = chunks()
@@ -547,10 +596,10 @@ def library_search(body: dict):
 def matches_backing(song, body):
     """Existing mixes remain usable even when their separator is no longer offered."""
     model = body.get("separator")
-    if WINDOWS_PLAYER and isinstance(model, str) and model in audio_engine.SEPARATORS:
+    if DESKTOP_PLAYER and isinstance(model, str) and model in audio_engine.SEPARATORS:
         if song.get("separator") and song["separator"] != audio_engine.SEPARATORS[model]:
             return False
-    return not (WINDOWS_PLAYER and body.get("minus") is False
+    return not (DESKTOP_PLAYER and body.get("minus") is False
                 and song.get("audio", "").startswith("Готовый минус"))
 
 
@@ -677,7 +726,7 @@ async def upload(req: Request):
             if files["audio"].suffix in EXTS["video"] and "video" not in files:
                 files["video"] = files["audio"]
             opts["lang"] = str(form.get("lang", "auto"))
-            if WINDOWS_PLAYER:
+            if DESKTOP_PLAYER:
                 opts["separator"] = str(form.get("separator", audio_engine.DEFAULT_SEPARATOR))
             return start_job(uid, item, files, opts)
     except Exception:
@@ -687,18 +736,46 @@ async def upload(req: Request):
 
 @app.get("/api/track/{uid}")
 def track(uid: str):
-    return get_song(uid)
+    """Check old automatic marks on first use without rewriting the user's library."""
+    song = get_song(uid)
+    if (not DESKTOP_PLAYER or song.get("temporary") or not song.get("vocal")
+            or song.get("timing_revision", 0) >= lyrics.TIMING_REVISION
+            or not song.get("lyrics_source") or "Whisper" not in song.get("timing", "")
+            or not song.get("lines")):
+        return song
+    import windows_timing
+
+    # Do not hold the room lock during decoding. An edit or deletion wins
+    # even if it lands between reading the old file and publishing the result.
+    with REPEAT_LOCK:
+        if get_song(uid) is not song:
+            return get_song(uid)
+        rows = song["lines"]
+        try:
+            if next(windows_timing.early_repeats(rows), None) is not None:
+                with tempfile.TemporaryDirectory(dir=STORE.input) as work:
+                    samples = audio_engine.decode(STORE.path(song) / "vocal.mp3", work,
+                                                  rate=windows_timing.RATE, channels=1)
+                    rows = windows_timing.align_repeats(rows, samples[:, 0])
+                    del samples
+        except (UserError, OSError, ValueError, RuntimeError):
+            # Keep playback available even if the optional vocal cannot be read.
+            return get_song(uid)
+        with LOCK:
+            if get_song(uid) is song:
+                songs[uid] = dict(song, lines=rows, timing_revision=lyrics.TIMING_REVISION)
+            return get_song(uid)
 
 
 @app.get("/media/{uid}/{part}")
 def media(uid: str, part: str):
-    song = get_song(uid)
     if part == "words.lrc":
         return Response(
-            lyrics.lrc(song["lines"]),
+            lyrics.lrc(track(uid)["lines"]),
             media_type="text/plain",
             headers={"Content-Disposition": f'attachment; filename="nabis-{uid}.lrc"'},
         )
+    song = get_song(uid)
     if part == "music.mp3":
         return FileResponse(STORE.path(song) / "music.mp3")
     if part == "vocal.mp3" and song.get("vocal"):
@@ -829,7 +906,7 @@ def control(req: Request, body: dict):
 
 
 @app.post("/api/poll")
-def poll(body: dict):
+def poll(body: dict, req: Request):
     with LOCK:
         events = []
         is_tv = bool(room and body.get("client") == room["client"] and body.get("display"))
@@ -837,9 +914,13 @@ def poll(body: dict):
             room.update(seen=time.monotonic(), status=body.get("status") or {})
             events = list(commands)
             commands.clear()
+        visible_jobs = [j.copy() for j in tasks.values()]
+        if not local(req):
+            for job in visible_jobs:
+                job.pop("diagnostic", None)
         return {
             "tracks": sorted([summary(t) for t in songs.values()], key=lambda t: -t["created"]),
-            "jobs": [j.copy() for j in tasks.values()],
+            "jobs": visible_jobs,
             "queue": playlist[:],
             "events": events,
             "tv": room["status"] if connected() else None,
@@ -850,7 +931,7 @@ def poll(body: dict):
 
 @app.get("/motion/{asset}")
 def motion_asset(req: Request, asset: str):
-    if not WINDOWS_PLAYER or not local(req):
+    if not DESKTOP_PLAYER or not local(req):
         return Response(status_code=404)
     if asset in ("stage.css", "desk.css"):
         return FileResponse(WEB / "motion" / asset, media_type="text/css")
@@ -862,10 +943,10 @@ def motion_asset(req: Request, asset: str):
 
 
 @app.get("/{asset}")
-def asset_file(asset: str):
-    if WINDOWS_PLAYER and asset in ("windows.js", "bass.js", "limiter.js", "encore.js", "listen.js", "window.js"):
+def asset_file(asset: str, req: Request):
+    if DESKTOP_PLAYER and local(req) and asset in ("desktop.js", "bass.js", "limiter.js", "encore.js", "listen.js", "window.js"):
         return FileResponse(WEB / asset, media_type="text/javascript")
-    if WINDOWS_PLAYER and asset in ("listen.css", "window.css"):
+    if DESKTOP_PLAYER and local(req) and asset in ("listen.css", "window.css"):
         return FileResponse(WEB / asset, media_type="text/css")
     if asset == "Manrope.ttf":
         return FileResponse(WEB / "fonts" / asset)

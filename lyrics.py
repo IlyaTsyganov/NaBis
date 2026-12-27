@@ -2,18 +2,32 @@
 
 from __future__ import annotations
 
-import os
 import re
 from difflib import SequenceMatcher
 
 import numpy as np
-from audio_engine import FILES, MODELS, THREADS, UserError, model_file
+from audio_engine import DESKTOP_MODELS, FILES, MODELS, THREADS, UserError, model_file
 
+TIMING_REVISION = 1
 STAMP = r"(\d{1,3}):(\d\d(?:[.,:]\d{1,3})?)"
 LINE = re.compile(r"\[" + STAMP + r"\]")
 WORD = re.compile(r"<" + STAMP + r">")
 OFFSET = re.compile(r"\[offset\s*:\s*([+-]?\d+)\]", re.IGNORECASE)
 GAP = re.compile(r"^[♪♫♬…\s.\-—]*$")
+KUGOU_CREDIT = re.compile(
+    r"^(?:作词|作曲|词|曲|编曲|演唱|混音|制作人|(?:Written|Lyrics|Composed|Arranged|Produced)\s+by)\s*[:：]",
+    re.I,
+)
+
+
+def without_kugou_credits(rows):
+    """Skip provider metadata from older automatic alignments, preserving every other timestamp."""
+    first = 0
+    for row in rows:
+        if not KUGOU_CREDIT.match(" ".join(word[0] for word in row).strip()):
+            break
+        first += 1
+    return rows[first:]
 
 
 def seconds(m):
@@ -157,7 +171,7 @@ def sync_vocals(lines, samples, duration, scores=None, hints=None):
     """Recheck automatic marks, then wrap the corrected phrases for display."""
     import word_timing
 
-    if os.name == "nt":
+    if DESKTOP_MODELS:
         import windows_timing
         lines = windows_timing.polish(lines, samples, hints)
     timed = word_timing.sync_phrases(lines, samples, scores)
@@ -172,7 +186,10 @@ def sync_vocals(lines, samples, duration, scores=None, hints=None):
             phrases[-1].extend(row)
         else:
             phrases.append(list(row))
-    return compact(phrases, duration) if phrases != lines else lines
+    result = compact(phrases, duration) if phrases != lines else lines
+    if DESKTOP_MODELS:
+        result = windows_timing.align_repeats(result, samples)
+    return result
 
 
 def approximate(a, b, text):

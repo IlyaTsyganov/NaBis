@@ -1,8 +1,8 @@
 'use strict';
 
-// Windows desktop has two fixed lyric slots. A line keeps its slot from
+// The desktop player has two fixed lyric slots. A line keeps its slot from
 // preview through the last syllable, even on a seek or a font reload.
-window.NaBisWindows = (() => {
+window.NaBisDesktop = (() => {
   const GAP = 5, epsilon = 1e-6;
   function splitRests(lines) {
     const rows = [];
@@ -121,11 +121,152 @@ window.NaBisWindows = (() => {
   }
   // Connect the two existing local media elements once. During worklet
   // startup or failure the graph has a direct, audible path to the output.
-  let context, output, effect;
+  let context, output, effect, modules;
   // The Sing button can sound before the first track is attached.
   function audioContext() {
     return context ??= new AudioContext({latencyHint: 'interactive'});
   }
+  function prepareAudio() {
+    // Use one context in WebView2 and WKWebView. A missing worklet leaves
+    // the corresponding direct connection intact, including on older WebKit.
+    if (!modules) {
+      const load = async name => {
+        try {
+          await audioContext().audioWorklet.addModule('/' + name + '.js');
+          return true;
+        } catch { return false; }
+      };
+      modules = {limiter:load('limiter'), bass:load('bass')};
+    }
+    return modules;
+  }
+  // Two native media clocks can drift apart after a seek or mid-phrase
+  // vocal toggle. For local stems, schedule both from one audio clock once.
+  let activeBacking;
+  // audio_engine.encode writes stereo 44.1 kHz MP3s up to 12 minutes long.
+  // Keep the *decoded* pair at source rate even on 96/192 kHz outputs.
+  // Two 12-minute stereo float buffers take ~485 MiB at that rate.
+  const STEM_RATE = 44100, MAX_PAIR_BYTES = 512 * 1024 * 1024;
+  async function loadPair(id, duration, element, signal) {
+    const ctx = audioContext();
+    if (!output || !Number.isFinite(duration) || duration <= 0 || duration > 12 * 60) return null;
+    const decoder = ctx.sampleRate === STEM_RATE || typeof OfflineAudioContext === 'undefined'
+      ? ctx : new OfflineAudioContext(2, 1, STEM_RATE);
+    const estimate = duration * decoder.sampleRate * 4 * Float32Array.BYTES_PER_ELEMENT;
+    if (estimate > MAX_PAIR_BYTES) return null;
+    function checkActive() {
+      if (signal.aborted) throw new Error('Cancelled');
+    }
+    async function read(name) {
+      checkActive();
+      const response = await fetch('/media/' + id + '/' + name + '.mp3', {signal});
+      if (!response.ok) throw new Error('Missing local stem');
+      const bytes = await response.arrayBuffer();
+      checkActive();
+      const buffer = await decoder.decodeAudioData(bytes);
+      checkActive();
+      return buffer;
+    }
+    // Avoid overlapping two large decoder scratch allocations. Playback
+    // still uses the same live context and a single scheduled start time.
+    const buffers = estimate > 256 * 1024 * 1024
+      ? [await read('music'), await read('vocal')]
+      : await Promise.all([read('music'), read('vocal')]);
+    if (buffers.some(b => Math.abs(b.duration - duration) > .15) ||
+        Math.abs(buffers[0].length - buffers[1].length) > 1 ||
+        buffers.some(b => b.sampleRate !== decoder.sampleRate || b.numberOfChannels > 2) ||
+        buffers.reduce((sum,b) => sum + b.length * b.numberOfChannels * 4, 0) > MAX_PAIR_BYTES) return null;
+    const gains = [ctx.createGain(), ctx.createGain()];
+    activeBacking = gains[0];
+    gains[0].connect(effect || output);
+    gains[1].connect(output);
+    let volume = element.volume, muted = element.muted, level = 0;
+    let offset = 0, start = 0, sources, ended = false, pending = 0, disposed = false;
+    gains[0].gain.value = muted ? 0 : volume;
+    gains[1].gain.value = 0;
+    function mix() {
+      const master = muted ? 0 : volume;
+      gains[0].gain.setTargetAtTime(master, ctx.currentTime, .008);
+      gains[1].gain.setTargetAtTime(master * level, ctx.currentTime, .008);
+    }
+    function position() {
+      return sources ? Math.min(duration, offset + Math.max(0, ctx.currentTime - start)) : offset;
+    }
+    function emit(name) { element.dispatchEvent(new Event(name)); }
+    function halt() {
+      if (!sources) return;
+      offset = position();
+      for (const source of sources) {
+        source.onended = null;
+        source.stop();
+        source.disconnect();
+      }
+      sources = null;
+    }
+    function run() {
+      ended = false;
+      const pair = buffers.map((buffer, index) => {
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(gains[index]);
+        return source;
+      });
+      sources = pair;
+      pair[0].onended = () => {
+        if (sources !== pair) return;
+        halt();
+        ended = true;
+        offset = duration;
+        emit('pause');
+        emit('ended');
+      };
+      start = ctx.currentTime + .025;
+      for (const source of pair) source.start(start, offset);
+    }
+    return {
+      paired:true, duration, seeking:false,
+      get volume() { return volume; },
+      set volume(v) { volume = v; mix(); },
+      get muted() { return muted; },
+      set muted(m) { muted = m; mix(); },
+      setVocal(v) { level = v; mix(); },
+      get paused() { return !sources; },
+      get ended() { return ended; },
+      get currentTime() { return position(); },
+      set currentTime(t) {
+        const playing = Boolean(sources);
+        halt();
+        offset = Math.max(0, Math.min(t, duration));
+        ended = false;
+        if (playing) run();
+      },
+      async play() {
+        if (sources || disposed) return;
+        const ticket = ++pending;
+        if (ctx.state !== 'running') await ctx.resume();
+        if (ticket !== pending || disposed) return;
+        if (ended || offset >= duration) offset = 0;
+        run();
+        emit('play');
+        emit('playing');
+      },
+      pause() {
+        ++pending;
+        if (!sources) return;
+        halt();
+        emit('pause');
+      },
+      dispose() {
+        disposed = true;
+        ++pending;
+        halt();
+        buffers.length = 0;
+        for (const node of gains) node.disconnect();
+        if (activeBacking === gains[0]) activeBacking = null;
+      },
+    };
+  }
+
   function balance(level) {
     if (!output) return;
     output.gain.setTargetAtTime(1 / (1 + .43 * level), context.currentTime, .02);
@@ -143,7 +284,9 @@ window.NaBisWindows = (() => {
       backing.connect(output);
       context.createMediaElementSource(voice).connect(output);
       context.resume().catch(failed);
-      context.audioWorklet.addModule('/limiter.js').then(() => {
+      const loaded = prepareAudio();
+      loaded.limiter.then(ok => {
+        if (!ok) return failed();
         const limiter = new AudioWorkletNode(context, 'stereo-ceiling', {outputChannelCount:[2]});
         limiter.connect(context.destination);
         output.connect(limiter);
@@ -155,20 +298,29 @@ window.NaBisWindows = (() => {
           failed();
         };
       }).catch(failed);
-      context.audioWorklet.addModule('/bass.js').then(() => {
+      loaded.bass.then(ok => {
+        if (!ok) return failed();
         effect = new AudioWorkletNode(context, 'bass-contour', {outputChannelCount: [2]});
         effect.connect(output);
         backing.connect(effect);
         backing.disconnect(output);
+        if (activeBacking) {
+          activeBacking.connect(effect);
+          activeBacking.disconnect(output);
+        }
         effect.onprocessorerror = () => {
           backing.disconnect(effect);
           effect.disconnect();
           backing.connect(output);
+          if (activeBacking) {
+            activeBacking.disconnect();
+            activeBacking.connect(output);
+          }
           effect = null;
           failed();
         };
       }).catch(failed);
     } catch { failed(); }
   }
-  return {draw, cueAt, splitRests, attach, balance, audioContext};
+  return {draw, cueAt, splitRests, attach, balance, audioContext, prepareAudio, loadPair};
 })();

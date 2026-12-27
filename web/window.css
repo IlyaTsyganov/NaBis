@@ -37,6 +37,7 @@ body, body * { -webkit-user-select:none; user-select:none; }
 .grip-se { bottom:0; right:0; } .grip-sw { bottom:0; left:0; }
 .window-maximized .windowGrip,.native-fullscreen .windowGrip,.native-fullscreen #windowBar { display:none; }
 .native-fullscreen body { padding-top:0; }
+.mac-window.native-fullscreen { --caption-height:0px; }
 .native-window:not(.native-fullscreen) #stage { top:var(--caption-height); }
 .native-window body.playing #windowBar { background:var(--bg); color:var(--low); }
 .native-window { overflow:hidden; }

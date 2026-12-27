@@ -31,7 +31,18 @@ Kim Vocal 2 и Mel-RoFormer используют DirectML в отдельном 
 
 ## macOS на Apple Silicon
 
-В GitHub Actions выбери **macOS ARM64** и **Run workflow**. Сценарий запускается вручную. На машине с macOS 15 и новее, Xcode и uv можно выполнить `bash tools/mac.sh`. Сборщик собирает приложение со встроенным Python и интерфейсом WKWebView, подписывает его локально, монтирует DMG и проверяет запуск окна с тестовой библиотекой. Скачай артефакт `mac-arm64` в течение суток.
+Нужны macOS 15+, инструменты разработчика Apple со Swift и переносимый Python 3.12 для ARM64. По умолчанию сборщик получает Python через uv. Существующую автономную установку python-build-standalone можно указать в `NABIS_PYTHON_ROOT`. Не указывай здесь системный Python или виртуальную среду.
+
+- `bash tools/mac.sh --app` собирает локальный `dist/NaBis.app` с модельными файлами, запускает проверку сервера и окна с временной библиотекой и сравнивает работу Kim на синтетическом блоке.
+- `bash tools/mac.sh --offline-app` использует готовый Python со всеми пакетами из `NABIS_PYTHON_ROOT` и файлы из `NABIS_SEPARATOR_ASSETS/weights`. Проверяет импорты, контрольные суммы и локальную подпись. Окно и замер Kim в этом режиме запускаются отдельно.
+- `bash tools/mac.sh --bootstrap` собирает компактную версию `dist/NaBis.app` со встроенным Python. При первом открытии она устанавливает пакеты PyPI и три модели, сверяет SHA-256, запускает замер Kim и открывает окно. Интернет нужен при установке. Данные компонентов и диагностика хранятся в `~/Library/Application Support/NaBis`. При следующем запуске готовое окружение используется повторно. Сама сборка в этом режиме не подтверждает удачную установку.
+- `bash tools/mac.sh --dmg` создаёт полный локальный образ с проверкой на смонтированном томе. Это режим по умолчанию. Подпись локальная, без нотариального заверения Apple.
+
+Полная сборка берёт веса из `.work/assets/weights` или `$NABIS_SEPARATOR_ASSETS/weights`. При отсутствии файлов она загружает их из [UVR](https://github.com/TRvlvr/model_repo/releases/tag/all_public_uvr_models), [URKTV](https://huggingface.co/urktv/urktv-separation) и [audiojs](https://huggingface.co/audiojs/mel-roformer). Повреждённые файлы прерывают сборку. Для Fast и Mel в комплект включены уведомления MIT. Для Kim Vocal 2 отдельное разрешение на распространение не подтверждено. До уточнения лицензии используй полные сборки только локально.
+
+В `tools/benchmark_kim.py` сравниваются CPU и автоматический выбор Core ML на одном шестисекундном стереоблоке шума. Первая обработка и медиана трёх последующих измеряются отдельно. Файлы `kim.json` и `kim-plan.log` лежат в `.work` для полной сборки или в папке компонентов для компактной. Наличие провайдера в списке не подтверждает ускорение. Смотри число исполнявшихся узлов в `active_nodes` и план Core ML в журнале. Это измерение одного блока, время обработки целой песни будет другим.
+
+Для проверки интерфейса останови другие копии NaBis и запусти `NABIS_HOME="$(mktemp -d)" dist/NaBis.app/Contents/MacOS/NaBis --self-test`. Проверка выводит `NABIS_STARTUP` и `NABIS_GUI_OK` при успешном прогреве, проверяет готовность звуков и разметку окна. Отдельно проверь первый клик свежего запуска на локальной записи, изменение размера и сворачивание.
 
 ## Android и Android TV
 
@@ -56,6 +67,7 @@ node tests/startup.cjs
 node tests/ready.cjs
 node tests/window.cjs
 node tests/listen.cjs
+node tests/paired.cjs
 node tests/limiter.cjs
 javac -encoding UTF-8 -d build/classes android/src/Timeline.java android/TestTimeline.java
 java -ea -cp build/classes io.github.ilyatsyganov.nabis.TestTimeline

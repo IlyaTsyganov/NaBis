@@ -14,6 +14,7 @@ import external
 import identify
 import lyric_sources
 import lyrics
+import music_stream
 import videos
 from audio_engine import LIMIT, SR, UserError
 
@@ -103,10 +104,13 @@ def studio_source(work, item, fallback, report, notes):
         seen.add(key)
         report(6, "Получаю аудиорелиз · " + catalog.SERVICES[key[0]])
         try:
-            path = catalog.download(candidate, work, "original" + str(len(seen)))
+            path = catalog.download(candidate, work, "original" + str(len(seen)),
+                                    on_status=lambda text: report(6, text))
             mix = decode_original(path, work, candidate)
+        except (music_stream.AccessDenied, music_stream.LinkGone):
+            raise
         except UserError as exc:
-            errors.append(str(exc))
+            errors.append(exc)
             continue
         if candidate is not item:
             source = catalog.SERVICES[key[0]]
@@ -119,7 +123,7 @@ def studio_source(work, item, fallback, report, notes):
                 notes.append("Первый источник недоступен. Подобрана другая публикация · " + source + ".")
         return path, mix, candidate
     if errors and not selected_video:
-        raise UserError(errors[0])
+        raise errors[0]
     raise UserError(
         "Не удалось получить полную студийную запись. Уточни исполнителя и название "
         "или добавь аудиофайл через «Свой файл»."
@@ -255,7 +259,8 @@ def prepare(work, dest, item, files, options, report):
                     continue
                 report(15, "Сверяю ритм и длительность минуса")
                 try:
-                    src = catalog.download(candidate, work, "option" + str(n))
+                    src = catalog.download(candidate, work, "option" + str(n),
+                                           on_status=lambda text: report(15, text))
                     candidate_pcm = audio.decode(src, work, "back" + str(n))
                     if abs(len(candidate_pcm) / SR - duration) > 6:
                         continue
@@ -374,6 +379,7 @@ def prepare(work, dest, item, files, options, report):
         "separator": model_name if separated or vocal else "",
         "vocal": vocal,
         "timing": label,
+        "timing_revision": lyrics.TIMING_REVISION if audio.DESKTOP_MODELS else 0,
         "lyrics_source": origin.split(" · ")[0] if words_task and origin and label.startswith(origin) else "",
         "lines": lines,
         "notes": notes,

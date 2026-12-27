@@ -13,7 +13,7 @@ window.EncoreSound = (() => {
     } catch { /* Missing UI audio must not block karaoke. */ }
   }
   try {
-    context = window.NaBisWindows.audioContext();
+    context = window.NaBisDesktop.audioContext();
     output = context.createGain();
     output.connect(context.destination);
     const volume = () => { output.gain.value = player.muted ? 0 : player.volume; };
@@ -64,7 +64,8 @@ window.EncoreSound = (() => {
       if (start + duration >= stopAt) return;
       stopAt = start + duration;
       if (!source) return;
-      gain.gain.cancelAndHoldAtTime(now);
+      if (gain.gain.cancelAndHoldAtTime) gain.gain.cancelAndHoldAtTime(now);
+      else gain.gain.cancelScheduledValues(now);
       gain.gain.setValueAtTime(gain.gain.value, start);
       gain.gain.linearRampToValueAtTime(0, stopAt);
       source.stop(stopAt);
@@ -109,5 +110,5 @@ window.EncoreSound = (() => {
     if (e.target === held?.button) clear();
   });
   window.addEventListener('blur', clear);
-  return {ambience, release, ready};
+  return {ambience, release, ready, get decoded() { return Object.keys(clips).length; }};
 })();

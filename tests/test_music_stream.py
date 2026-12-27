@@ -6,13 +6,13 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from unittest.mock import call, patch
 
 import requests
 from starlette.requests import Request
 import catalog
 import music_stream as music
+import prepare
 import server
 from audio_engine import UserError
 
@@ -54,10 +54,12 @@ class MemoryHTTP:
             return self.redirects.pop(0)
         if self.failure is not None:
             return self.failure
-        selected = kw["params"].get("range") or parse_qs(urlsplit(url).query)["range"][0]
-        start, end = map(int, selected.split("-"))
+        selected = kw["headers"].get("Range")
+        if not selected:
+            return response(DATA, **{"Content-Length":str(len(DATA))})
+        start, end = map(int, selected.removeprefix("bytes=").split("-"))
         data = DATA[start:end+1]
-        return response(data, **{"Content-Length": str(len(data)), "Content-Range": f"bytes {start}-{end}/{len(DATA)}"})
+        return response(data, 206, **{"Content-Length": str(len(data)), "Content-Range": f"bytes {start}-{end}/{len(DATA)}"})
 
 
 def request(method="GET", byte_range=None, host="127.0.0.1"):
@@ -71,9 +73,185 @@ async def body(reply):
 
 class MusicStream(unittest.TestCase):
     def setUp(self):
+        pause = patch("music_stream.time.sleep")
+        self.sleep = pause.start()
+        self.addCleanup(pause.stop)
         self.http = MemoryHTTP()
         self.client = music.MusicClient()
-        self.client._threads.http = self.http
+        self.client.http = lambda: self.http  # StreamingResponse also runs in worker threads.
+
+    def test_first_wait_only_at_open_never_on_seek_or_refresh(self):
+        def before_metadata(delay):
+            self.assertEqual(self.http.posts, [])
+            self.assertEqual(self.http.ranges, [])
+        self.sleep.side_effect = before_metadata
+        with (patch("music_stream.client", self.client), patch.dict(server.listening, {}, clear=True),
+              patch("music_stream.random.uniform", return_value=0.37286) as rand):
+            with self.assertRaises(UserError):
+                server.listen(request("POST"), {"videoId":"invalid"})
+            self.sleep.assert_not_called()
+            info = server.listen(request("POST"), {"videoId":KEY})
+            token = info["url"].split("/")[-1]
+            for start in (0, 1048576, 32768):
+                reply = server.listen_audio(request(byte_range=f"bytes={start}-{start+47}"), token)
+                self.assertEqual(asyncio.run(body(reply)), DATA[start:start+48])
+            expired = replace(self.client.resolve(KEY), expires=time.monotonic()-1)
+            self.assertEqual(b"".join(self.client.read(expired, 1, 10)), DATA[1:11])
+            rand.assert_called_once_with(0, 2)
+            self.sleep.assert_called_once_with(0.37286)
+
+    def test_two_independent_waits_on_temporary_session_and_source_errors(self):
+        session = response(b'{"responseContext":{"visitorData":"guest"}}')
+        ok = response(json.dumps(player()).encode())
+        notices = []
+        replies = [requests.Timeout(), session, response(status=502), ok]
+        item = {"artist":"Artist", "title":"Title", "service":"yt", "key":KEY}
+        with (tempfile.TemporaryDirectory() as tmp, patch("music_stream.client", self.client),
+              patch.object(self.http, "post", side_effect=replies) as post,
+              patch("music_stream.random.uniform", side_effect=[0.4725, 4.718, 1.25]) as rand,
+              patch("prepare.decode_original", return_value=None)):
+            path, _, _ = prepare.studio_source(Path(tmp), item, False,
+                                                lambda p, msg: notices.append((p, msg)), [])
+            self.assertEqual(path.read_bytes(), DATA)
+        self.assertEqual(post.call_count, 4)
+        self.assertEqual(rand.call_args_list, [call(0, 2), call(1, 5), call(1, 5)])
+        self.assertEqual(self.sleep.call_args_list, [call(0.4725), call(4.718), call(1.25)])
+        self.assertIn((6, "Временный сбой YouTube Music. Повтор 1 из 2 через 4,72 с."), notices)
+        self.assertIn((6, "Временный сбой YouTube Music. Повтор 2 из 2 через 1,25 с."), notices)
+
+    def test_transient_disconnect_at_one_mib_repeats_only_incomplete_window(self):
+        stream = self.client.resolve(KEY)
+        def interrupted(_):
+            yield DATA[1048576:1048626]
+            raise requests.ConnectionError()
+        original = self.http.get
+        def get(url, **kw):
+            reply = original(url, **kw)
+            if len(self.http.ranges) == 5:
+                reply.iter_content = interrupted
+            return reply
+        with patch.object(self.http, "get", get):
+            self.assertEqual(b"".join(self.client.read(stream)), DATA)
+        self.sleep.assert_called_once()
+        ranges = [kw["headers"]["Range"] for _, kw in self.http.ranges]
+        self.assertEqual(ranges[4:6], ["bytes=1048576-1310719"] * 2)
+        self.assertEqual(len(ranges), 11)
+        self.assertEqual(len(self.http.posts), 2)
+
+    def test_recovered_metadata_does_not_use_up_retries_at_one_mib(self):
+        self.client._visitor = "guest"
+        replies = [requests.Timeout(), requests.Timeout(), response(json.dumps(player()).encode())]
+        original = self.http.get
+        def get(url, **kw):
+            result = original(url, **kw)
+            if len(self.http.ranges) == 5:
+                raise requests.ConnectionError()
+            return result
+        with (tempfile.TemporaryDirectory() as tmp, patch("music_stream.random.uniform", side_effect=[1.8, 3, 3, 3]),
+              patch.object(self.http, "post", side_effect=replies), patch.object(self.http, "get", get)):
+            path = self.client.download(KEY, Path(tmp), "resumed")
+            self.assertEqual(path.read_bytes(), DATA)
+        self.assertEqual(self.sleep.call_args_list, [call(1.8), call(3), call(3), call(3)])
+        self.assertEqual(len(self.http.ranges), 11)
+
+    def test_distinct_failures_have_separate_retries_but_wait_time_is_bounded(self):
+        stream = self.client.resolve(KEY)
+        original = self.http.get
+        def get(url, **kw):
+            result = original(url, **kw)
+            return response(status=503) if len(self.http.ranges) % 2 else result
+        with (patch.object(self.http, "get", get), patch("music_stream.random.uniform", return_value=5),
+              self.assertRaises(music.StreamError) as err):
+            list(self.client.read(stream))
+        self.assertEqual(self.sleep.call_args_list, [call(5)] * 3)
+        self.assertEqual(err.exception.facts["retry_wait_ms"], 15000)
+        self.assertEqual(err.exception.facts["received"], 3 * music.WINDOW)
+        self.assertEqual(len(self.http.ranges), 7)
+
+    def test_repeated_failure_at_same_offset_stops_and_logs_only_safe_counters(self):
+        from playback_log import describe
+        self.client._visitor = "guest"
+        self.http.failure = response(status=503)
+        with (tempfile.TemporaryDirectory() as tmp, patch("music_stream.random.uniform", side_effect=[0.127, 2.347, 4.121, 1.02]),
+              patch.object(self.http, "post", side_effect=[requests.Timeout("secret"), response(json.dumps(player()).encode())])):
+            with self.assertRaises(music.StreamError) as err:
+                self.client.download(KEY, Path(tmp), "broken")
+            self.assertFalse(list(Path(tmp).iterdir()))
+        self.assertEqual(self.sleep.call_args_list, [call(0.127), call(2.347), call(4.121), call(1.02)])
+        self.assertEqual(len(self.http.ranges), 3)
+        line = describe(err.exception, "sing")
+        self.assertIn("reason=HTTP_503", line)
+        self.assertIn("initial_wait_ms=127 | retries=3 | retry_wait_ms=7488", line)
+        self.assertNotIn("secret", line)
+        self.assertNotIn("googlevideo", line)
+
+    def test_short_retry_after_is_a_floor_and_long_or_invalid_header_stops(self):
+        stream = self.client.resolve(KEY)
+        for header in ("4", "Thu, 01 Jan 1970 00:00:04 GMT"):
+            self.http.redirects = [response(status=503, **{"Retry-After":header})]
+            with patch("music_stream.time.time", return_value=0), patch("music_stream.random.uniform", return_value=5) as rand:
+                self.assertEqual(b"".join(self.client.read(stream, 0, 19)), DATA[:20])
+                rand.assert_called_once_with(4, 5)
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(5)])
+        self.sleep.reset_mock()
+        for header in ("6", "120", "invalid"):
+            self.http.redirects = [response(status=503, **{"Retry-After":header})]
+            with self.assertRaisesRegex(music.StreamError, "503"):
+                list(self.client.read(stream, 0, 19))
+        self.sleep.assert_not_called()
+
+    def test_no_transient_retry_on_denial_rate_limit_or_invalid_data(self):
+        self.client._visitor = "guest"
+        for outcome in (response(status=401), response(status=403), response(status=429),
+                        response(status=404), response(b'invalid'), requests.exceptions.SSLError(),
+                        response(b'{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Confirm you are not a bot"}}')):
+            with patch.object(self.http, "post", side_effect=[outcome]) as post, self.assertRaises(music.StreamError):
+                self.client.resolve(KEY)
+            post.assert_called_once()
+        self.assertEqual(self.http.ranges, [])
+        self.sleep.assert_not_called()
+
+    def test_denial_after_connection_error_ends_waits_immediately(self):
+        stream = self.client.resolve(KEY)
+        self.http.redirects = [response(status=504), response(status=403)]
+        with self.assertRaises(music.AccessDenied) as err:
+            list(self.client.read(stream))
+        self.assertEqual(err.exception.facts["retries"], 1)
+        self.sleep.assert_called_once()
+        self.assertEqual(len(self.http.ranges), 2)
+
+    def test_cancellation_during_delay_prevents_new_request(self):
+        def notify(msg):
+            if self.sleep.call_count == 2:
+                raise UserError("Подготовка отменена.")
+        self.http.failure = response(status=500)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(UserError, "отменена"):
+                self.client.download(KEY, Path(tmp), "cancelled", on_status=notify)
+            self.assertFalse(list(Path(tmp).iterdir()))
+        self.assertEqual(len(self.http.ranges), 1)
+
+    def test_cancel_during_initial_delay_avoids_all_network_io(self):
+        def cancel(msg):
+            raise UserError("Подготовка отменена.")
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(UserError, "отменена"):
+            self.client.download(KEY, Path(tmp), "cancelled", on_status=cancel)
+        self.sleep.assert_called_once()
+        self.assertEqual(self.http.posts, [])
+        self.assertEqual(self.http.ranges, [])
+
+    def test_desktop_listen_and_karaoke_use_no_embedded_player(self):
+        req = request()
+        req.scope["path"] = "/"
+        req.scope["headers"] = [(b"host", f"127.0.0.1:{server.port}".encode())]
+        async def route(req):
+            return server.page(req)
+        with patch.object(server, "DESKTOP_PLAYER", True):
+            page = asyncio.run(server.guard(req, route))
+        self.assertIn("frame-src 'none'", page.headers["Content-Security-Policy"])
+        self.assertNotIn(b"<iframe", page.body.lower())
+        self.assertIn(b"/listen.js", page.body)
+        self.assertIn(b"/main.js", page.body)
 
     def test_guest_audio_metadata_and_range_delivery(self):
         stream = self.client.resolve(KEY)
@@ -82,9 +260,94 @@ class MusicStream(unittest.TestCase):
         self.assertEqual(len(self.http.posts), 2)
         self.assertEqual(self.http.posts[1][1]["json"]["context"]["client"]["clientName"], "VISIONOS")
         self.assertEqual(self.http.ranges, [])
-        self.assertEqual(b"".join(self.client.read(stream)), DATA)
-        self.assertEqual(len(self.http.ranges), 3)
+        blocks = list(self.client.read(stream))
+        self.assertEqual(b"".join(blocks), DATA)
+        self.assertEqual(max(map(len, blocks)), 256 * 1024)
+        self.assertEqual(len(self.http.ranges), 10)
+        url, call = self.http.ranges[0]
+        self.assertEqual(url, stream.url)
+        self.assertEqual(call["headers"]["Range"], "bytes=0-262143")
+        self.assertNotIn("params", call)
+        self.assertTrue(call["stream"])
         self.assertTrue(all(not call[1]["allow_redirects"] for call in self.http.ranges))
+
+    def test_seek_across_old_boundary_keeps_the_signed_url_and_one_request(self):
+        stream = self.client.resolve(KEY)
+        start, end = 1048570, 1048586
+        self.assertEqual(b"".join(self.client.read(stream, start, end)), DATA[start:end+1])
+        self.assertEqual(len(self.http.ranges), 1)
+        url, call = self.http.ranges[0]
+        self.assertEqual(url, stream.url)
+        self.assertEqual(call["headers"]["Range"], f"bytes={start}-{end}")
+        self.assertNotIn("params", call)
+
+    def test_exact_second_range_refusal_reaches_player_and_stops_retries(self):
+        with patch("music_stream.client", self.client), patch.dict(server.listening, {}, clear=True):
+            info = server.listen(request("POST"), {"videoId":KEY})
+            token = info["url"].rsplit("/", 1)[1]
+            first = server.listen_audio(request(byte_range="bytes=0-1048575"), token)
+            self.assertEqual(asyncio.run(body(first)), DATA[:1048576])
+            self.http.failure = response(status=403)
+            second = request(byte_range="bytes=1048576-2097151")
+            with self.assertRaisesRegex(music.AccessDenied, "1048576–1310719.*HTTP 403"):
+                server.listen_audio(second, token)
+            self.assertNotIn(KEY, self.client._cache)
+            details = server.listen_status(request(), token)
+            self.assertIn("HTTP 403", details["error"])
+            self.assertNotIn("token", details["error"])
+            with self.assertRaisesRegex(UserError, "HTTP 403"):
+                server.listen_audio(second, token)
+            self.assertEqual(len(self.http.ranges), 5)
+            self.assertEqual(len(self.http.posts), 2)
+
+    def test_late_disconnect_is_reported_and_partial_download_is_removed(self):
+        def interrupted(_):
+            yield DATA[:50]
+            raise requests.ConnectionError("https://r1.googlevideo.com/?private=token")
+        normal = self.http.get
+        def get(url, **kwargs):
+            result = normal(url, **kwargs)
+            if kwargs["headers"]["Range"].startswith("bytes=1048576-"):
+                result.iter_content = interrupted
+            return result
+        self.http.get = get
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(UserError, "1048576.*прервалось") as error:
+                self.client.download(KEY, Path(temp), "partial")
+            self.assertNotIn("token", str(error.exception))
+            self.assertFalse(list(Path(temp).iterdir()))
+        with patch("music_stream.client", self.client), patch.dict(server.listening, {}, clear=True):
+            token = server.listen(request("POST"), {"videoId":KEY})["url"].split("/")[-1]
+            reply = server.listen_audio(request(), token)
+            with self.assertRaises(UserError):
+                asyncio.run(body(reply))
+            self.assertIn("1048576", server.listen_status(request(), token)["error"])
+
+    def test_content_range_must_match_for_seek(self):
+        stream = self.client.resolve(KEY)
+        for reply in [response(DATA), response(DATA[:10], 206), response(DATA[:10]),
+                      response(DATA[:10], 206, **{"Content-Range":f"bytes 0-9/{len(DATA)}"})]:
+            self.http.failure = reply
+            with self.assertRaises(UserError):
+                list(self.client.read(stream, 5, 14))
+
+    def test_refused_old_source_cannot_evict_new_metadata(self):
+        old = self.client.resolve(KEY)
+        self.http.reply["streamingData"]["adaptiveFormats"][1]["url"] += "&new=1"
+        current = self.client.resolve(KEY, fresh=True)
+        self.http.failure = response(status=403)
+        with self.assertRaises(music.AccessDenied):
+            list(self.client.read(old))
+        self.assertIs(self.client.resolve(KEY), current)
+        self.assertEqual(len(self.http.ranges), 1)
+
+    def test_music_job_exposes_local_recovery(self):
+        from queue import Queue
+        with patch.object(server, "jobs", Queue()), patch.dict(server.tasks, {}, clear=True):
+            server.start_job("sample", {"artist":"A", "title":"B", "service":"yt"}, {}, {})
+            job = server.tasks["sample"]
+            self.assertTrue(job["music"])
+            self.assertFalse(job["youtube"])
 
     def test_refusal_stops_without_another_client_or_media_request(self):
         for status in ("LOGIN_REQUIRED", "AGE_CHECK_REQUIRED", "CONTENT_CHECK_REQUIRED", "RESTRICTED", "UNPLAYABLE"):
@@ -100,10 +363,11 @@ class MusicStream(unittest.TestCase):
         self.http.redirects = [response(status=302, Location="https://r2.googlevideo.com/audio?token=other&range=12-31")]
         self.assertEqual(b"".join(self.client.read(stream, 12, 31)), DATA[12:32])
         self.assertEqual(len(self.http.ranges), 2)
-        self.assertEqual(self.http.ranges[-1][1]["params"], {})
+        self.assertEqual(self.http.ranges[-1][1]["headers"]["Range"], "bytes=12-31")
+        self.assertNotIn("params", self.http.ranges[-1][1])
         self.http.redirects = [response(status=307, Location="https://r3.googlevideo.com/audio?token=other")]
         self.assertEqual(b"".join(self.client.read(stream, 32, 63)), DATA[32:64])
-        self.assertEqual(self.http.ranges[-1][1]["params"], {"range":"32-63"})
+        self.assertEqual(self.http.ranges[-1][1]["headers"]["Range"], "bytes=32-63")
 
     def test_redirect_refusals_and_loops_stop_cleanly(self):
         stream = self.client.resolve(KEY)
@@ -143,6 +407,133 @@ class MusicStream(unittest.TestCase):
             with self.assertRaises(UserError) as error: b"".join(self.client.read(stream, 0, 9))
             self.assertNotIn("private=token", str(error.exception))
 
+    def test_cdn_errors_report_status_and_range_without_url(self):
+        stream = self.client.resolve(KEY)
+        for status in (401, 403, 429, 502):
+            with self.subTest(status=status):
+                self.http.failure = response(status=status)
+                with self.assertRaisesRegex(UserError, f"AAC, байты 42–89.*HTTP {status}") as error:
+                    b"".join(self.client.read(stream, 42, 89))
+                self.assertNotIn("googlevideo", str(error.exception))
+                self.assertNotIn("private=token", str(error.exception))
+
+    def test_gone_link_resumes_once_at_same_offset_with_same_rendition(self):
+        stream = self.client.resolve(KEY)
+        it = self.client.read(stream)
+        first = next(it)
+        self.http.redirects = [response(status=410)]
+        self.http.reply["streamingData"]["adaptiveFormats"][1]["url"] += "&new=1"
+        self.assertEqual(first + b"".join(it), DATA)
+        before, after = self.http.ranges[1:3]
+        self.assertNotEqual(before[0], after[0])
+        self.assertEqual(before[1]["headers"]["Range"], after[1]["headers"]["Range"])
+        self.assertEqual(len(self.http.posts), 3)
+
+    def test_expired_in_flight_403_resumes_at_mib_without_repeating_audio(self):
+        track = self.http.reply["streamingData"]["adaptiveFormats"][1]
+        track["url"] += "&expire=1010"
+        with patch("music_stream.time") as clock:
+            clock.monotonic.return_value = 10
+            clock.time.return_value = 1000
+            stream = self.client.resolve(KEY)
+            it = self.client.read(stream)
+            prefix = b"".join(next(it) for _ in range(4))
+            self.assertEqual(len(prefix), 1048576)
+            get = self.http.get
+            def delayed(url, **kw):
+                result = get(url, **kw)
+                clock.time.return_value = 1011  # absolute deadline passed during sleep
+                return result
+            self.http.get = delayed
+            self.http.redirects = [response(status=403)]
+            track["url"] = "https://r1.googlevideo.com/audio?expire=3000"
+            self.assertEqual(prefix + b"".join(it), DATA)
+            self.assertEqual(len(self.http.posts), 3)
+            self.assertEqual(self.http.posts[1], self.http.posts[2])
+            self.assertEqual([url for url, _ in self.http.ranges[4:6]], [stream.url, track["url"]])
+            self.assertEqual([kw["headers"]["Range"] for _, kw in self.http.ranges[4:6]],
+                             ["bytes=1048576-1310719"] * 2)
+
+    def test_in_flight_expiry_never_replays_same_url_or_changes_recording(self):
+        for case, reason in (("same", "403"), ("changed", "изменился"), ("login", "входа"),
+                             ("refused", "403"), ("gone_again", "410")):
+            with self.subTest(case=case), patch("music_stream.time") as clock:
+                clock.monotonic.return_value = 5
+                self.http.reply = player()
+                self.http.reply["streamingData"]["expiresInSeconds"] = "10"
+                stream = self.client.resolve(KEY, fresh=True)
+                self.http.reply = player("LOGIN_REQUIRED" if case == "login" else "OK")
+                track = self.http.reply["streamingData"]["adaptiveFormats"][1]
+                if case != "same":
+                    track["url"] += "&new=1"
+                if case == "changed":
+                    track["lastModified"] = "456"
+                get = self.http.get
+                def delayed(url, **kw):
+                    result = get(url, **kw)
+                    clock.monotonic.return_value = 16
+                    return result
+                self.http.redirects = [response(status=403)]
+                if case in ("refused", "gone_again"):
+                    self.http.redirects.append(response(status=403 if case == "refused" else 410))
+                before, posts = len(self.http.ranges), len(self.http.posts)
+                with patch.object(self.http, "get", delayed), self.assertRaisesRegex(UserError, reason):
+                    list(self.client.read(stream, 1048576, 1048599))
+                self.assertEqual(len(self.http.posts), posts + 1)
+                self.assertEqual(len(self.http.ranges) - before, 2 if case in ("refused", "gone_again") else 1)
+
+    def test_live_link_denial_does_not_trigger_source_search_or_renewal(self):
+        item = {"artist": "Artist", "title": "Title", "service": "yt", "key": KEY}
+        self.http.failure = response(status=403)
+        with tempfile.TemporaryDirectory() as temp, patch("music_stream.client", self.client), \
+                patch("catalog.search") as search, patch("music_stream.time") as clock:
+            clock.monotonic.return_value = 1
+            with self.assertRaisesRegex(music.AccessDenied, "403.*3600 с"):
+                prepare.studio_source(Path(temp), item, True, lambda *_: None, [])
+            search.assert_not_called()
+            self.assertEqual(len(self.http.ranges), 1)
+            self.assertEqual(len(self.http.posts), 2)
+            self.assertFalse(list(Path(temp).iterdir()))
+
+    def test_cached_link_obeys_absolute_expiry_after_sleep(self):
+        track = self.http.reply["streamingData"]["adaptiveFormats"][1]
+        track["url"] += "&expire=1100"
+        with patch("music_stream.time") as clock:
+            clock.monotonic.return_value = 1
+            clock.time.return_value = 1000
+            before = self.client.resolve(KEY)
+            clock.time.return_value = 1069
+            self.assertIs(self.client.resolve(KEY), before)
+            clock.time.return_value = 1070
+            track["url"] = "https://r1.googlevideo.com/audio?expire=3000"
+            self.assertEqual(self.client.resolve(KEY).url, track["url"])
+            self.assertEqual(len(self.http.posts), 3)
+
+    def test_renewal_cannot_override_login_decision_or_replay_gone_url(self):
+        for status in ("OK", "LOGIN_REQUIRED"):
+            self.http.reply = player()
+            stream = self.client.resolve(KEY, fresh=True)
+            self.http.reply = player(status)
+            self.http.failure = response(status=410)
+            before = len(self.http.ranges)
+            with self.assertRaisesRegex(UserError, "входа" if status != "OK" else "410"):
+                list(self.client.read(stream))
+            self.assertEqual(len(self.http.ranges), before + 1)
+
+    def test_long_pause_renews_before_requesting_next_window(self):
+        track = self.http.reply["streamingData"]["adaptiveFormats"][1]
+        track["url"] += "&expire=1050"
+        with patch("music_stream.time.time", return_value=1000), patch("music_stream.time.monotonic", return_value=10):
+            stream = self.client.resolve(KEY)
+            self.assertEqual(stream.expires, 60)
+            it = self.client.read(stream)
+            first = next(it)
+        track["url"] = "https://r1.googlevideo.com/audio?expire=3000"
+        with patch("music_stream.time.time", return_value=1070), patch("music_stream.time.monotonic", return_value=80):
+            self.assertEqual(first + b"".join(it), DATA)
+        self.assertEqual(self.http.ranges[1][0], track["url"])
+        self.assertEqual(self.http.ranges[1][1]["headers"]["Range"], "bytes=262144-524287")
+
     def test_expired_stream_refresh_keeps_the_same_audio(self):
         stream = replace(self.client.resolve(KEY), expires=time.monotonic() - 1)
         self.assertEqual(b"".join(self.client.read(stream, 12, 31)), DATA[12:32])
@@ -178,5 +569,155 @@ class MusicStream(unittest.TestCase):
             self.assertIn("отказал", server.listen_status(request(), token)["error"])
             with self.assertRaises(UserError): server.listen(request("POST", host="192.168.1.5"), {"videoId":KEY})
 
+
+    def test_explicit_login_source_distinct_from_media_403(self):
+        for status in ("LOGIN_REQUIRED", "RESTRICTED", "private=token", ["untrusted"]):
+            self.http.reply = player(status)
+            req = request("POST")
+            req.scope["path"] = "/api/listen"
+            with patch("music_stream.client", self.client), self.assertRaises(music.AccessDenied) as err:
+                server.listen(req, {"videoId": KEY})
+            data = json.loads(asyncio.run(server.bad(req, err.exception)).body)
+            reason = status if status in ("LOGIN_REQUIRED", "RESTRICTED") else "PLAYABILITY_UNKNOWN"
+            self.assertIn(f"stage=source | reason={reason} | action=listen", data["diagnostic"])
+            self.assertEqual(data["loginRequired"], reason == "LOGIN_REQUIRED")
+            self.assertNotIn("private", data["diagnostic"])
+            self.assertNotIn(KEY, data["diagnostic"])
+            self.assertEqual(self.http.ranges, [])
+
+    def test_login_hints_are_specific_and_never_include_the_raw_prompt(self):
+        from playback_log import describe
+        for prompt, expected in (("Sign in to confirm you’re not a bot", "HUMAN_CHECK"),
+                                 ("Sign in to confirm your age", "AGE_CHECK_REQUIRED"),
+                                 ("This video is private", "PRIVATE"),
+                                 ("Sign in", None)):
+            self.http.reply = player("LOGIN_REQUIRED")
+            self.http.reply["playabilityStatus"]["reason"] = prompt + " https://example.org/?secret"
+            with self.assertRaises(music.AccessDenied) as error:
+                self.client.resolve(KEY)
+            self.assertEqual(error.exception.facts.get("hint"), expected)
+            line = describe(error.exception, "listen")
+            self.assertNotIn("secret", line + str(error.exception))
+            if expected:
+                self.assertIn("hint=" + expected, line)
+            else:
+                self.assertNotIn("hint=", line)
+            self.assertEqual(self.http.ranges, [])
+
+    def test_duration_discrepancy_only_saved_once_on_host_without_track_details(self):
+        from playback_log import PlaybackLog
+        log = PlaybackLog()
+        self.http.reply["videoDetails"]["lengthSeconds"] = "201"
+        self.http.reply["streamingData"]["adaptiveFormats"][1]["approxDurationMs"] = "200979"
+        with tempfile.TemporaryDirectory() as temp, patch.object(server, "playback_log", log), \
+                patch("music_stream.client", self.client), patch.dict(server.listening, {}, clear=True):
+            log.path = Path(temp, "playback.log")
+            info = server.listen(request("POST"), {"videoId": KEY})
+            self.assertEqual(info["duration"], 200.979)
+            self.assertEqual(info["trackSeconds"], 201)
+            token = info["statusUrl"].split("/")[-1]
+            body = dict(native=400, catalog=201, shown=201, title="private")
+            with self.assertRaises(UserError):
+                server.listen_duration(request("POST", host="192.0.2.11"), token, body)
+            for bad in ("private", -1, 100000000, 202):
+                server.listen_duration(request("POST"), token, dict(body, native=bad))
+            self.assertFalse(log.path.exists())
+            for _ in range(2):
+                server.listen_duration(request("POST"), token, body)
+            report = log.path.read_text()
+            self.assertEqual(len(report.splitlines()), 1)
+            self.assertIn("stage=timing | reason=DURATION_MISMATCH", report)
+            self.assertIn("media_s=400 | catalog_s=201 | audio_s=201 | track_s=201 | shown_s=201", report)
+            for secret in (KEY, token, "private", "https"):
+                self.assertNotIn(secret, report)
+            self.assertEqual(server.listen_status(request(), token), {"error": ""})
+            self.assertEqual(self.http.ranges, [])
+
+    def test_restricted_json_hint_is_allowlisted_and_never_guessed(self):
+        from playback_log import describe
+        for hint in ("LOGIN_REQUIRED", "PERMISSION_DENIED", "secret", None):
+            raw = json.dumps({"error": {"status": hint, "message": "secret cookie"}}).encode()
+            self.http.failure = response(raw, 403, **{"Content-Type": "application/json; charset=utf-8",
+                                                       "Content-Length": str(len(raw))})
+            stream = self.client.resolve(KEY)
+            self.http.redirects = [response(status=302, Location="https://r2.googlevideo.com/audio?token=secret")]
+            with self.assertRaises(music.AccessDenied) as err:
+                list(self.client.read(stream, 1048576, 1048586))
+            line = describe(err.exception, "listen")
+            self.assertIn("stage=delivery | reason=HTTP_403", line)
+            self.assertIn("redirects=1", line)
+            self.assertNotRegex(line, "secret|token|googlevideo|cookie|TEST0000001")
+            if hint in ("LOGIN_REQUIRED", "PERMISSION_DENIED"):
+                self.assertIn("hint=" + hint, line)
+            else:
+                self.assertNotIn("hint=", line)
+                self.assertNotIn("LOGIN_REQUIRED", line)
+
+    def test_bounded_private_log_and_late_error(self):
+        from playback_log import PlaybackLog
+        log = PlaybackLog()
+        with tempfile.TemporaryDirectory() as temp, patch.object(server, "playback_log", log), \
+                patch("music_stream.client", self.client), patch.dict(server.listening, {}, clear=True):
+            log.path = Path(temp, "playback.log")
+            token = server.listen(request("POST"), {"videoId":KEY})["url"].split("/")[-1]
+            reply = server.listen_audio(request(), token)
+            self.http.failure = response(status=403)
+            with self.assertRaises(music.AccessDenied):
+                asyncio.run(body(reply))
+            report = server.listen_status(request(), token)["diagnostic"]
+            self.assertEqual(log.path.read_text().strip(), report)
+            self.assertIn("range=262144-524287 | received=262144", report)
+            self.assertNotRegex(report, "LOGIN_REQUIRED|token|https|TEST0000001")
+            self.assertRaises(UserError, server.listen_audio, request(), token)
+            self.assertEqual(len(log.path.read_text().splitlines()), 1)
+            for _ in range(25):
+                log.record(music.StreamError("secret", reason="NO_AAC"), "sing")
+            self.assertEqual(len(log.path.read_text().splitlines()), 20)
+            self.assertNotIn("secret", log.path.read_text())
+            self.assertNotIn(report, log.path.read_text())
+            log.path = Path(temp, "missing", "no.log")
+            self.assertIn("NO_AAC", log.record(music.StreamError("", reason="NO_AAC"), "sing"))
+
+    def test_denial_at_mib_and_explicit_login_on_renewal_are_separate(self):
+        from playback_log import describe
+        stream = self.client.resolve(KEY)
+        it = self.client.read(stream)
+        for _ in range(4):
+            next(it)
+        self.http.failure = response(status=403)
+        with self.assertRaises(music.AccessDenied) as err:
+            next(it)
+        line = describe(err.exception, "sing")
+        self.assertIn("range=1048576-1310719 | received=1048576", line)
+        self.assertIn("source=OK", line)
+        self.assertNotIn("LOGIN_REQUIRED", line)
+        self.http.failure = response(status=410)
+        self.http.reply = player("LOGIN_REQUIRED")
+        with self.assertRaises(music.AccessDenied) as err:
+            list(self.client.read(stream, 1048576))
+        line = describe(err.exception, "listen")
+        self.assertIn("stage=source | reason=LOGIN_REQUIRED", line)
+        self.assertIn("renewal=HTTP_410", line)
+        self.assertNotIn("source=OK", line)
+
+    def test_failed_sing_has_local_diagnostic_only(self):
+        from unittest.mock import Mock
+        job = {"id": "test", "state": "pending", "music": True}
+        item = {"service":"yt", "key":KEY, "title":"Title", "artist":"Artist"}
+        queue = Mock()
+        queue.get.side_effect = [(job, item, {}, {"fallback":False}), StopIteration]
+        with tempfile.TemporaryDirectory() as temp, patch.object(server, "jobs", queue), \
+                patch.dict(server.tasks, {"test":job}, clear=True), patch("music_stream.client", self.client), \
+                patch.object(server, "TEMP", Path(temp)), patch.object(server, "STORE", server.Storage(Path(temp))):
+            server.STORE.open()
+            (server.TEMP / job["id"]).mkdir()
+            self.http.failure = response(status=403)
+            with self.assertRaises(StopIteration):
+                server.worker()
+            self.assertEqual(job["state"], "error", job)
+            line = server.poll({}, request())["jobs"][0]["diagnostic"]
+            self.assertIn("stage=delivery | reason=HTTP_403 | action=sing", line)
+            self.assertNotIn("diagnostic", server.poll({}, request(host="192.0.2.1"))["jobs"][0])
+            self.assertEqual(job["diagnostic"], line)
 
 if __name__ == "__main__": unittest.main()

@@ -222,7 +222,7 @@ window.Encore = (() => {
     get('small').textContent = model || '';
     progress(0, 'Готовим сцену');
     const leave = callback => {
-      if (s !== session || s.releasing || !callback) return;
+      if (s !== session || (s.releasing && !s.compact) || !callback) return;
       close(s.id);
       callback();
     };
@@ -366,6 +366,8 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     const exit=s.releasing?(reduced.matches||s.instant)?1:unit((now-s.ending)/OUT):0;
     if(s.releasing && (s.instant||reduced.matches||now>=s.ending) && !s.fadeStarted){
       s.fadeStarted=true;
+      s.onCovered?.();
+      if(session!==s)return;
       s.fadeSound?.(0,(s.instant||reduced.matches) ? .06 : EncoreTurn.departure);
     }
     if(exit===1){
@@ -454,14 +456,15 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     return s;
   }
   function begin(info={}){return create(info).id}
-  function reveal(id){
+  function reveal(id,onCovered){
     if(id!=null&&session?.id!==id)return Promise.resolve(false);
-    if(!session)return Promise.resolve(true);
+    if(!session){onCovered?.();return Promise.resolve(true)}
     const s=session;
     if(s.promise)return s.promise;
     progress(100,'Можно петь');
     s.promise=new Promise(resolve=>s.resolve=resolve);
     s.releasing=true;
+    s.onCovered=onCovered;
     const clock=s.clock.value;
     s.instant=reduced.matches||document.hidden;
     s.ending=s.instant?clock:Math.max(clock,IN);
@@ -479,8 +482,12 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
   const warmup={prepared:0,fallback:false};
   prepareSurfaces();
   const graphics=reduced.matches?Promise.resolve({prepared:0,reduced:true}):window.OrbitStudio.prewarm(looks);
-  const fonts=document.fonts?document.fonts.load('600 16px Manrope').catch(()=>[]):Promise.resolve();
-  const ready=Promise.all([graphics,fonts,window.EncoreSound?.ready]).then(([status])=>{
+  const fonts=document.fonts?document.fonts.load('600 16px Manrope').catch(()=>[]):Promise.resolve([]);
+  const audio=Promise.all(Object.values(window.NaBisDesktop?.prepareAudio?.() ?? {}));
+  const ready=Promise.all([graphics,fonts,window.EncoreSound?.ready,audio]).then(([status,faces,,modules])=>{
+    warmup.sounds=window.EncoreSound?.decoded ?? 0;
+    warmup.worklets=modules.filter(Boolean).length;
+    warmup.fonts=faces.length;
     Object.assign(warmup,status);return warmup;
   });
   return {begin,progress,reveal,close,ready,warmup,active:id=>session?.id===id};

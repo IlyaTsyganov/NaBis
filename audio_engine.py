@@ -23,9 +23,10 @@ MODELS = Path(os.environ.get("NABIS_MODELS", _local_models if _local_models.is_d
                              else Path.home() / ".nabis" / "models"))
 MDX = "UVR-MDX-NET-Inst_HQ_5.onnx"
 KIM = "Kim_Vocal_2.onnx"
-DEFAULT_SEPARATOR = "kim" if os.name == "nt" else "mdx"
+DESKTOP_MODELS = sys.platform in ("win32", "darwin")
+DEFAULT_SEPARATOR = "kim" if DESKTOP_MODELS else "mdx"
 SEPARATORS = ({"fast": "URKTV Fast V2", "kim": "Kim Vocal 2", "mel": "Mel-Band RoFormer"}
-              if os.name == "nt" else {"mdx": "MDX-Net"})
+              if DESKTOP_MODELS else {"mdx": "MDX-Net"})
 RU_CTC = "ru-golos.onnx"
 FILES = {
     KIM: "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b",
@@ -256,6 +257,11 @@ def _separator_worker():
     bundled = root / "separate.py"
     if bundled.is_file():
         return bundled
+    if sys.platform == "darwin" and os.getenv("NABIS_SEPARATOR_ASSETS"):
+        installed = Path(os.environ["NABIS_SEPARATOR_ASSETS"]).resolve() / "separate.py"
+        if not installed.is_file():
+            raise UserError("Не найден обработчик разделения. Повтори установку «На бис».")
+        return installed
     staged = root / "dist/NabyTune-Karaoke-Models/app/separate.py"
     if (root / "NabyTune-Karaoke/separate.py").is_file() and staged.is_file():
         return staged
@@ -361,7 +367,7 @@ def separate(mix, directory, progress, *, separator=None):
             raise UserError("Эта модель не установлена. Выбери Kim Vocal 2 или обнови сборку.")
     import onnxruntime as rt
 
-    # Kim predicts vocals on Windows. Other platforms use MDX for the backing.
+    # Kim predicts vocals. MDX predicts the backing.
     predict_voice = key == "kim"
     if predict_voice:
         filename, n, bins, gain = KIM, 7680, 3072, 1.009

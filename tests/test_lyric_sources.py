@@ -168,7 +168,7 @@ class Providers(unittest.TestCase):
     def test_kugou_verifies_both_responses_and_filters_credits(self):
         record = dict(singername=ARTIST, songname=TITLE, duration=100, hash="record")
         hit = dict(singer=ARTIST, song=TITLE, duration=100000, id="42", accesskey="reference")
-        content = base64.b64encode(("[00:00.00]作词：作者\n" + TIMED).encode()).decode()
+        content = base64.b64encode(("[00:00.00]作词：作者\n[00:00.50]Composed by：Автор\n" + TIMED).encode()).decode()
         with patch("lyric_providers._json", side_effect=[
             dict(data=dict(info=[dict(record, hash="other", singername="Три дома"), record])),
             dict(candidates=[dict(hit, id="bad", duration=140000), dict(hit, song="Другой"), hit]),
@@ -180,6 +180,12 @@ class Providers(unittest.TestCase):
 
 
 class Selection(unittest.TestCase):
+    def test_old_kugou_provider_credit_not_sung_or_retimed(self):
+        credit = [["Composed", .1, .2], ["by：Имя", .2, .4], ["Фамилия", .4, .6]]
+        line = [["Начало", .6, 2.1], ["строки", 2.1, 3.4]]
+        self.assertEqual(lyrics.without_kugou_credits([credit, line]), [line])
+        self.assertEqual(lyrics.without_kugou_credits([line, credit]), [line, credit])
+
     def test_copies_do_not_outvote_different_texts_or_change_word_times(self):
         base = "[00:02.000]Один два <00:02.350>Тра, четыре пять шесть семь"
         copies = [base.replace("02.000", f"02.{i:03d}") for i in range(10)]
