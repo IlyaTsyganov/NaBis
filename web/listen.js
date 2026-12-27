@@ -206,7 +206,7 @@ window.NaBisListen = (() => {
     session.onClose?.();
   }
 
-  function open({videoId, title, artist, catalogSeconds, saved, onSing, onClose, onFile}) {
+  function open({videoId, title, artist, cover, catalogSeconds, saved, onSing, onClose, onFile}) {
     if (typeof videoId !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(videoId))
       throw new Error('В этой записи нет идентификатора YouTube Music.');
     const trigger = document.activeElement;
@@ -226,7 +226,9 @@ window.NaBisListen = (() => {
     const media = element('div', 'listen-media');
     const record = element('div', 'listen-record');
     record.setAttribute('aria-hidden', 'true');
-    record.append(element('span', 'listen-record-label', 'на бис'));
+    const label = element('span', 'listen-record-label', 'на бис');
+    if (cover && window.NaBisDesk) label.insertAdjacentHTML('beforeend', window.NaBisDesk.image({cover}));
+    record.append(label);
     const status = element('p', 'listen-status', 'Подключаюсь к YouTube Music…');
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');

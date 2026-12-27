@@ -170,7 +170,7 @@ window.NaBisDesk = (() => {
   }
 
   function metadata(s) {
-    return {id:s.id,title:s.title,artist:s.artist||'',duration:s.duration};
+    return {id:s.id,title:s.title,artist:s.artist||'',duration:s.duration,cover:s.cover};
   }
   function favoriteButton(s) {
     const yes = favorites.has(key(s));
@@ -210,10 +210,19 @@ window.NaBisDesk = (() => {
     queries=[q,...queries.filter(item=>item.toLowerCase()!==q.toLowerCase())].slice(0,40);
     pref.set('queries',queries);
   }
+  // Keep the illustrated sleeve under each thumbnail, including on errors.
+  document.body.addEventListener('load', e => {
+    if (e.target.classList?.contains('albumCover')) e.target.classList.add('loaded');
+  }, true);
+  function image(s) {
+    return /^(?:[a-f0-9]{20}|[a-f0-9]{32})$/.test(s.cover || '')
+      ? `<img class="albumCover" loading="lazy" decoding="async" draggable="false" alt="" src="/covers/${s.cover}">`
+      : '';
+  }
   function tiles(s) {
     let n=0;
     for(const c of key(s)) n=(31*n+c.charCodeAt(0))>>>0;
-    return `<i class="artwork art${n%10}" aria-hidden="true"></i>`;
+    return `<i class="artwork art${n%10}" aria-hidden="true">${image(s)}</i>`;
   }
   function songRow(s,available=true) {
     const id=esc(s.id), title=esc(s.title);
@@ -259,7 +268,7 @@ window.NaBisDesk = (() => {
       return songRow(track?{...track,at:item.at}:item,!!track);
     }).join(''));
   }
-  return {sync, libraryRows, tiles, favoriteButton, searched, viewSetting, setPresentation};
+  return {sync, libraryRows, tiles, image, favoriteButton, searched, viewSetting, setPresentation};
 })();
 // The first local poll may have finished before this script loaded.
 if (live) render();

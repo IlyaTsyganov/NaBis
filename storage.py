@@ -9,6 +9,7 @@ import shutil
 import stat
 from pathlib import Path
 
+import album_art
 import prepare
 import psutil
 from audio_engine import UserError
@@ -118,6 +119,9 @@ class Storage:
                     os.link(source / name, staging / name)
                 except OSError:
                     shutil.copyfile(source / name, staging / name)
+            cover = album_art.read(source)
+            if cover:
+                album_art.save(staging, cover)
             prepare.save(kept, staging)
             if final.exists():
                 raise FileExistsError(final)

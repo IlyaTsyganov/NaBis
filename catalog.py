@@ -13,6 +13,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import requests
+
+import album_art
 import lyric_sources
 from audio_engine import LIMIT, UserError, ffmpeg
 
@@ -157,9 +159,13 @@ def youtube(query, video=False, *, client=None):
             or not re.fullmatch(r"[\w-]{11}", vid or "")
         ):
             continue
+        cover = album_art.thumbnail(item.get("thumbnails")) if not video else ""
+        album_id = (item.get("album") or {}).get("id")
         yield {
             "key": vid,
             "service": "yt",
+            **({"cover_url": cover} if cover else {}),
+            **({"album_id": album_id} if album_id and not video else {}),
             "title": item["title"],
             "artist": ", ".join(names),
             "artists": names,
@@ -185,7 +191,7 @@ def soundcloud(query):
         }
     ) as dl:
         # yt-dlp otherwise makes a separate HTTP HEAD request for *every*
-        # cover image. We never use thumbnails. Only modify this one instance.
+        # SoundCloud cover image. Only modify this one instance.
         searcher = dl.get_info_extractor("SoundcloudSearch")
         if hasattr(searcher, "_extract_thumbnails"):
             searcher._extract_thumbnails = lambda info: []

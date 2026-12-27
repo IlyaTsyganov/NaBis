@@ -93,7 +93,13 @@ body[data-layout] :is(#collection,#lineup) small {color:var(--soft);font-size:13
 .queryRow svg {color:var(--soft)}
 body[data-layout] main footer {color:var(--soft);border-color:var(--rule)}
 body[data-layout] #connectState {color:var(--soft)}
-/* Original sleeves. Their palette and design stay with the song across views. */
+/* Keep the same placeholder in every view until the release image loads. */
+.albumCover {position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:cover;opacity:0;pointer-events:none}
+.albumCover.loaded {opacity:1}
+@media(prefers-reduced-motion:no-preference) {
+  .albumCover {transition:opacity .18s ease-out}
+}
+.hint>i:first-child,.listen-record-label {position:relative;overflow:hidden;isolation:isolate}
 .artwork {width:41px;height:41px;position:relative;overflow:hidden;border-radius:9px;flex:none;isolation:isolate;background:#777}
 .coverPlay .artwork {position:absolute;inset:0;z-index:-1;width:100%;height:100%;border-radius:inherit}
 .artwork::before,.artwork::after {content:"";position:absolute;inset:0}
@@ -219,13 +225,13 @@ body[data-layout] #historyTabs button {white-space:nowrap}
   body [data-presentation="grid"] #library .track .refind {grid-column:1/-1}
   body [data-presentation="grid"] #library .track .favorite {width:32px;height:32px;top:7px;right:7px}
   body[data-layout] #matches .track {flex-wrap:wrap}
-  body[data-layout] #matches .artwork {display:none}
+  body[data-layout] #matches .artwork {width:42px;height:42px}
   body[data-layout] #search .tools #sites {margin-left:0}
   body[data-layout] .tools>.source {padding:7px 8px}
-  body[data-layout] #matches .track .stretch {flex:1 0 100%}
+  body[data-layout] #matches .track .stretch {flex:1 0 calc(100% - 60px)}
 }
 
-/* The video preview has its own dock. Keep browsing in the remaining width. */
+/* Keep browsing in the remaining width alongside the listening controls. */
 body[data-layout].listen-open .hero {grid-template-columns:1fr}
 body[data-layout].listen-open .hero .heroArt {display:none}
 @media(min-width:1150px) and (min-height:630px) {
@@ -235,8 +241,7 @@ body[data-layout].listen-open .hero .heroArt {display:none}
   body[data-layout].listen-open #deskNav {order:4;flex-wrap:wrap}
   body[data-layout].listen-open #controls .sub {font-size:0;gap:0}
   body[data-layout].listen-open #matches .track {flex-wrap:wrap}
-  body[data-layout].listen-open #matches .track .stretch {flex:1 0 100%}
-  body[data-layout].listen-open #matches .artwork {display:none}
+  body[data-layout].listen-open #matches .track .stretch {flex:1 0 calc(100% - 70px)}
 }
 
 /* The header stays in one place when the palette changes. */

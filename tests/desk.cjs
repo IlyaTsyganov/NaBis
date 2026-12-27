@@ -53,8 +53,15 @@ function desktop() {
 const desk = desktop();
 assert.equal(desk.layout(),'gallery');
 assert.doesNotMatch(desk.api.libraryRows([track]), /<table/);
+const artwork = {...track, cover:'a'.repeat(20)};
+assert.match(desk.api.libraryRows([artwork]), /src="\/covers\/a{20}"/);
+assert.match(desk.api.tiles({...track, cover:'b'.repeat(32)}), /src="\/covers\/b{32}"/);
+assert.doesNotMatch(desk.api.tiles(track), /<img/);
+assert.doesNotMatch(desk.api.tiles({...track,cover:'https:\/\/example.org\/image'}), /<img/);
+assert.equal(desk.api.image({cover:'a'.repeat(20)+'" onclick="x'}), '');
 desk.api.setPresentation('table');
 assert.match(desk.api.libraryRows([track]), /<table/);
+assert.match(desk.api.libraryRows([artwork]), /src="\/covers\/a{20}"/);
 assert.equal(desk.palette(),'light');
 desk.system(true);
 assert.equal(desk.palette(),'dark');

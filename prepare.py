@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+import album_art
 import audio_engine as audio
 import catalog
 import external
@@ -385,6 +386,14 @@ def prepare(work, dest, item, files, options, report):
         "notes": notes,
         "video": mapping,
     }
+    if service == "yt":
+        # The studio release and any selected video can have different IDs.
+        song["music_id"] = item.get("key", "")
+        if item.get("cover_url"):
+            song["cover_url"] = item["cover_url"]
+            cover = album_art.fetched(song["cover_url"])
+            if cover:
+                album_art.save(dest, cover)
     save(song, dest)
     return song
 

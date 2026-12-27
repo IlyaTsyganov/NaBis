@@ -22,6 +22,7 @@ import webbrowser
 from collections import OrderedDict, deque
 from pathlib import Path
 
+import album_art
 import audio_engine
 import discovery
 import external
@@ -118,8 +119,13 @@ def auth(req):
     return local(req) or (bool(lan) and req.cookies.get("nabis") in sessions)
 
 
+def public_song(song, *, omit=()):
+    fields = {k: v for k, v in song.items() if k != "cover_url" and k not in omit}
+    return fields | album_art.library_key(song)
+
+
 def summary(song):
-    return {k: v for k, v in song.items() if k not in ("lines", "notes", "video")} | {
+    return public_song(song, omit=("lines", "notes", "video")) | {
         "clip": bool(song["video"]),
         "text": bool(song["lines"]),
     }
@@ -593,6 +599,33 @@ def library_search(body: dict):
     return discovery.local_search(body.get("query"), records)
 
 
+@app.get("/covers/{key}")
+def cover(key: str):
+    # A key is either a known song or a thumbnail from this host's catalogue.
+    # Release the room lock for all network access. Saving or deleting during
+    # a fetch must never recreate an old directory or lose the new cover.
+    with LOCK:
+        song = songs.get(key)
+        if song and not album_art.library_key(song):
+            return Response(status_code=404)
+        folder = STORE.path(song) if song else None
+        item = found.get(key)
+        if not song and item and item.get("service") == "sc":
+            song = dict(item, source="SoundCloud")
+    data = album_art.read(folder) if folder else None
+    if not data:
+        data = album_art.resolve(key, song)
+        if not data:
+            return Response(status_code=404, headers={"Cache-Control": "no-store"})
+        if folder:
+            with LOCK:
+                current = songs.get(key)
+                if current:
+                    album_art.save(STORE.path(current), data)
+    return Response(data, media_type=album_art.mime(data),
+                    headers={"Cache-Control": "private, max-age=1800"})
+
+
 def matches_backing(song, body):
     """Existing mixes remain usable even when their separator is no longer offered."""
     model = body.get("separator")
@@ -626,6 +659,11 @@ def search(body: dict):
             if video_id or ref
             else discovery.suggestions(q, progressive=progressive, service=service)
         )
+        items = [dict(item) for item in items]
+        for item in items:
+            cover_key = album_art.register(item.pop("cover_url", ""))
+            if cover_key:
+                item["cover"] = cover_key
         return {"items": items, "more": more} if progressive else items
     if video_id:
         # Reopening a link works offline if that exact upload was already prepared.
@@ -664,9 +702,13 @@ def search(body: dict):
                 continue
             key = ids()
             found[key] = item
+            cover_key = album_art.register(item.get("cover_url"))
+            if not cover_key and item["service"] == "sc":
+                cover_key = key
             result.append(
                 {
                     "id": key,
+                    **({"cover": cover_key} if cover_key else {}),
                     "artist": item.get("display_artist", item["artist"]),
                     "title": item.get("display_title", item["title"]),
                     "album": item.get("album", ""),
@@ -736,6 +778,10 @@ async def upload(req: Request):
 
 @app.get("/api/track/{uid}")
 def track(uid: str):
+    return public_song(_timed_song(uid))
+
+
+def _timed_song(uid):
     """Check old automatic marks on first use without rewriting the user's library."""
     song = get_song(uid)
     if (not DESKTOP_PLAYER or song.get("temporary") or not song.get("vocal")
@@ -834,7 +880,7 @@ def edit(req: Request, body: dict):
         song["temporary"] = get_song(uid).get("temporary", False)
         prepare.save(song, STORE.path(song))
         songs[uid] = song
-    return song
+    return public_song(song)
 
 
 @app.post("/api/control")

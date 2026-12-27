@@ -795,7 +795,7 @@ main.addEventListener(
       }
       window.NaBisMusicSite?.close();
       window.NaBisListen.open({
-        videoId: b.dataset.video, title: b.dataset.trackTitle, artist: b.dataset.artist,
+        videoId: b.dataset.video, title: b.dataset.trackTitle, artist: b.dataset.artist, cover: b.dataset.cover,
         catalogSeconds: Number(b.dataset.seconds), saved: b.dataset.ready === '1',
         onSing: guard(rect => singResult(b, false, rect)),
         onFile: flags.host ? useLocalRecording : null,

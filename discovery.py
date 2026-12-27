@@ -9,6 +9,7 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from difflib import SequenceMatcher
 
+import album_art
 import catalog
 import identify
 import requests
@@ -85,6 +86,7 @@ def local_search(query, records):
                         if song["id"] == "demo"
                         else ("До закрытия" if song.get("temporary") else "Мои песни"),
                         "temporary": bool(song.get("temporary")),
+                        **album_art.library_key(song),
                         "ready": True,
                         "why": why,
                     },
@@ -355,7 +357,8 @@ def suggestions(query, *, progressive=False, service="auto"):
         if rows or pending:
             return [
                 dict(artist=r["artist"], title=r["title"], album=r.get("album", ""),
-                     duration=r["duration"], videoId=r["key"], service="yt", why="name")
+                     duration=r["duration"], videoId=r["key"], service="yt", why="name",
+                     **({"cover_url": r["cover_url"]} if r.get("cover_url") else {}))
                 for r in rows[:5]
             ], pending
         # If no recording was found, keep the existing lyric/title lookup.
@@ -378,6 +381,16 @@ def suggestions(query, *, progressive=False, service="auto"):
             {"artist": group[0]["artist"], "title": names(group[0])[1], "why": "possible"}
             for group in _possible(data.get("yt", ()))
         ]
+    # Generic suggestions are names, not selectable Music IDs. Only attach
+    # artwork from an already returned, matching artist and song.
+    covers = {}
+    for row in data.get("yt", ()):
+        if row.get("cover_url"):
+            covers.setdefault(_sig(row), row["cover_url"])
+    for hit in hits[:6]:
+        cover = covers.get(identity(hit["artist"], hit["title"]))
+        if cover:
+            hit["cover_url"] = cover
     return hits[:6], pending
 
 
