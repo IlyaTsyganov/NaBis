@@ -51,7 +51,21 @@ class EnglishTiming(unittest.TestCase):
     def test_no_flash_if_next_word_is_too_close(self):
         rows = deepcopy(self.rows)
         rows[0][2][2] = rows[0][3][1] = 1.40
-        self.assertEqual(en.adjust_english(rows, self.views, self.attacks), rows)
+        for view in self.views:
+            view[0][1][2] = view[0][2][1] = 1.37
+            view[0][2][2] = view[0][3][1] = 1.40
+        self.assertEqual(en.adjust_english(rows, self.views, np.array([1.21, 1.40])), rows)
+
+    def test_contracted_pair_before_a_stable_word(self):
+        rows = [[["Rain", .2, .9], ["won't", .9, 1.08], ["be", 1.08, 1.63],
+                 ["back", 1.63, 2.2]]]
+        views = []
+        for a, b in ((1.36, 1.60), (1.40, 1.62)):
+            views.append([[["Rain", .2, a], ["won't", a, b], ["be", b, 1.70],
+                           ["back", 1.70, 2.2]]])
+        result = en.adjust_english(rows, views, np.array([1.41, 1.63]))
+        self.assertEqual(result[0][1:], [["won't", 1.34, 1.52], ["be", 1.52, 1.63],
+                                         ["back", 1.63, 2.2]])
 
     def test_different_windows_use_recorded_attacks_and_keep_row_mapping(self):
         time = np.arange(3 * 16000) / 16000
