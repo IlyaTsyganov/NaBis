@@ -1,0 +1,28 @@
+name: English karaoke timing
+on:
+  push:
+    branches: [feature/macos-pre-release]
+    paths:
+      - 'english_timing.py'
+      - 'lyrics.py'
+      - 'server.py'
+      - 'word_timing.py'
+      - 'windows_timing.py'
+      - 'tests/test_english_timing.py'
+      - '.github/workflows/english-timing.yml'
+permissions:
+  contents: read
+jobs:
+  timing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_english_timing.py -v
+      - run: python -m unittest discover -s tests -p test_timeline.py -v

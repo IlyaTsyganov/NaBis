@@ -850,9 +850,13 @@ def preview_sync(req: Request, body: dict):
             lines = song["lines"]
             text = " ".join(w[0] for row in lines for w in row)
             scores = None
-            if lyrics.language_for(text, "auto") == "ru":
+            lang = lyrics.language_for(text, "auto")
+            if lang == "ru":
                 scores = word_timing.emissions(samples, lambda *_: None)
             result = lyrics.sync_vocals(lines, samples, song["duration"], scores)
+            if lang == "en" and "Whisper" in song.get("timing", ""):
+                import english_timing
+                result = english_timing.refine(result, samples, "auto")
             return {"changed": result != lines, "text": lyrics.lrc(result)}
     except (RuntimeError, ValueError, ImportError, OSError) as exc:
         raise UserError("Не удалось сверить слова с вокалом. Прежние метки сохранены.") from exc

@@ -202,10 +202,16 @@ def approximate(a, b, text):
     ]
 
 
-def load_model(note):
+def load_model(note, *, offline=False):
     for key in FILES:
         if key.startswith("base/"):
-            model_file(key, note)
+            if offline:
+                from audio_engine import verify
+                path = MODELS / key
+                if not path.is_file() or not verify(path, FILES[key]):
+                    raise UserError("Whisper недоступен локально.")
+            else:
+                model_file(key, note)
     from faster_whisper import WhisperModel
 
     return WhisperModel(
@@ -477,7 +483,8 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
             use_ctc = not manual and lang == "ru"
             data, missed = forced(model, rows, samples, language,
                                   lambda f, s: progress(f * (.48 if use_ctc else .93), s))
-            del model
+            if lang != "en":
+                del model
             label = origin + " + Whisper"
             hints = scores = None
             if use_ctc:
@@ -516,13 +523,15 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                     if len(hints) != len(lines):
                         hints = None
                 refined = sync_vocals(lines, samples, duration, scores, hints)
+                if lang == "en":
+                    import english_timing
+                    refined = english_timing.refine(refined, samples, language, model)
                 if refined != lines:
                     lines = refined
                     label += " · уточнение по вокалу"
             return lines, label
         data, mismatch = recognize(model, samples, language,
                                    lambda f, s: progress(f * (.8 if isolated else 1), s), plain)
-        del model
         if mismatch:
             warnings.append("Не получилось уверенно сопоставить текст с вокалом. Показано распознавание.")
         if data:
@@ -536,7 +545,10 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
             if isolated:
                 scores = None
                 transcript = " ".join(w[0] for row in lines for w in row)
-                if language_for(transcript, language) == "ru":
+                lang = language_for(transcript, language)
+                if lang != "en":
+                    del model
+                if lang == "ru":
                     try:
                         import word_timing
                         scores = word_timing.emissions(samples, lambda f, s: progress(.8 + .18*f, s))
@@ -557,6 +569,9 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                         warnings.append("Уточнение русских слов недоступно. Оставлены метки Whisper.")
                 progress(.99, "Сверяю границы фраз с вокалом")
                 synced = sync_vocals(lines, samples, duration, scores)
+                if lang == "en":
+                    import english_timing
+                    synced = english_timing.refine(synced, samples, language, model)
                 if synced != lines:
                     label += " · уточнение по вокалу"
                 lines = synced
