@@ -90,6 +90,8 @@ const languages = {
   en: 'Английский',
   uk: 'Украинский',
   es: 'Испанский',
+  'es-ES': 'Испанский (Испания)',
+  'es-MX': 'Испанский (Мексика)',
   de: 'Немецкий',
   fr: 'Французский',
   it: 'Итальянский',
@@ -97,6 +99,24 @@ const languages = {
   ko: 'Корейский',
   zh: 'Китайский',
   pt: 'Португальский',
+  'pt-PT': 'Португальский (Португалия)',
+  'pt-BR': 'Португальский (Бразилия)',
+  'pl': 'Польский',
+  'tr': 'Турецкий',
+  'nl': 'Нидерландский',
+  'sv': 'Шведский',
+  'fi': 'Финский',
+  'ar': 'Арабский',
+  'hi': 'Хинди',
+  'el': 'Греческий',
+  'he': 'Иврит',
+  'id': 'Индонезийский',
+  'vi': 'Вьетнамский',
+  'cs': 'Чешский',
+  'ro': 'Румынский',
+  'hu': 'Венгерский',
+  'da': 'Датский',
+  'no': 'Норвежский',
 };
 function modelOptions() {
   return Object.entries(flags.separators || {}).map(([key,label]) =>
@@ -713,7 +733,7 @@ async function info(id) {
  ${t.temporary ? `<p>${tr('Песня доступна до закрытия программы.')}</p><button class="accent" id="saveInInfo">${tr('Сохранить песню')}</button>` : ''}
  ${t.notes.map((n) => `<p>${esc(i18n.message(n))}</p>`).join('')}
  ${t.lines.length ? `<a class="btn" href="/media/${id}/words.lrc" download>${tr('Сохранить текст LRC')}</a>` : ''}
- ${flags.host && t.vocal && t.lines.length && (t.lyrics_source || t.timing?.includes('Whisper')) ? `<button id="syncWords">${tr('Сверить с вокалом')}</button>` : ''}
+ ${flags.host && t.vocal && t.lines.length ? `<button id="syncWords">${tr('Сверить с вокалом')}</button>` : ''}
  ${flags.host ? `<button id="editText">${tr('Изменить текст и время')}</button><button class="danger" id="delete">${tr('Удалить песню')}</button>` : ''}`,
   );
   if (t.temporary)
@@ -1369,6 +1389,28 @@ film.onerror = () => {
   }
 };
 
+// A single timed parent drives both masks, including after a backward seek.
+function renderLyricRow(element, row = []) {
+  element.replaceChildren();
+  element.dir = 'auto';
+  row.forEach(([original, , , reading], i) => {
+    const word = document.createElement('span');
+    if (reading === undefined) {
+      word.textContent = word.dataset.word = original;
+    } else {
+      word.className = 'lyricPair';
+      for (const [name, text] of [['original', original], ['roman', reading]]) {
+        const part = document.createElement('span');
+        part.className = name;
+        part.textContent = part.dataset.word = text;
+        word.append(part);
+      }
+    }
+    if (i) element.append(' ');
+    element.append(word);
+  });
+  return Array.from(element.children);
+}
 function layoutCue() {
   const current = $('current'), next = $('upcoming');
   current.style.fontSize = next.style.fontSize = '';
@@ -1380,12 +1422,14 @@ function layoutCue() {
   }
   const box = current.getBoundingClientRect();
   totalWidth = box.width || 1;
+  const rtl = current.dir === 'auto' && getComputedStyle(current).direction === 'rtl';
   widths = spans.map((s) => {
     const r = s.getBoundingClientRect();
-    return [r.left - box.left, r.width];
+    return [rtl ? box.right - r.right : r.left - box.left, r.width];
   });
   // Both layers use the same origin and pixel width, including on narrow screens.
   $('wordLine').style.width = totalWidth + 'px';
+  $('wordLine').dir = rtl ? 'rtl' : 'ltr';
 }
 const MIN_REST = 5;
 function countIn(rows, idx, now) {
@@ -1418,7 +1462,8 @@ function drawCue(t) {
     lineIndex = 0;
     return;
   }
-  const rows = song.lines;
+  const rows = song.playback_lines || song.lines;
+  $('cue').classList.toggle('parallel', !!song.playback_lines);
   let now = t + lyricsShift;
   if (!rows.length) {
     if (lineIndex !== -2) {
@@ -1453,20 +1498,14 @@ function drawCue(t) {
     lineIndex = displayIndex;
     $('current').replaceChildren();
     $('wordLine').hidden = end;
-    $('upcoming').textContent = rows[idx + 1]?.map((w) => w[0]).join(' ') || '';
-    spans = [];
     if (end) {
+      spans = [];
       $('current').textContent = song.title;
       $('upcoming').textContent = song.artist;
-    } else
-      row.forEach(([word], i) => {
-        const el = document.createElement('span');
-        el.dataset.word = word;
-        el.textContent = word;
-        if (i) $('current').append(' ');
-        $('current').append(el);
-        spans.push(el);
-      });
+    } else {
+      spans = renderLyricRow($('current'), row);
+      renderLyricRow($('upcoming'), rows[idx + 1]);
+    }
     layoutCue();
   }
   showCounter(end ? null : countIn(rows, idx, now));

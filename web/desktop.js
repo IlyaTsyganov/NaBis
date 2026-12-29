@@ -64,7 +64,8 @@ window.NaBisDesktop = (() => {
     ruler.className = 'lyricRuler';
     for (const row of rows) {
       const test = document.createElement('div');
-      test.textContent = row.map(w => w[0]).join(' ');
+      if (row[0].length > 3) renderLyricRow(test, row);
+      else test.textContent = row.map(w => w[0]).join(' ');
       ruler.append(test);
     }
     element.parentNode.append(ruler);
@@ -75,9 +76,11 @@ window.NaBisDesktop = (() => {
     element.style.fontSize = elements[1].style.fontSize = size + 'px';
   }
   function draw(song, time, invalid, showCounter) {
-    const changed = song.lines !== source;
+    const display = song.playback_lines || song.lines;
+    const changed = display !== source;
     if (changed) {
-      source = song.lines;
+      source = display;
+      elements[0].parentNode.classList.toggle('parallel', !!song.playback_lines);
       rows = splitRests(source);
       visible = [-2, -2];
     }
@@ -99,13 +102,7 @@ window.NaBisDesktop = (() => {
       const row = rows[next];
       if (visible[index] !== next) {
         visible[index] = next;
-        element.replaceChildren();
-        row?.forEach(([word], i) => {
-          const span = document.createElement('span');
-          span.textContent = span.dataset.word = word;
-          if (i) element.append(' ');
-          element.append(span);
-        });
+        renderLyricRow(element, row);
       }
       if (!row) return;
       element.classList.toggle('preview', index !== active);

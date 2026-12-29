@@ -27,6 +27,8 @@ import audio_engine
 import discovery
 import external
 import lyrics
+import readings
+import song_languages
 import music_stream
 import prepare
 import qrcode
@@ -120,6 +122,10 @@ def auth(req):
 
 def public_song(song, *, omit=()):
     fields = {k: v for k, v in song.items() if k != "cover_url" and k not in omit}
+    if fields.get("lines"):
+        pairs = readings.display_lines(fields["lines"], song.get("language", "auto"))
+        if pairs:
+            fields["playback_lines"] = pairs
     return fields | album_art.library_key(song)
 
 
@@ -185,21 +191,7 @@ def worker():
 
 
 def start_job(uid, item, files, opts):
-    if opts.get("lang") not in (
-        "auto",
-        "ru",
-        "en",
-        "es",
-        "de",
-        "fr",
-        "it",
-        "uk",
-        "ja",
-        "ko",
-        "zh",
-        "pt",
-    ):
-        opts["lang"] = "auto"
+    opts["lang"] = song_languages.preference(opts.get("lang"))
     job = {
         "id": uid,
         "title": item["title"],
@@ -804,9 +796,8 @@ def preview_sync(req: Request, body: dict):
     """Preview corrections on a previously prepared song, without changing it."""
     require_host(req)
     song = get_song(body.get("id", ""))
-    automatic = song.get("lyrics_source") or "Whisper" in song["timing"]
-    if not song.get("vocal") or not song["lines"] or not automatic:
-        raise UserError("Для сверки нужны отдельный вокал и автоматическая разметка.")
+    if not song.get("vocal") or not song["lines"]:
+        raise UserError("Для сверки нужны отдельный вокал и текст с метками времени.")
     if not SYNC_LOCK.acquire(blocking=False):
         raise UserError("Сверка уже идёт. Дождись её завершения.")
     try:
@@ -817,14 +808,15 @@ def preview_sync(req: Request, body: dict):
             samples = audio_engine.decode(path, work, rate=word_timing.RATE, channels=1)[:, 0]
             lines = song["lines"]
             text = " ".join(w[0] for row in lines for w in row)
-            scores = None
-            lang = lyrics.language_for(text, "auto")
-            if lang == "ru":
-                scores = word_timing.emissions(samples, lambda *_: None)
-            result = lyrics.sync_vocals(lines, samples, song["duration"], scores)
-            if lang == "en" and "Whisper" in song.get("timing", ""):
-                import english_timing
-                result = english_timing.refine(result, samples, "auto")
+            lang = lyrics.language_for(text, song.get("language", "auto"))
+            if song.get("has_source_marks") or "Whisper" not in song.get("timing", ""):
+                result = lyrics.check_marks(lines, samples, lang)
+            else:
+                scores = word_timing.emissions(samples, lambda *_: None) if lang == "ru" else None
+                result = lyrics.sync_vocals(lines, samples, song["duration"], scores)
+                if lang != "ru":
+                    import vocal_timing
+                    result = vocal_timing.refine(result, samples, lang)
             return {"changed": result != lines, "text": lyrics.lrc(result)}
     except (RuntimeError, ValueError, ImportError, OSError) as exc:
         raise UserError("Не удалось сверить слова с вокалом. Прежние метки сохранены.") from exc
@@ -837,13 +829,15 @@ def edit(req: Request, body: dict):
     require_host(req)
     uid = body.get("id", "")
     song = get_song(uid).copy()
-    rows, _ = lyrics.parse(str(body.get("text", "")), song["duration"])
+    rows, _ = lyrics.song_text(str(body.get("text", "")), song["duration"],
+                              song.get("language", "auto"))
     if not rows:
         raise UserError("Нужны метки времени LRC. Например, [00:01.00]Первая строка.")
     song["lines"] = lyrics.compact(
         [r[3] or lyrics.approximate(*r[:3]) for r in rows], song["duration"]
     )
     song.pop("lyrics_source", None)
+    song["has_source_marks"] = True
     song["timing"] = "Свой LRC" + (
         " · по строкам" if any(not r[3] for r in rows) else " · метки слов"
     )

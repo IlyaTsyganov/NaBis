@@ -52,7 +52,8 @@ def install(target):
         run(SETUP / "tools/mac_models.py", staging / "models", "--share-weights")
         print("NABIS_SETUP verify", flush=True)
         run("-c", "import av, certifi, ctranslate2, fastapi, faster_whisper, imageio_ffmpeg, "
-            "nodejs_wheel, onnxruntime, psutil, python_multipart, qrcode, scipy, uvicorn, yt_dlp, ytmusicapi")
+            "nodejs_wheel, onnxruntime, psutil, python_multipart, qrcode, scipy, uvicorn, yt_dlp, ytmusicapi, "
+            "langdetect, opencc, pypinyin, pykakasi, korean_romanizer")
         # Save measurements separately from provider diagnostics.
         with (SUPPORT / "kim.json").open("w") as report, (SUPPORT / "kim-plan.log").open("w") as plan:
             subprocess.run([py, "-I", "-B", SETUP / "tools/benchmark_kim.py", staging / "models"],

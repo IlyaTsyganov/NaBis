@@ -2432,3 +2432,39 @@ body.encoreOpen { overflow:hidden; }
     var(--paper,#111115);
 }
 #stage.hasClip #sky {visibility:hidden}
+
+/* Original and reading share one word boundary, one clock and one fill value. */
+#cue.parallel > :is(#current, #upcoming) {
+  font-size: min(6.3vw, 7.6vh);
+  height: 2.15em;
+  min-height: 2.15em;
+}
+#cue.parallel :is(#current, #upcoming, .lyricRuler) { word-spacing: -.08em; }
+#cue.parallel .lyricPair {
+  display: inline-grid;
+  grid-template-rows: 1.24em .85em;
+  justify-items: center;
+  vertical-align: top;
+  word-spacing: normal;
+  letter-spacing: normal;
+}
+#cue.parallel .lyricPair::after { content: none; }
+#cue.parallel .lyricPair > span { position: relative; line-height: 1.24; }
+#cue.parallel .roman {
+  font-size: .61em;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+#cue.parallel .lyricPair > span::after {
+  content: attr(data-word);
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 var(--rest, 100%) 0 0);
+  text-shadow: none;
+  color: var(--stage-fill, var(--lime));
+  -webkit-text-fill-color: var(--stage-fill, var(--lime));
+}
+#cue :is(#current, #upcoming):dir(rtl) > span::after {
+  clip-path: inset(0 0 0 var(--rest, 100%));
+}
+#wordLine[dir="rtl"] div { transform-origin: right center; }

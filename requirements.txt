@@ -13,3 +13,9 @@ nodejs-wheel>=22,<25
 yt-dlp[default]>=2026.3.17
 ytmusicapi>=1.12.4,<1.13
 
+langdetect-py==1.1.1
+six==1.17.0
+opencc-python-reimplemented==0.1.7
+pypinyin==0.55.0
+pykakasi==2.3.0
+korean-romanizer==0.28.0

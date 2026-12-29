@@ -42,7 +42,7 @@ if [[ "$mode" == --bootstrap ]]; then
   cp tools/{mac_models,mac_setup,benchmark_kim}.py "$res/setup/tools/"
 else
   if [[ "$mode" == --offline-app ]]; then
-    "$py" -I -B -c 'import av, certifi, ctranslate2, fastapi, faster_whisper, imageio_ffmpeg, nodejs_wheel, onnxruntime, psutil, python_multipart, qrcode, scipy, uvicorn, yt_dlp, ytmusicapi'
+    "$py" -I -B -c 'import av, certifi, ctranslate2, fastapi, faster_whisper, imageio_ffmpeg, nodejs_wheel, onnxruntime, psutil, python_multipart, qrcode, scipy, uvicorn, yt_dlp, ytmusicapi, langdetect, opencc, pypinyin, pykakasi, korean_romanizer'
     "$py" -E -s -B tools/mac_models.py "$res/app" --offline
   else
     "$py" -I -B -m pip install --disable-pip-version-check --only-binary=:all: --target "$site" -r requirements.txt
@@ -50,7 +50,7 @@ else
     "$py" -E -s -B tools/mac_models.py "$res/app"
   fi
 fi
-cp README.md "$res/"
+cp README.md SONG_CHECKS.md "$res/"
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" tools/icon.png --out "$tmp/icon.iconset/icon_${size}x${size}.png" >/dev/null
   n=$((2*size))

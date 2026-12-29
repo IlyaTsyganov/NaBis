@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-import english_timing as en
+import vocal_timing as en
 import lyrics
 
 
@@ -25,11 +25,11 @@ class EnglishTiming(unittest.TestCase):
 
     def test_adjacent_early_words_move_together_and_stop_at_next_anchor(self):
         before = deepcopy(self.rows)
-        adjusted = en.adjust_english(self.rows, self.views, self.attacks)
+        adjusted = en.adjust_starts(self.rows, self.views, self.attacks)
         self.assertEqual(adjusted, [[["We", .2, 1.2], ["can", 1.2, 1.4],
                                      ["go", 1.4, 1.55], ["now", 1.55, 2.0]]])
         self.assertEqual(self.rows, before)
-        self.assertEqual(en.adjust_english(adjusted, self.views, self.attacks), adjusted)
+        self.assertEqual(en.adjust_starts(adjusted, self.views, self.attacks), adjusted)
 
     def test_initial_and_interior_starts_preserve_rests_and_other_rows(self):
         rows = [[["Rain", .2, .6]], [["on", .9, 1.5], ["the", 1.5, 1.8],
@@ -37,16 +37,16 @@ class EnglishTiming(unittest.TestCase):
         view = deepcopy(rows)
         view[1][0][1] = 1.1
         view[1][2][1] = 2.25
-        out = en.adjust_english(rows, [view, view], np.array([1.1, 2.25]))
+        out = en.adjust_starts(rows, [view, view], np.array([1.1, 2.25]))
         self.assertEqual(out[0], rows[0])
         self.assertEqual(out[1], [["on", 1.1, 1.5], ["the", 1.5, 1.8], ["road", 2.25, 2.7]])
 
     def test_no_shift_for_weak_evidence_or_marks_already_on_attacks(self):
         for onsets in (np.array([]), np.array([.8, 1.21]), np.array([1., 1.21])):
-            self.assertEqual(en.adjust_english(self.rows, self.views, onsets), self.rows)
+            self.assertEqual(en.adjust_starts(self.rows, self.views, onsets), self.rows)
         for other in ([None], self.rows, [[["Elsewhere", .2, 2.]]]):
             evidence = [self.views[0], other]
-            self.assertEqual(en.adjust_english(self.rows, evidence, self.attacks), self.rows)
+            self.assertEqual(en.adjust_starts(self.rows, evidence, self.attacks), self.rows)
 
     def test_no_flash_if_next_word_is_too_close(self):
         rows = deepcopy(self.rows)
@@ -54,7 +54,7 @@ class EnglishTiming(unittest.TestCase):
         for view in self.views:
             view[0][1][2] = view[0][2][1] = 1.37
             view[0][2][2] = view[0][3][1] = 1.40
-        self.assertEqual(en.adjust_english(rows, self.views, np.array([1.21, 1.40])), rows)
+        self.assertEqual(en.adjust_starts(rows, self.views, np.array([1.21, 1.40])), rows)
 
     def test_contracted_pair_before_a_stable_word(self):
         rows = [[["Rain", .2, .9], ["won't", .9, 1.08], ["be", 1.08, 1.63],
@@ -63,7 +63,7 @@ class EnglishTiming(unittest.TestCase):
         for a, b in ((1.36, 1.60), (1.40, 1.62)):
             views.append([[["Rain", .2, a], ["won't", a, b], ["be", b, 1.70],
                            ["back", 1.70, 2.2]]])
-        result = en.adjust_english(rows, views, np.array([1.41, 1.63]))
+        result = en.adjust_starts(rows, views, np.array([1.41, 1.63]))
         self.assertEqual(result[0][1:], [["won't", 1.34, 1.52], ["be", 1.52, 1.63],
                                          ["back", 1.63, 2.2]])
 
@@ -95,10 +95,10 @@ class EnglishTiming(unittest.TestCase):
             for language in ("ru", "fr", "auto", "en"):
                 self.assertEqual(en.refine(self.rows, silence, language), self.rows)
             load.assert_not_called()
-        self.assertFalse(en.is_english("Un petit matin en ville", "auto"))
-        self.assertFalse(en.is_english("We can go now", "fr"))
+        self.assertEqual(lyrics.language_for("Un petit matin en ville", "auto"), "fr")
+        self.assertEqual(lyrics.language_for("We can go now", "fr"), "fr")
         with (tempfile.TemporaryDirectory() as work, patch.object(lyrics, "MODELS", Path(work)),
-              patch("english_timing.attacks", return_value=self.attacks),
+              patch("vocal_timing.attacks", return_value=self.attacks),
               patch("lyrics.model_file", side_effect=AssertionError("network"))):
             self.assertEqual(en.refine(self.rows, silence, "auto"), self.rows)
 
@@ -109,8 +109,8 @@ class EnglishTiming(unittest.TestCase):
               patch("lyrics.recognize", return_value=(self.rows, False)),
               patch("word_timing.restore_repeats", return_value=(self.rows, 0)),
               patch("lyrics.sync_vocals", return_value=self.rows),
-              patch("english_timing.attacks", return_value=self.attacks),
-              patch("english_timing.english_views", return_value=self.views) as check):
+              patch("vocal_timing.attacks", return_value=self.attacks),
+              patch("vocal_timing.alignment_views", return_value=self.views) as check):
             for source in ("[00:00.20]We can go now", "We can go now", ""):
                 result, _ = lyrics.build(source, "test", sound, 3, "auto", lambda *_: None,
                                          [], isolated=True)
@@ -130,8 +130,8 @@ class EnglishTiming(unittest.TestCase):
               patch.object(server, "songs", {"old": song}), patch.object(server, "STORE") as store,
               patch("audio_engine.decode", return_value=np.zeros((48000, 1), dtype="f")),
               patch("lyrics.load_model") as load, patch("lyrics.sync_vocals", return_value=self.rows),
-              patch("english_timing.attacks", return_value=self.attacks),
-              patch("english_timing.english_views", return_value=self.views),
+              patch("vocal_timing.attacks", return_value=self.attacks),
+              patch("vocal_timing.alignment_views", return_value=self.views),
               patch("prepare.save", side_effect=AssertionError("unexpected save"))):
             store.input = store.path.return_value = Path(directory)
             preview = server.preview_sync(req, {"id": "old"})

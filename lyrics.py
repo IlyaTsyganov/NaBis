@@ -6,6 +6,8 @@ import re
 from difflib import SequenceMatcher
 
 import numpy as np
+import readings
+from song_languages import language_for, EAST_ASIAN
 from audio_engine import DESKTOP_MODELS, FILES, MODELS, THREADS, UserError, model_file
 
 STAMP = r"(\d{1,3}):(\d\d(?:[.,:]\d{1,3})?)"
@@ -219,20 +221,16 @@ def load_model(note, *, offline=False):
     )
 
 
-def language_for(text, choice):
-    if choice != "auto":
-        return choice
-    if re.search("[іїєґІЇЄҐ]", text):
-        return "uk"
-    if re.search("[А-Яа-яЁё]", text):
-        return "ru"
-    if re.search("[ぁ-んァ-ン]", text):
-        return "ja"
-    if re.search("[\u4e00-\u9fff]", text):
-        return "zh"
-    if re.search("[가-힣]", text):
-        return "ko"
-    return "en"
+def song_text(text, duration, language):
+    """Segment untimed lyrics only. Source word boundaries are authoritative."""
+    rows, plain = parse(text, duration)
+    body = " ".join(r[2] for r in rows) if rows else " ".join(plain)
+    lang = language_for(body, language)
+    if lang in EAST_ASIAN:
+        rows = [(a, b, t if marks else readings.tokenize(t, lang), marks)
+                for a, b, t, marks in rows]
+        plain = [readings.tokenize(t, lang) for t in plain]
+    return rows, plain
 
 
 def voice_window(samples, begin, end, *, leading):
@@ -268,11 +266,13 @@ def align_group(model, tokenizer, samples, block, lower_bound=0):
         return []
     tokens = []
     spans = []
-    for _, _, text, _ in block:
+    for _, _, text, marked in block:
         line = []
-        for word in text.split():
+        words = [w[0] for w in marked] if marked else text.split()
+        for word in words:
             at = len(tokens)
-            tokens += tokenizer.encode(" " + word)
+            prefix = "" if getattr(tokenizer, "language_code", None) in ("zh", "ja") else " "
+            tokens += tokenizer.encode(prefix + word)
             line.append((word, at, len(tokens)))
         spans.append(line)
     if not 0 < len(tokens) < 425:
@@ -406,14 +406,20 @@ def forced(model, rows, samples, language, progress):
         idx = stop
     # An edit or a break between windows can make the preceding syllable
     # appear to last past the new phrase. Prefer the actual next onset.
-    for left, right in zip(out, out[1:]):
+    for i, (left, right) in enumerate(zip(out, out[1:])):
+        if rows[i][3]:
+            continue
+        if rows[i+1][3] and left and left[-1][1] >= right[0][1]:
+            left = out[i] = approximate(rows[i][0], right[0][1], rows[i][2])
         if left and right and left[-1][1] < right[0][1]:
             left[-1][2] = min(left[-1][2], right[0][1])
     return out, missed
 
 
 def recognize(model, samples, lang, progress, plain):
-    segments, _ = model.transcribe(
+    if lang != "auto":
+        lang = language_for("", lang)
+    segments, info = model.transcribe(
         samples,
         language=None if lang == "auto" else lang,
         beam_size=4,
@@ -424,6 +430,7 @@ def recognize(model, samples, lang, progress, plain):
         vad_filter=False,
         initial_prompt=" ".join(plain)[:160] if plain else None,
     )
+    script = getattr(info, "language", None) if lang == "auto" else lang
     all_words = []
     for seg in segments:
         progress(min(1, seg.end * 16000 / len(samples)), "Распознаю слова по вокалу")
@@ -431,7 +438,14 @@ def recognize(model, samples, lang, progress, plain):
             continue
         for w in seg.words or []:
             if w.end > w.start and w.word.strip():
-                all_words.append([w.word.strip(), w.start, w.end])
+                word = w.word.strip()
+                if script in EAST_ASIAN:
+                    pieces = readings.tokenize(word, script).split()
+                    if len(pieces) > 1:
+                        times = np.linspace(w.start, w.end, len(pieces) + 1)
+                        all_words.extend([piece, a, b] for piece, a, b in zip(pieces, times, times[1:]))
+                        continue
+                all_words.append([word, w.start, w.end])
     if not plain:
         return list(groups(all_words)), False
     # Match the user's untimed text against the recognized anchors.
@@ -439,13 +453,33 @@ def recognize(model, samples, lang, progress, plain):
     wanted = " ".join(plain).split()
     if not all_words or len(wanted) > 5000:
         return list(groups(all_words)), True
-    matcher = SequenceMatcher(
-        None, [norm(w) for w in wanted], [norm(w[0]) for w in all_words], autojunk=False
-    )
-    known = {}
-    for i, j, n in matcher.get_matching_blocks():
-        for k in range(n):
-            known[i + k] = all_words[j + k][1:]
+    if script in EAST_ASIAN:
+        # Whisper and the lyrics provider often put boundaries in different
+        # places. Match characters, then restore the supplied word grouping.
+        target = [norm(w) for w in wanted]
+        transcript = [norm(w[0]) for w in all_words]
+        times = []
+        for chars, (_, a, b) in zip(transcript, all_words):
+            cuts = np.linspace(a, b, len(chars)+1)
+            times.extend(zip(cuts, cuts[1:]))
+        if max(sum(map(len, target)), len(times)) > 10000:
+            return list(groups(all_words)), True
+        match = SequenceMatcher(None, "".join(target), "".join(transcript), autojunk=False)
+        found = {i+k: times[j+k] for i, j, n in match.get_matching_blocks() for k in range(n)}
+        known, position = {}, 0
+        for i, token in enumerate(target):
+            stop = position + len(token)
+            if token and position in found and stop-1 in found:
+                known[i] = found[position][0], found[stop-1][1]
+            position = stop
+    else:
+        matcher = SequenceMatcher(
+            None, [norm(w) for w in wanted], [norm(w[0]) for w in all_words], autojunk=False
+        )
+        known = {}
+        for i, j, n in matcher.get_matching_blocks():
+            for k in range(n):
+                known[i + k] = all_words[j + k][1:]
     if len(known) < len(wanted) * 0.36:
         return list(groups(all_words)), True
     idx = list(known)
@@ -467,19 +501,41 @@ def recognize(model, samples, lang, progress, plain):
     return result, False
 
 
-def build(text, origin, samples, duration, language, progress, warnings, *, isolated=False):
-    rows, plain = parse(text, duration)
+def check_marks(lines, samples, language, model=None, progress=None):
+    """Check supplied timestamps without guessing missing text or rewriting pauses."""
+    import vocal_timing
+    if language == "ru":
+        import word_timing
+        try:
+            scores = word_timing.emissions(samples, lambda *_: None)
+            return word_timing.sync_phrases(lines, samples, scores)
+        except (RuntimeError, ValueError, ImportError, OSError, UserError):
+            pass
+    return vocal_timing.refine(lines, samples, language, model, progress=progress)
+
+
+def build(text, origin, samples, duration, language, progress, warnings, *, isolated=False,
+          provider=False):
+    rows, plain = song_text(text, duration, language)
     if rows and all(t[3] for t in rows):
-        return compact([r[3] for r in rows], duration), origin + " · метки слов"
+        lines = compact([r[3] for r in rows], duration)
+        label = origin + " · метки слов"
+        if provider and isolated and lines:
+            progress(.1, "Сверяю границы фраз с вокалом")
+            lang = language_for(" ".join(r[2] for r in rows), language)
+            checked = check_marks(lines, samples, lang, progress=lambda s: progress(.1, s))
+            if checked != lines:
+                return checked, label + " · уточнение по вокалу"
+        return lines, label
     try:
         model = load_model(lambda msg: progress(0, msg))
         if rows:
-            manual = any(r[3] for r in rows)
+            marked = any(r[3] for r in rows)
             lang = language_for(" ".join(t[2] for t in rows), language)
-            use_ctc = not manual and lang == "ru"
+            use_ctc = not marked and lang == "ru"
             data, missed = forced(model, rows, samples, language,
                                   lambda f, s: progress(f * (.48 if use_ctc else .93), s))
-            if lang != "en":
+            if use_ctc:
                 del model
             label = origin + " + Whisper"
             hints = scores = None
@@ -503,7 +559,7 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                     progress(.93, "Проверяю метки Whisper")
                     print("ru-golos:", exc)
                     warnings.append("Уточнение русских слов недоступно. Оставлены метки Whisper.")
-            if not manual and isolated:
+            if not marked and isolated:
                 import word_timing
                 progress(.94, "Проверяю повторы припева")
                 data, extra = word_timing.restore_repeats(data, samples)
@@ -512,16 +568,22 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
             if missed:
                 warnings.append(f"Приблизительная подсветка в {missed} из {len(rows)} строк.")
             lines = compact(data, duration)
-            if not manual and isolated:
+            if marked and provider and isolated:
+                progress(.99, "Сверяю границы фраз с вокалом")
+                checked = check_marks(lines, samples, lang, model)
+                if checked != lines:
+                    lines = checked
+                    label += " · уточнение по вокалу"
+            elif not marked and isolated:
                 progress(.99, "Сверяю границы фраз и повторы с вокалом")
                 if hints:
                     hints = compact(hints, duration)
                     if len(hints) != len(lines):
                         hints = None
                 refined = sync_vocals(lines, samples, duration, scores, hints)
-                if lang == "en":
-                    import english_timing
-                    refined = english_timing.refine(refined, samples, language, model)
+                if lang != "ru":
+                    import vocal_timing
+                    refined = vocal_timing.refine(refined, samples, language, model)
                 if refined != lines:
                     lines = refined
                     label += " · уточнение по вокалу"
@@ -542,9 +604,8 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                 scores = None
                 transcript = " ".join(w[0] for row in lines for w in row)
                 lang = language_for(transcript, language)
-                if lang != "en":
-                    del model
                 if lang == "ru":
+                    del model
                     try:
                         import word_timing
                         scores = word_timing.emissions(samples, lambda f, s: progress(.8 + .18*f, s))
@@ -565,9 +626,9 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                         warnings.append("Уточнение русских слов недоступно. Оставлены метки Whisper.")
                 progress(.99, "Сверяю границы фраз с вокалом")
                 synced = sync_vocals(lines, samples, duration, scores)
-                if lang == "en":
-                    import english_timing
-                    synced = english_timing.refine(synced, samples, language, model)
+                if lang != "ru":
+                    import vocal_timing
+                    synced = vocal_timing.refine(synced, samples, language, model)
                 if synced != lines:
                     label += " · уточнение по вокалу"
                 lines = synced

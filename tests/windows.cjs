@@ -118,6 +118,12 @@ async function syncPreview() {
   delete track.lyrics_source;
   track.timing='Свой LRC';
   await ui.info('local');
+  assert.ok(buttons.syncWords);
+  await buttons.syncWords.click();
+  assert.equal(calls.at(-1),'lyrics-sync');
+  assert.equal(calls.filter(x=>x==='lyrics').length,1);
+  track.vocal=false;
+  await ui.info('local');
   assert.equal(buttons.syncWords,undefined);
   console.log('Vocal preview only changes song on save, manual LRC kept');
 }

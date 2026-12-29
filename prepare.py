@@ -15,6 +15,7 @@ import external
 import identify
 import lyric_sources
 import lyrics
+import song_languages
 import music_stream
 import videos
 from audio_engine import LIMIT, SR, UserError
@@ -317,7 +318,7 @@ def prepare(work, dest, item, files, options, report):
             notes.append("К готовому минусу нужен текст с метками времени в формате LRC.")
             lines, label = [], "Без текста"
         elif ready:
-            rows, _ = lyrics.parse(text, duration)
+            rows, _ = lyrics.song_text(text, duration, options.get("lang", "auto"))
             lines = lyrics.compact([r[3] or lyrics.approximate(*r[:3]) for r in rows], duration)
             exact = all(r[3] for r in rows)
             label = origin + (" · метки слов" if exact else " · по строкам")
@@ -333,6 +334,7 @@ def prepare(work, dest, item, files, options, report):
                 lambda f, s: report(66 + int(20 * f), s),
                 notes,
                 isolated=vocal_ref is not None,
+                provider=bool(words_task and text),
             )
         report(87, "Проверяю видеоряд")
         if video_task:
@@ -380,6 +382,8 @@ def prepare(work, dest, item, files, options, report):
         "separator": model_name if separated or vocal else "",
         "vocal": vocal,
         "timing": label,
+        "language": song_languages.preference(options.get("lang")),
+        "has_source_marks": bool(text and any(r[3] for r in lyrics.parse(text, duration)[0])),
         "lyrics_source": origin.split(" · ")[0] if words_task and origin and label.startswith(origin) else "",
         "lines": lines,
         "notes": notes,

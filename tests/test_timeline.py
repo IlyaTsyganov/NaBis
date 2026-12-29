@@ -43,12 +43,12 @@ class Timeline(unittest.TestCase):
             self.assertTrue(server.preview_sync(host, {"id": "old"})["changed"])
             song.pop("lyrics_source")
             song["timing"] = "Свой LRC"
-            with self.assertRaises(server.UserError):
-                server.preview_sync(host, {"id": "old"})
+            self.assertTrue(server.preview_sync(host, {"id": "old"})["changed"])
+            self.assertEqual(song["lines"][1][0][1], 1.77)
             song.update(timing="Whisper", vocal=False)
             with self.assertRaises(server.UserError):
                 server.preview_sync(host, {"id": "old"})
-            self.assertEqual(decode.call_count, 2)
+            self.assertEqual(decode.call_count, 3)
 
     @staticmethod
     def displaced_phrase():

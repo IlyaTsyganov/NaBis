@@ -24,6 +24,7 @@ def build(dst):
         shutil.copy2(path, app)
     shutil.copytree(root / "web", app / "web", ignore=shutil.ignore_patterns("demo.mp3","fx-sound.mp3","vocal-panel.js","vocal-fx.js"))
     shutil.copy2(root / "README.md", dst)
+    shutil.copy2(root / "SONG_CHECKS.md", dst)
     # Keep DirectML inside the isolated worker, away from the alignment
     # libraries imported by the host. Include only the three licensed networks.
     sys.path.insert(0, str(root))

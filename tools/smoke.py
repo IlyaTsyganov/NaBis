@@ -15,6 +15,11 @@ import faster_whisper
 import onnxruntime
 import yt_dlp
 import ytmusicapi
+import langdetect
+import opencc
+import pypinyin
+import pykakasi
+import korean_romanizer
 import certifi
 
 root = Path(__file__).resolve().parent

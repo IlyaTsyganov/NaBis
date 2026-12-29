@@ -1,6 +1,4 @@
-"""Conservative recheck of automatic English marks against an isolated vocal."""
-
-import re
+"""Conservative recheck of multilingual word marks against an isolated vocal."""
 
 import numpy as np
 
@@ -8,24 +6,13 @@ import lyrics
 from windows_timing import attacks
 
 
-def is_english(text, language):
-    """The auto language fallback also covers other Latin scripts."""
-    if language != "auto":
-        return language == "en"
-    tokens = set(re.findall(r"[a-z]+", text.casefold()))
-    common = {"the", "and", "you", "your", "we", "of", "my", "me", "with", "this",
-              "that", "to", "it", "for", "what", "why", "how", "can", "just", "love",
-              "don", "all", "want", "is", "are", "was", "have", "will", "not", "like"}
-    return lyrics.language_for(text, language) == "en" and len(tokens & common) >= 2
-
-
-def english_views(lines, samples, model):
+def alignment_views(lines, samples, model, *, language):
     """Check word starts with a short window and a wider context."""
     from faster_whisper.tokenizer import Tokenizer
 
     tok = Tokenizer(model.hf_tokenizer, model.model.is_multilingual,
-                    task="transcribe", language="en")
-    rows = [(row[0][1], row[-1][2], " ".join(w[0] for w in row), None) for row in lines]
+                    task="transcribe", language=language)
+    rows = [(row[0][1], row[-1][2], " ".join(w[0] for w in row), row) for row in lines]
     views = []
     seen = set()
     for span, roll in ((7, .45), (12, 1.65)):
@@ -53,10 +40,10 @@ def english_views(lines, samples, model):
     return views
 
 
-def adjust_english(lines, views, onsets):
-    """Delay early starts only with acoustic support. Never move a row end."""
+def adjust_starts(lines, views, onsets):
+    """Move early or late starts only with acoustic support. Never move a row end."""
     out = [[list(w) for w in row] for row in lines]
-    for row, left, right in zip(out, *views):
+    for i, (row, left, right) in enumerate(zip(out, *views)):
         if not left or not right or not all(
                 [w[0] for w in view] == [w[0] for w in row] for view in (left, right)):
             continue
@@ -70,7 +57,7 @@ def adjust_english(lines, views, onsets):
         while j < len(row):
             a, b = left[j][1], right[j][1]
             shift = (a + b) / 2 - row[j][1]
-            if abs(a - b) > .09 or not .12 <= shift <= .6:
+            if abs(a - b) > .09 or not .12 <= abs(shift) <= .6:
                 j += 1
                 continue
             first = j
@@ -78,7 +65,7 @@ def adjust_english(lines, views, onsets):
             while j < len(row) and row[j][1] - row[j-1][2] < .025:
                 x, y = left[j][1], right[j][1]
                 next_shift = (x + y) / 2 - row[j][1]
-                if abs(x - y) > .09 or next_shift < .12 or abs(next_shift - shift) > .09:
+                if abs(x - y) > .09 or not .12 <= abs(next_shift) <= .6 or abs(next_shift - shift) > .09:
                     break
                 j += 1
 
@@ -91,9 +78,16 @@ def adjust_english(lines, views, onsets):
             # The next confirmed start (or a real rest) is a hard boundary.
             # Allow for consonants before the rise in vocal energy.
             attack = float(near[np.argmin(np.abs(near - old - shift))])
-            room = row[j-1][2] - row[j-1][1] - .11
-            move = min(attack - old, shift, room)
-            if move < .105 or attack - old - move > .09:
+            if shift > 0:
+                room = row[j-1][2] - row[j-1][1] - .11
+                move = min(attack - old, shift, room)
+            else:
+                floor = out[i-1][-1][2] if i else 0
+                if first:
+                    previous = row[first-1]
+                    floor = previous[1] + .11 if old - previous[2] < .025 else previous[2]
+                move = max(attack - old, shift, floor - old)
+            if move * np.sign(shift) < .105 or abs(attack - old - move) > .09:
                 continue
             if any(row[k][2] - row[k][1] < .09 for k in range(first, j)):
                 continue
@@ -105,20 +99,19 @@ def adjust_english(lines, views, onsets):
     return out
 
 
-def refine(lines, samples, language, model=None):
+def refine(lines, samples, language, model=None, *, progress=None):
     """Reuse the preparation model. A saved-song preview must work offline."""
     if not lines or len(samples) < 16000:
         return lines
     text = " ".join(w[0] for row in lines for w in row)
-    if not is_english(text, language):
-        return lines
+    lang = lyrics.language_for(text, language)
     try:
         onsets = attacks(samples)
         if not len(onsets):
             return lines
         if model is None:
-            model = lyrics.load_model(None, offline=True)
-        views = english_views(lines, samples, model)
+            model = lyrics.load_model(progress) if progress else lyrics.load_model(None, offline=True)
+        views = alignment_views(lines, samples, model, language=lang)
     except (ValueError, RuntimeError, IndexError, OSError, ImportError, lyrics.UserError):
         return lines
-    return adjust_english(lines, views, onsets)
+    return adjust_starts(lines, views, onsets)
