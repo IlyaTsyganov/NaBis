@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
+from unicodedata import normalize
 
 import numpy as np
 import readings
@@ -271,8 +272,10 @@ def align_group(model, tokenizer, samples, block, lower_bound=0):
         words = [w[0] for w in marked] if marked else text.split()
         for word in words:
             at = len(tokens)
-            prefix = "" if getattr(tokenizer, "language_code", None) in ("zh", "ja") else " "
-            tokens += tokenizer.encode(prefix + word)
+            # Some providers use Kangxi radicals in place of ordinary kanji.
+            # Normalize only the model input, keeping the original LRC spans.
+            no_space = getattr(tokenizer, "language_code", None) in ("zh", "ja")
+            tokens += tokenizer.encode(normalize("NFKC", word) if no_space else " " + word)
             line.append((word, at, len(tokens)))
         spans.append(line)
     if not 0 < len(tokens) < 425:
@@ -456,8 +459,8 @@ def recognize(model, samples, lang, progress, plain):
     if script in EAST_ASIAN:
         # Whisper and the lyrics provider often put boundaries in different
         # places. Match characters, then restore the supplied word grouping.
-        target = [norm(w) for w in wanted]
-        transcript = [norm(w[0]) for w in all_words]
+        target = [norm(normalize("NFKC", w)) for w in wanted]
+        transcript = [norm(normalize("NFKC", w[0])) for w in all_words]
         times = []
         for chars, (_, a, b) in zip(transcript, all_words):
             cuts = np.linspace(a, b, len(chars)+1)

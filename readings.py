@@ -1,6 +1,7 @@
 """Local readings for karaoke. Keep the original three-field LRC records untouched."""
 from functools import lru_cache
 import re
+from unicodedata import normalize
 
 from song_languages import EAST_ASIAN, HAN, HANGUL, KANA, from_lines
 
@@ -15,7 +16,17 @@ def _segments(text, lang):
     """Keep punctuation with its sung unit and Latin words intact."""
     if lang == "ja":
         try:
-            parts = [d["orig"] for d in _japanese().convert(text)]
+            lookup = normalize("NFKC", text)
+            if len(lookup) != len(text):
+                lookup = text
+            parts = []
+            pos = 0
+            for entry in _japanese().convert(lookup):
+                end = pos + len(entry["orig"])
+                if entry["orig"] != lookup[pos:end]:
+                    return [text]
+                parts.append(text[pos:end])
+                pos = end
         except (ImportError, OSError, ValueError, IndexError, KeyError):
             return [text]
         if "".join(parts) != text:
@@ -26,7 +37,7 @@ def _segments(text, lang):
     words = []
     prefix = ""
     for part in filter(None, parts):
-        if any(c.isalnum() for c in part):
+        if HAN.search(part) or any(c.isalnum() for c in part):
             words.append(prefix + part)
             prefix = ""
         elif words:
@@ -56,6 +67,7 @@ def _chinese(words):
     from pypinyin import lazy_pinyin, Style
 
     # Phrase context disambiguates characters even across adjacent LRC tags.
+    words = [normalize("NFKC", word) for word in words]
     text = "".join(words)
     # Only normalize the dictionary lookup. Traditional script stays on screen.
     lookup = _simplifier().convert(text)
@@ -93,32 +105,51 @@ def _hepburn_parts(text):
         yield source, reading
 
 
+def _romanize(text):
+    return "".join(r for _, r in _hepburn_parts(text))
+
+
+def _reading_cut(source, reading, pos):
+    """Find a timed boundary inside a dictionary entry, in Latin characters."""
+    left, right = source[:pos], source[pos:]
+    # Kana counts are misleading for digraphs and doubled consonants. Use the
+    # actual pronunciation on either side, retaining context from the full word.
+    if not HAN.search(right):
+        suffix = _romanize(right)
+        if suffix and reading.endswith(suffix) and len(suffix) < len(reading):
+            return len(reading) - len(suffix)
+    if not HAN.search(left):
+        prefix = _romanize(left)
+        if prefix and reading.startswith(prefix) and len(prefix) < len(reading):
+            return len(prefix)
+    # Compound kanji may have a completely different reading on their own.
+    units = re.findall(r"n(?![aeiouy])|[bcdfghjklmnpqrstvwxyz]*[aeiou]|.", reading, re.S)
+    return len("".join(units[:round(len(units) * pos / len(source))]))
+
+
 def _japan(words):
+    words = [normalize("NFKC", word) for word in words]
     text = "".join(words)
     parts = list(_hepburn_parts(text))
     if "".join(s for s, _ in parts) != text:
-        return ["".join(r for _, r in _hepburn_parts(w)) for w in words]
-    # A provider may split a kanji compound into individually timed characters.
-    # Keep consonants with their vowel and never lose a provider boundary.
-    bounds, cursor = [], 0
-    for word in words:
-        cursor += len(word)
-        bounds.append(cursor)
+        return [_romanize(w) for w in words]
     result = [""] * len(words)
-    cursor = index = 0
+    index = offset = 0
     for source, reading in parts:
-        end = cursor + len(source)
-        first = cursor
-        units = re.findall(r"n(?![aeiouy])|[bcdfghjklmnpqrstvwxyz]*[aeiou]|.", reading, re.S)
-        while cursor < end:
-            stop = min(end, bounds[index])
-            a = round(len(units) * (cursor-first) / len(source))
-            b = round(len(units) * (stop-first) / len(source))
-            result[index] += "".join(units[a:b])
-            cursor = stop
-            if cursor == bounds[index]:
+        pos = cut = 0
+        while pos < len(source):
+            n = min(len(source) - pos, len(words[index]) - offset)
+            pos += n
+            offset += n
+            stop = len(reading) if pos == len(source) else _reading_cut(source, reading, pos)
+            stop = max(cut, stop)
+            result[index] += reading[cut:stop]
+            cut = stop
+            if offset == len(words[index]):
                 index += 1
-    return result
+                offset = 0
+    return [r if r and not (HAN.search(r) or KANA.search(r)) else _romanize(w)
+            for w, r in zip(words, result)]
 
 
 def _korea(words):

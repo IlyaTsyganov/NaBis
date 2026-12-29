@@ -49,6 +49,11 @@ class Languages(unittest.TestCase):
             ("ja", ["東", "京", "へ"], ["tou", "kyou", "e"]),
             ("ja", ["今日", "は", "晴れ"], ["kyou", "wa", "hare"]),
             ("ja", ["待っ", "てる"], ["mat", "teru"]),
+            ("ja", ["⼆⼈", "で"], ["futari", "de"]),
+            ("ja", ["フェ", "ン", "ス"], ["fe", "n", "su"]),
+            ("ja", ["い", "つ", "も", "だっ", "た"], ["i", "tsu", "mo", "dat", "ta"]),
+            ("ja", ["が", "っ", "こ", "う"], ["ga", "k", "ko", "u"]),
+            ("zh", ["⽇", "⽉"], ["rì", "yuè"]),
             ("ko", ["한", "국", "어"], ["han", "gu", "geo"]),
             ("ko", ["좋은", "날"], ["joeun", "nal"]),
         ]:
@@ -78,7 +83,8 @@ class Languages(unittest.TestCase):
             self.assertEqual(readings.tokenize("夜空", "ja"), "夜空")
 
     def test_untimed_segmentation_keeps_words_marks_and_punctuation(self):
-        for lang, phrase in [("ja", "今日は晴れ！"), ("zh", "重庆，你好！"), ("ko", "한국어")]:
+        for lang, phrase in [("ja", "今日は晴れ！"), ("ja", "⼆⼈で"),
+                             ("zh", "重庆，你好！"), ("ko", "한국어")]:
             rows, _ = lyrics.song_text("[00:00.10]"+phrase, 4., lang)
             self.assertGreater(len(rows[0][2].split()), 1)
             self.assertEqual(rows[0][2].replace(" ", ""), phrase)
@@ -169,3 +175,98 @@ class Timing(unittest.TestCase):
             self.assertIs(check.call_args.args[-1], load.return_value)
             self.assertEqual(self.build(text=raw,provider=False)[0], rows)
             check.assert_called_once()
+
+
+class VocalBoundaries(unittest.TestCase):
+    def refine(self, rows, estimates, peaks, intervals, lang="en"):
+        """Use independent model and waveform fixtures. No downloaded data."""
+        before = deepcopy(rows)
+        sample = np.zeros(16*16000, dtype=np.float32)
+        for start, end in intervals:
+            sample[round(start*16000):round(end*16000)] = .2
+        views = []
+        for starts in estimates:
+            view = deepcopy(rows)
+            for w, t in zip(sum(view, []), starts):
+                w[1] = t
+            views.append(view)
+        with (patch("vocal_timing.attacks", return_value=np.array(peaks)),
+              patch("vocal_timing.alignment_views", return_value=views)):
+            out = vocal_timing.refine(rows, sample, lang, object())
+        self.assertEqual(rows, before)
+        words = sum(out, [])
+        self.assertEqual([[w[0] for w in row] for row in rows], [[w[0] for w in row] for row in out])
+        self.assertTrue(all(0 <= a < b <= 16 for _, a, b in words))
+        self.assertTrue(all(x[2] <= y[1] for x, y in zip(words, words[1:])))
+        return out
+
+    def test_silent_initial_mark_requires_an_audible_pickup(self):
+        rows = [[["Test", 0., 1.]], [["zwei", 3., 3.5]]]
+        def check(bursts):
+            return self.refine(rows, [[0., 3.]]*2, [2.8, 3.], bursts, "de")
+        self.assertEqual(check([(2.8, 3.4)])[0][0][1:], [2.78, 3.])
+        self.assertEqual(check([(3., 3.4)]), rows)
+        self.assertEqual(check([(.2, .4), (2.8, 3.4)]), rows)
+
+    def test_after_pause_respects_soft_consonants(self):
+        rows = [[["A", .1, .6]], [["B", 2., 2.7]]]
+        def check(bursts):
+            return self.refine(rows, [[.1, 2.]]*2, [.1, 2.16], bursts, "pl")
+        self.assertEqual(check([(.1, .6), (2.16, 2.7)])[1][0][1], 2.125)
+        self.assertEqual(check([(.1, .6), (2., 2.7)]), rows)
+
+    def test_whole_track_needs_both_consistent_offsets_and_quieter_rests(self):
+        rows = [[["あ", t+j*.25, t+(j+1)*.25] for j in range(6)] for t in (1, 4, 7, 10)]
+        targets = [a+.5 for _, a, b in sum(rows, [])]
+        targets[0] = 1.27
+        bursts = [(1.27, 3.), (4.5, 6.), (7.5, 9.), (10.5, 12.)]
+        fixed = self.refine(rows, [targets]*2, targets, bursts, "ja")
+        self.assertEqual(fixed[0][0][1], 1.27)
+        self.assertEqual(fixed[-1][-1][2], 12.)
+        self.assertEqual(self.refine(fixed, [targets]*2, targets, bursts, "ja"), fixed)
+        for views, intervals in [([targets]*2, [(0., 16.)]),
+                                 ([targets, [t-.5 for t in targets]], bursts)]:
+            result = self.refine(rows, views, targets, intervals, "ja")
+            self.assertEqual(result[-1][-1][2], rows[-1][-1][2])
+
+    def test_single_han_uses_the_tracks_own_pattern_not_a_language_constant(self):
+        rows = [[["月", i*.5, (i+1)*.5] for i in range(16)]]
+        original = [w[1] for w in rows[0]]
+        peaks = [0., .5] + [t+.2 for t in original[2:]]
+        shifted = self.refine(rows, [original]*2, peaks, [(0., 8.)], "zh")
+        self.assertEqual(shifted[0][1][1], .5)
+        self.assertAlmostEqual(shifted[0][2][1], 1.17)
+        self.assertEqual(shifted[0][1][2], shifted[0][2][1])
+        self.assertEqual(self.refine(rows, [original]*2, peaks[:6], [(0., 8.)], "zh"), rows)
+        self.assertEqual(self.refine(rows, [original]*2, peaks, [(0., 8.)], "ja"), rows)
+
+    def test_late_single_syllable_preserves_the_new_breath(self):
+        rows = [[["火", .2, 1.]], [["光", 1., 2.2]]]
+        out = self.refine(rows, [[.2, 1.85]]*2, [.2, 1.88], [(.2, 1.26), (1.88, 2.2)], "zh")
+        self.assertEqual(out[1][0][1], 1.85)
+        self.assertAlmostEqual(out[0][0][2], 1.26, delta=.02)
+
+    def test_crowded_pickup_moves_with_its_neighbour(self):
+        rows = [[["별", .1, .9], ["두", .9, 1.03], ["개", 1.03, 2.]]]
+        votes = [.1, 1.54, 1.74]
+        out = self.refine(rows, [votes]*2, [.1, 1.57], [(.1, 1.2), (1.57, 2.)], "ko")
+        self.assertEqual(out[0][1][1:], [1.54, 1.74])
+        self.assertEqual(out[0][2][1:], [1.74, 2.])
+        self.assertEqual(self.refine(rows, [votes]*2, [.1, 1.57], [(.1, 2.)], "ko"), rows)
+
+    def test_long_shift_requires_repeats_two_attacks_and_the_next_anchor(self):
+        rows = [[["A", t, t+.5], ["B", t+.5, t+1.6]] for t in (0., 2., 4.)]
+        rows.extend([[["A", 6., 6.5], ["B!", 6.5, 6.9]],
+                     [["C", 6.9, 8.], ["D", 8., 9.], ["E", 9., 9.5]]])
+        votes = [w[1] for w in sum(rows, [])]
+        votes[-4:-1] = [6.8, 8.3, 8.65]
+        def check(data, peaks):
+            times = votes[-sum(map(len, data)):]
+            return self.refine(data, [times]*2, peaks, [(0., 10.)], "pl")
+        peaks = [8.36, 8.72, 9.]
+        fixed = check(rows, peaks)
+        self.assertEqual(fixed[-2][-1][1:], [6.8, 8.3])
+        self.assertEqual(fixed[-1][0][1:], [8.3, 8.65])
+        self.assertEqual(fixed[-1][-1], rows[-1][-1])
+        self.assertEqual(check(rows[1:], peaks), rows[1:])
+        self.assertEqual(check(rows, peaks[1:]), rows)

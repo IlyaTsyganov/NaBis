@@ -21,7 +21,7 @@
 | Испанский, Испания | Álvaro Soler — Sofia |
 | Испанский, Мексика | Julieta Venegas — Me Voy |
 | Французский | Joe Dassin — Salut |
-| Итальянский | Mahmood — Soldi |
+| Итальянский | Tiziano Ferro — Sere nere |
 | Немецкий | Nena — 99 Luftballons |
 | Польский | Daria Zawiałow — Kaonashi |
 | Португальский, Португалия | Mariza — Chuva |

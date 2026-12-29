@@ -6,7 +6,7 @@ import re
 REGIONS = {"es-ES": "es", "es-MX": "es", "pt-PT": "pt", "pt-BR": "pt"}
 LANGUAGES = frozenset("ru en uk es pt de fr it pl ja ko zh tr nl sv fi ar hi el he id vi cs ro hu da no".split())
 EAST_ASIAN = {"zh", "ja", "ko"}
-HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]")
+HAN = re.compile(r"[\u2f00-\u2fd5\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]")
 KANA = re.compile(r"[ぁ-ゟァ-ヿｦ-ﾟ]")
 HANGUL = re.compile(r"[가-힣ㄱ-ㅣᄀ-ᇿ]")
 
