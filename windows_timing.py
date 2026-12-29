@@ -8,18 +8,14 @@ from scipy import signal
 from word_timing import RATE
 
 
-def _key(row):
-    return tuple("".join(c for c in w[0].casefold().replace("ё", "е") if c.isalnum())
-                 for w in row)
-
-
 def repeated_offsets(rows, samples):
     """Match identical text only when the isolated voice confirms the same take."""
     rate = 2000
     signal2 = signal.resample_poly(samples, 1, 8)
     groups = defaultdict(list)
     for i, row in enumerate(rows):
-        key = _key(row)
+        key = tuple("".join(c for c in w[0].casefold().replace("ё", "е") if c.isalnum())
+                    for w in row)
         if sum(map(len, key)) >= 6:
             groups[key].append(i)
     for indices in groups.values():
@@ -75,111 +71,6 @@ def attacks(samples):
     rise = smoothed[4:] - smoothed[:-4]
     candidates = signal.find_peaks(rise, distance=7, height=1.6)[0]
     return (candidates[smoothed[candidates + 4] > -10.5] + 1) / 100
-
-
-def early_repeats(rows):
-    """Find a stretched first word followed by early internal boundaries."""
-    groups = defaultdict(list)
-    for i, row in enumerate(rows):
-        if len(row) < 4 or not 1.2 <= row[-1][2] - row[0][1] <= 6:
-            continue
-        if any(b[1] != a[2] for a, b in zip(row, row[1:])):
-            continue
-        key = _key(row)
-        if all(key) and sum(map(len, key)) >= 9:
-            groups[key].append(i)
-    for indices in groups.values():
-        for pos, i in enumerate(indices):
-            row = rows[i]
-            peers = []
-            suspect = False
-            for j in indices[max(0, pos-4):pos+5]:
-                if j == i:
-                    continue
-                ref = rows[j]
-                # Compare word starts relative to the end of the phrase.
-                delta = row[-1][2] - ref[-1][2]
-                lead = [b[1] + delta - a[1] for a, b in zip(row, ref)]
-                if abs(lead[-1]) > .20 or implausible(ref).any():
-                    continue
-                peers.append(j)
-                if (.24 <= lead[0] <= 1 and lead[0] - lead[1] >= .15
-                        and max(lead[1:3]) >= .14):
-                    suspect = True
-            if suspect:
-                # Check the other takes too, including those that would
-                # support leaving the current word starts alone.
-                yield i, peers
-
-
-def _spectrum(samples, end, count):
-    # Compare changing vocal timbre in 20 ms frames. Remove both overall
-    # level and stationary colour so a sustained note alone cannot vote.
-    hop = RATE // 50
-    stop = end * hop
-    if stop > len(samples) or stop < count * hop:
-        return None
-    frames = samples[stop-count*hop:stop].reshape(count, hop)
-    if np.mean(frames ** 2) < 1e-5:
-        return None
-    bins = np.abs(np.fft.rfft(frames * np.hanning(hop), axis=1))[:, 1:]
-    bands = np.log(.001 + (bins.reshape(count, 32, 5) ** 2).sum(axis=2))
-    bands -= bands.mean(axis=1, keepdims=True)
-    bands -= bands.mean(axis=0)
-    return bands / np.maximum(.01, np.linalg.norm(bands, axis=1, keepdims=True))
-
-
-def _match_ending(samples, end, other):
-    # Different takes can agree on the last few syllables even when their
-    # waveforms do not correlate. Search +/-200 ms around the marked end.
-    a, b = round(end * 50), round(other * 50)
-    seed = _spectrum(samples, a, 60)
-    window = _spectrum(samples, b + 10, 80)
-    if seed is None or window is None:
-        return None
-    shifts = np.lib.stride_tricks.sliding_window_view(window, 60, axis=0)
-    scores = np.einsum("ik,jki->ji", seed, shifts)
-    means = scores.mean(axis=1)
-    k = int(means.argmax())
-    alternative = means[np.abs(np.arange(len(means)) - k) > 3].max()
-    if (means[k] < .5 or means[k] - alternative < .12
-            or scores[k].reshape(3, 20).mean(axis=1).min() < .35):
-        return None
-    return (a - b + 10 - k) / 50
-
-
-def align_repeats(rows, samples):
-    """Delay only the early prefix of a line, keeping its anchored ending."""
-    result = list(rows)
-    for i, peers in early_repeats(rows):
-        row = rows[i]
-        estimates = []
-        for j in peers:
-            ref = rows[j]
-            delta = _match_ending(samples, row[-1][2], ref[-1][2])
-            if delta is None or abs(ref[-1][2] + delta - row[-1][2]) > .12:
-                continue
-            estimates.append([b[1] + delta - a[1] for a, b in zip(row, ref)])
-        if not estimates or np.ptp(estimates, axis=0).max() > .12:
-            continue
-        lead = np.median(estimates, axis=0)
-        if not (.2 <= lead[0] <= .9 and lead[0] - lead[1] >= .15
-                and max(lead[1:3]) >= .12 and abs(lead[-1]) <= .12
-                and min(lead[1:]) >= -.12 and max(lead[1:]) <= .60):
-            continue
-        starts = [w[1] for w in row]
-        for n, shift in enumerate(lead[:-1]):
-            if shift >= .12:
-                starts[n] = round(float(starts[n] + shift), 3)
-        if min(np.diff(starts)) < .095 - 1e-6:
-            continue
-        if i and row[0][1] - rows[i-1][-1][2] < .06:
-            # Keep the preceding word on screen until the new entrance.
-            prev = result[i-1]
-            result[i-1] = prev[:-1] + [[prev[-1][0], prev[-1][1], starts[0]]]
-        result[i] = [[word, start, stop] for (word, _, _), start, stop in
-                     zip(row, starts, starts[1:] + [row[-1][2]])]
-    return result
 
 
 def polish(rows, samples, hints=None):

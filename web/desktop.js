@@ -88,7 +88,7 @@ window.NaBisDesktop = (() => {
           element.classList.remove('preview');
           element.textContent = index ? song.artist : song.title;
         });
-        showCounter(null, 'ИНСТРУМЕНТАЛ');
+        showCounter(null, tr('ИНСТРУМЕНТАЛ'));
       }
       return;
     }

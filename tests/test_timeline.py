@@ -143,6 +143,64 @@ class Timeline(unittest.TestCase):
         lrc = lyrics.lrc(timed)
         self.assertEqual(lyrics.lrc([r[3] for r in lyrics.parse(lrc, 2)[0]]), lrc)
 
+    @staticmethod
+    def vocal_fixture(spans, seconds=6):
+        # Synthetic carrier and unvoiced hiss, no music or model downloads.
+        t = np.arange(seconds * wt.RATE) / wt.RATE
+        samples = np.zeros_like(t, dtype="f")
+        for a, b, frequency in spans:
+            region = (a <= t) & (t < b)
+            samples[region] = .12 * np.sin(2 * np.pi * frequency * t[region])
+        return samples, np.zeros((seconds * 50, len(wt.ALPHABET)), dtype="f")
+
+    def test_sibilant_before_two_weak_words_does_not_start_the_fill(self):
+        rows = [[["Свет", .5, 1.3], ["дня", 1.3, 2.2], ["вновь", 2.2, 2.8]]]
+        samples, scores = self.vocal_fixture([(.5, .95, 5500), (1.1, 1.35, 230), (1.7, 2., 215)])
+        original = lyrics.lrc(rows)
+        result = wt.sync_phrases(rows, samples, scores)
+        self.assertAlmostEqual(result[0][0][1], .96, delta=.04)
+        self.assertAlmostEqual(result[0][1][1], 1.56, delta=.04)
+        self.assertLessEqual(result[0][0][2], result[0][1][1])
+        self.assertEqual(result[0][2], rows[0][2])
+        self.assertEqual(wt.sync_phrases(result, samples, scores), result)
+        self.assertEqual(lyrics.lrc(rows), original)
+        # One early syllable cannot move its correctly timed neighbour.
+        scores[27, wt.ALPHABET.index("с")] = 9
+        self.assertEqual(wt.sync_phrases(rows, samples, scores), rows)
+        self.assertEqual(wt.sync_phrases(rows, samples), rows)
+
+    def test_isolated_vowel_after_sustain_keeps_the_breath(self):
+        rows = [[["тон", .6, 1.1]], [["и", 1.1, 2.5], ["мир", 3., 3.6]]]
+        samples, scores = self.vocal_fixture([(.6, 2., 235), (2., 2.78, 5100),
+                                             (2.78, 2.95, 200), (3., 3.6, 215)])
+        for frame, token in [(100, "|"), (142, "и"), (148, "|"), (155, "м"), (160, "и"), (165, "р")]:
+            scores[frame, wt.ALPHABET.index(token)] = 9
+        result = wt.sync_phrases(rows, samples, scores)
+        self.assertEqual(result[0][0][2], 2.)
+        self.assertEqual(result[1][0][1:], [2.78, 3.])
+        self.assertEqual(result[1][1], rows[1][1])
+        self.assertEqual(wt.sync_phrases(result, samples, scores), result)
+        # CTC alone cannot move a vowel when the voice is continuous.
+        steady, _ = self.vocal_fixture([(.6, 3.6, 215)])
+        self.assertEqual(wt.sync_phrases(rows, steady, scores), rows)
+        scores[148] = 0
+        self.assertEqual(wt.sync_phrases(rows, samples, scores), rows)
+
+    def test_collapsed_pickup_and_next_word_move_together_mid_song(self):
+        rows = [[["звук", 11., 11.6]], [["а", 11.6, 11.7], ["начало", 11.7, 13.5],
+                                         ["здесь", 13.5, 14.]]]
+        samples, scores = self.vocal_fixture([(11., 11.78, 220), (12., 12.22, 185),
+                                              (12.36, 13.4, 225)], 15)
+        for frame, token in [(603, "а"), (610, "|"), (621, "ч"), (626, "а")]:
+            scores[frame, wt.ALPHABET.index(token)] = 9
+        result = wt.sync_phrases(rows, samples, scores)
+        self.assertEqual(result[1][0][1:], [12., 12.2])
+        self.assertEqual(result[1][1][1:], [12.2, 13.5])
+        self.assertEqual(result[1][2], rows[1][2])
+        self.assertEqual(wt.sync_phrases(result, samples, scores), result)
+        scores[626] = 0
+        self.assertEqual(wt.sync_phrases(rows, samples, scores), rows)
+
     def test_no_phantom_voice_in_long_break(self):
         samples = np.zeros(6*16000)
         samples[:3000] = .2

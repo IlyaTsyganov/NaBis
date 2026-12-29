@@ -245,8 +245,14 @@ footer,
   word-spacing: 0.065em;
   font-weight: 800;
 }
-.brand img {
-  width: 41px;
+.brandMark {
+  display:block;
+  flex:none;
+  width:41px;
+  aspect-ratio:42 / 36;
+  background:var(--search-fill, var(--lime));
+  -webkit-mask:url('/logo.svg') center / contain no-repeat;
+  mask:url('/logo.svg') center / contain no-repeat;
 }
 nav {
   gap: 20px;
@@ -335,11 +341,6 @@ main.frame {
   align-items: center;
   gap: 12px;
   margin-bottom: 8px;
-}
-#sites {
-  font-size: 13px;
-  padding: 5px 0;
-  color: var(--lav);
 }
 .query-label {
   display: block;
@@ -484,37 +485,6 @@ main.frame {
   gap: 6px 20px;
   margin-top: 14px;
 }
-.siteLinks {
-  display: flex;
-  gap: 7px;
-  flex-wrap: wrap;
-  margin: 10px 0;
-}
-.siteLinks a {
-  font-size: 13px;
-  line-height: 1.4;
-  padding: 8px 12px;
-  color: var(--lav);
-  text-decoration: none;
-  border: 1px solid var(--line);
-  border-radius: 20px;
-}
-.siteLinks a:hover, .siteLinks a:focus-visible {
-  background: var(--lav);
-  color: #141218;
-}
-button.siteChoice {
-  display: block;
-  background: none;
-  color: var(--low);
-  font-size: 12px;
-  min-height: 24px;
-  height: auto;
-  border: 0;
-  padding: 3px 0;
-  text-align: left;
-}
-button.siteChoice:hover { color: var(--lime); }
 .source {
   position: relative;
   gap: 6px;
@@ -1594,7 +1564,7 @@ input[type='range']::-moz-range-progress {
     font-size: 24px;
     gap: 5px;
   }
-  .brand img {
+  .brandMark {
     width: 32px;
   }
   nav button.sub {
@@ -1874,7 +1844,7 @@ input[type='range']::-moz-range-progress {
   .brand {
     font-size: 21px;
   }
-  .brand img {
+  .brandMark {
     width: 26px;
   }
   nav {
@@ -1969,8 +1939,8 @@ header {
 nav .sub { font-size: 13px; }
 nav .sub svg { color: #bdbbce; }
 .brand { gap: 7px; }
-.brand img { transform: translateY(2px); }
-.brand:hover img { animation: nabisBounce .42s ease-in-out; }
+.brandMark { transform: translateY(2px); }
+.brand:hover .brandMark { animation: nabisBounce .42s ease-in-out; }
 h1 {
   line-height: 1.08;
   letter-spacing: -.066em;
@@ -1992,7 +1962,6 @@ h1 span {
 #search { margin-top: clamp(24px, 2.45vw, 36px); }
 .query-label { font-size: 13px; color: #c4c3ce; }
 .query-top { margin-bottom: 10px; }
-#sites { font-size: 12px; }
 .lookup .fields {
   align-items: center;
   padding: 6px;
@@ -2233,8 +2202,7 @@ h1 span {
 #library .disc { transition: transform .25s; }
 #library .track:hover .disc { transform:rotate(-5deg) scale(1.04); }
 #jobs .jobbar span { border-radius:8px; background:linear-gradient(90deg, #92c984, var(--lime)); }
-#matches .watch-video, #matches .siteChoice { margin-right:15px; }
-#matches .siteChoice { display:inline-flex; }
+#matches .watch-video { margin-right:15px; }
 #results .check { font-size:14px; }
 #popup {
   background:#1b1b23;
@@ -2340,7 +2308,7 @@ body.encoreOpen { overflow:hidden; }
   letter-spacing:-.055em;
   gap:7px;
 }
-.encoreBrand img { width:1.28em; }
+.encoreBrand .brandMark { width:1.28em; }
 .encoreTop button,.encoreFoot button {
   background:#ffffff0b;
   border:1px solid #ffffff20;
@@ -2428,7 +2396,6 @@ body.encoreOpen { overflow:hidden; }
   #matches .track { flex-wrap:wrap; gap:8px; }
   #matches .track > .stretch { flex-basis:100%; margin-bottom:5px; }
   #matches .track button[data-act='listen'], #matches .track>.accent { flex:1; min-height:42px; }
-  #matches .siteChoice { padding-block:4px; }
   .encoreFrame { width:89%; padding-top:max(3vh,env(safe-area-inset-top)); }
   .encoreTop button,.encoreFoot button { min-height:40px; font-size:13px; padding:9px 14px; }
   .encoreFoot,.encoreProgress { gap:12px; }
@@ -2452,6 +2419,16 @@ body.encoreOpen { overflow:hidden; }
   .encoreFrame { padding-block:12px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .encoreSleeve i,.brand:hover img,#browse:focus-within h1 span { animation:none; }
+  .encoreSleeve i,.brand:hover .brandMark,#browse:focus-within h1 span { animation:none; }
   .encoreArt:hover .encoreMic { transform:translateX(-50%) rotate(23deg); }
 }
+
+/* Static, palette-matched stage if accelerated drawing is unavailable. */
+#stage {
+  background:
+    radial-gradient(ellipse at 10% 27%,color-mix(in srgb,var(--sky-0) 38%,transparent),transparent 62%),
+    radial-gradient(ellipse at 88% 73%,color-mix(in srgb,var(--sky-1) 40%,transparent),transparent 62%),
+    radial-gradient(ellipse at 54% 3%,color-mix(in srgb,var(--sky-2) 28%,transparent),transparent 54%),
+    var(--paper,#111115);
+}
+#stage.hasClip #sky {visibility:hidden}

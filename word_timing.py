@@ -238,6 +238,119 @@ def _release(power, start, scan, limit, fallback):
     return min(limit, max(fallback, scan + .12))
 
 
+_VOWELS = frozenset("аеёиоуыэюя")
+
+
+def _syllable_pair(tokens, power, start, stop):
+    """Estimate two missing onsets only if two distinct vowels fit this span."""
+    if not .55 <= stop - start <= 2.4:
+        return
+    if any(sum(c in _VOWELS for c in token) != 1 for token in tokens):
+        return
+    left = round(start * 50)
+    # Include the onset of the next word so a clipped final vowel still
+    # has enough frames to verify it. Ignore activity starting beyond stop.
+    window = power[left:round((stop + .16) * 50)]
+    if len(window) < 20:
+        return
+    gate = max(1e-5, np.percentile(window, 85) * .02)
+    edges = np.flatnonzero(np.diff(np.r_[0, window > gate, 0])).reshape(-1, 2)
+    runs = []
+    for first, last in edges:
+        if (left + first) / 50 >= stop:
+            break
+        if last - first < 3:
+            continue
+        if runs and first - runs[-1][1] <= 2:
+            runs[-1][1] = last  # a brief dip inside one vowel
+        else:
+            runs.append([first, last])
+    runs = [(first, last) for first, last in runs if last - first >= 5]
+    if len(runs) != 2 or runs[1][0] - runs[0][1] < 6:
+        return
+    proposed = []
+    for token, (first, _) in zip(tokens, runs):
+        # Include the leading consonants, not just the loud vowel.
+        consonants = next(k for k, c in enumerate(token) if c in _VOWELS)
+        lead = min(.18, .05 + .045 * consonants)
+        proposed.append(round(float(left + first) / 50 - lead, 3))
+    return proposed
+
+
+def _voiced_power(samples):
+    """Lower-band power on the same 20 ms clock as the speech model."""
+    # Sibilants and leftover percussion can be louder than a vowel in the
+    # isolated stem. Look for sustained energy in the lower voice band.
+    sos = signal.butter(3, (90, 1000), "bandpass", fs=RATE, output="sos")
+    # Keep only frame energies, not an extra double-precision copy of the song.
+    power = np.empty(len(samples) // HOP)
+    state = np.zeros((len(sos), 2))
+    for f in range(0, len(power), 500):
+        block = samples[f*HOP:min(f+500, len(power))*HOP]
+        band, state = signal.sosfilt(sos, block, zi=state)
+        power[f:f+500] = np.mean(band.reshape(-1, HOP)**2, axis=1)
+    return power
+
+
+def _check_early_words(words, samples, marks, starts, tails):
+    """Repair local entrances missed by DTW without shifting the rest of the line."""
+    power = _voiced_power(samples)
+    releases = {}
+    for i, (word, a, end) in enumerate(words[:-1]):
+        if starts[i] != a:
+            continue
+        text = letters(word)
+        peaks, following = marks[i:i+2]
+        nxt = starts[i+1]
+        # A single vowel often gets attached to the preceding held note.
+        # Require a fresh onset, a separator and two sounds in the next word.
+        if text in _VOWELS and 0 in peaks:
+            peak = peaks[0]
+            divider = following.get(-1, 0)
+            hits = [t for k, t in following.items() if k >= 0]
+            if not (.35 < peak - a <= 2.4 and .04 <= divider - peak <= .26
+                    and len(hits) >= 2 and 0 <= min(hits) - divider < .4):
+                continue
+            n = round(peak * 50)
+            attack = power[n-4:n+5]
+            before = power[n-17:n-6]
+            if (len(attack) < 6 or not len(before)
+                    or np.median(attack) < max(1e-5, 6 * np.median(before))):
+                continue
+            # A collapsed pickup can leave both words before the vowel.
+            # Move the pair together, keeping the next reliable boundary.
+            if nxt < peak:
+                if (nxt != words[i+1][1] or nxt - a > .2 or i+2 >= len(words)
+                        or starts[i+2] < max(hits) + .04 or divider > words[i+1][2] - .12
+                        or starts[i+2] - divider < .12):
+                    continue
+                starts[i+1] = divider
+            elif not .04 <= nxt - peak <= .42:
+                continue
+            starts[i] = round(peak - .06, 3)
+            tails[i] = peak
+            if i and a < peaks.get(-1, 0) < starts[i] - .12 and a - words[i-1][2] < .07:
+                # The separator marks the end of the held note. A breath
+                # before the pickup should stay unhighlighted.
+                releases[i-1] = peaks[-1]
+            continue
+
+        # No reliable first phones. Only delay a pair if both estimates
+        # are early and neither contradicts an already matched sound.
+        if (0 in peaks or 0 in following or i+2 >= len(words)
+                or end < nxt - .07 or nxt != words[i+1][1]
+                or words[i+1][2] < starts[i+2] - .07):
+            continue
+        pair = _syllable_pair((text, letters(words[i+1][0])), power, a, starts[i+2])
+        if not pair or min(pair[1] - pair[0], starts[i+2] - pair[1]) < .08:
+            continue
+        if all(.09 < onset - starts[j] <= .75 and
+               all(t >= onset - .04 for k, t in marks[j].items() if k >= 0)
+               for j, onset in enumerate(pair, i)):
+            starts[i:i+2] = pair
+    return releases
+
+
 def sync_phrases(rows, samples, logits=None):
     """Recheck displaced words across line breaks on an isolated vocal stem."""
     words = [w for row in rows for w in row]
@@ -316,6 +429,8 @@ def sync_phrases(rows, samples, logits=None):
             if len(voice) and voice.max() > 1e-4:
                 starts[i] = round(nxt - .11, 3)
 
+    releases = _check_early_words(words, samples, marks, starts, tails) if logits is not None else {}
+
     result = []
     i = 0
     for row in rows:
@@ -326,7 +441,9 @@ def sync_phrases(rows, samples, logits=None):
             joined = i+1 < len(words) and words[i+1][1] - b < .07
             end = min(limit, b)
             tail = tails.get(i)
-            if start != a or (joined and limit > b + .07) or (
+            if i in releases:
+                end = min(limit, releases[i])
+            elif start != a or (joined and limit > b + .07) or (
                     tail is not None and tail > b - .08 and .12 < limit - b < 5):
                 scan = max(start + .06, tail if tail is not None else b)
                 end = _release(power, start, scan, limit, b)

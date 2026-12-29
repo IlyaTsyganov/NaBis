@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src 'self' file:">
+<title>На бис · Размер видео на сцене</title>
+<style>
+@font-face{font-family:Manrope;src:url(../web/fonts/Manrope.ttf) format('truetype');font-weight:200 800}
+*{box-sizing:border-box}
+:root{font:600 15px Manrope,-apple-system,system-ui,sans-serif;color:#faf9fd;color-scheme:dark;--peach:#ffa387;--lime:#d3fc6a;--soft:#bbb9c6}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0a0d}
+main{width:min(1180px,100%);padding:0 28px;background:radial-gradient(ellipse at 2% 50%,#75629528,transparent 52%),radial-gradient(ellipse at 94% 4%,#ba613623,transparent 52%),#141418;overflow:hidden}
+header,footer,.row,.tools{display:flex;align-items:center;flex-wrap:wrap;gap:14px}
+header,footer{justify-content:space-between;padding:21px 0}
+header{border-bottom:1px solid #ffffff15}
+header strong{font-size:29px;line-height:1;letter-spacing:-.07em}
+header strong b{color:var(--peach)}
+header .row{gap:20px}
+.sub{color:var(--soft);font-size:14px}
+fieldset{display:flex;margin:0;padding:4px;border:1px solid #ffffff1c;border-radius:16px;background:#101014}
+label{position:relative;cursor:pointer}
+label span{display:block;padding:10px 16px;font-variant-numeric:tabular-nums;border-radius:12px;color:var(--soft)}
+label input{position:absolute;opacity:0}
+input:checked+span{color:#241b19;background:var(--peach);font-weight:800}
+input:focus-visible+span,button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.stage{display:grid;grid-template-columns:var(--w) minmax(0,1fr);gap:28px;align-items:center;min-height:clamp(396px,calc(100svh - 202px),553px);padding:34px 0}
+figure{margin:0;justify-self:center}
+.video{display:grid;align-items:center;background:#030306;width:var(--w);height:var(--h);box-shadow:0 8px 40px #0004;outline:1px solid #ffffff12}
+svg{width:100%;display:block;max-height:100%}
+figcaption{font-size:13px;margin-top:12px;color:var(--soft);text-align:center}
+.lyrics{container-type:inline-size;text-align:center;min-width:0}
+.lyrics p{margin:0;font-weight:750;letter-spacing:-.047em;text-wrap:balance;line-height:1.2}
+.lyrics .line{font-size:clamp(25px,7.4cqw,62px);color:#fff;padding:24px 0}
+.line span{background:linear-gradient(90deg,var(--lime) var(--progress),#fcfafc var(--progress));background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.side{font-size:clamp(20px,4.7cqw,37px);color:#b5b1bf}
+.side:first-child{color:#888795}
+.tools{border-top:1px solid #ffffff18;padding:22px 0;gap:18px;justify-content:center}
+button{font:inherit;color:#1c1c1e;background:var(--lime);border:0;border-radius:50%;width:46px;height:46px;display:grid;place-items:center;cursor:pointer}
+button svg{width:20px;fill:currentColor}
+input[type=range]{flex:1;min-width:60px;accent-color:var(--lime)}
+output,.time{font-variant-numeric:tabular-nums;font-size:14px}
+footer{padding:4px 0 25px;color:var(--soft)}
+output{color:#fff}
+@media(max-width:832px){
+  .stage{grid-template-columns:1fr;gap:20px;padding:20px 0}
+  header{justify-content:center}
+  .tools{gap:10px}
+}
+@media(max-width:580px){
+  main{padding:0 14px}
+  label span{font-size:13px;padding:10px 8px}
+  .stage{display:flex;flex-direction:column;align-items:stretch}
+  figure{overflow-x:auto;padding:1px 0}
+  .video,figcaption{margin:auto;width:var(--w)}
+  figcaption{margin-top:10px}
+  header .sub,.tools .sub{display:none}
+}
+</style>
+</head>
+<body>
+<main style="--w:356px;--h:200px;--progress:54%">
+  <header>
+    <div class="row"><strong>на бис<b>.</b></strong><span class="sub">Макет караоке</span></div>
+    <fieldset aria-label="Размер области видео в пикселях">
+      <label><input type="radio" name="size" value="200"><span>200 × 200</span></label>
+      <label><input type="radio" name="size" value="356" checked><span>356 × 200</span></label>
+      <label><input type="radio" name="size" value="480"><span>480 × 270</span></label>
+    </fieldset>
+  </header>
+  <section class="stage">
+    <figure>
+      <div class="video" role="img" aria-label="Пример кадра 16 на 9 на месте встроенного видео">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#443770"/><stop offset=".45" stop-color="#cf779d"/><stop offset=".8" stop-color="#ffad7e"/></linearGradient>
+            <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#b27790"/><stop offset="1" stop-color="#3e345d"/></linearGradient>
+          </defs>
+          <path fill="url(#sky)" d="M0 0H480V270H0Z"/>
+          <circle cx="320" cy="116" r="59" fill="#ffe3a6"/>
+          <path fill="#976187" d="M0 123L60 82L93 92L119 79L158 119L187 105L247 140L277 124L337 151L448 84L480 88V205H0Z"/>
+          <path fill="#694f79" d="M0 102L64 138L96 127L176 164L234 152L301 179L389 120L434 137L480 109V185H0Z"/>
+          <path fill="url(#lake)" d="M0 180H480V270H0Z"/>
+          <path stroke="#ffc995" stroke-width="3" d="M290 185h45m-38 7h23m-44 7h55m-44 10h33m-20 10h48m-65 11h56m-34 9h12"/>
+          <path fill="#322f53" d="M0 92L50 125L93 162L126 156L158 179L202 193L0 209ZM480 144L446 160L409 172L392 186L361 197L480 208Z"/>
+          <path fill="#16172c" d="M0 153L49 193L138 216L172 235L268 258L299 270H0ZM480 206L424 213L393 234L325 258L280 270H480Z"/>
+          <path stroke="#ffe1d2" stroke-width="2" opacity=".65" d="M38 50h1m127 10h2m82-23h2m149 24h1M91 22h1m124 63h1M354 20h1"/>
+        </svg>
+      </div>
+      <figcaption>Место для плеера YouTube</figcaption>
+    </figure>
+    <div class="lyrics">
+      <p class="side" id="before"></p>
+      <p class="line"><span id="line"></span></p>
+      <p class="side" id="after"></p>
+    </div>
+  </section>
+  <div class="tools">
+    <button type="button" id="play" aria-label="Запустить подсветку"><svg viewBox="0 0 20 20" aria-hidden="true"><path id="symbol" d="M4 1v18l15-9z"/></svg></button>
+    <span class="sub">Подсветка слов</span><span id="now" class="time"></span>
+    <input aria-label="Положение в примере" type="range" min="0" max="24" step=".01" value="10.16">
+    <span class="time">0:24</span>
+  </div>
+  <footer><span class="sub">Пример без звука и связи с YouTube. Размер указан в CSS-пикселях.</span><output aria-live="polite"></output></footer>
+</main>
+<script>
+const $ = query => document.querySelector(query);
+const frame = $('main'), range = $('[type=range]');
+const lines = ['Уснул пустой вокзал','Уходит день за перевал','Пой со мной до утра','Пусть проснутся города','В окне качнулся свет','А мы встречаем рассвет'];
+let start = null, animation;
+function layout() {
+  const width = Number($('input:checked').value);
+  frame.style.setProperty('--w', width + 'px');
+  frame.style.setProperty('--h', (width === 480 ? 270 : 200) + 'px');
+  $('output').textContent = 'Ширина текста  ·  ' + $('.lyrics').clientWidth + ' px';
+}
+function show() {
+  const time = Number(range.value);
+  const index = Math.min(lines.length-1, Math.floor(time/4));
+  $('#now').textContent = '0:' + String(Math.floor(time)).padStart(2,'0');
+  $('#before').textContent = lines[index-1] || ' ';
+  $('#line').textContent = lines[index];
+  $('#after').textContent = lines[index+1] || ' ';
+  frame.style.setProperty('--progress', (time-index*4)*25 + '%');
+}
+function toggle() {
+  const play = start === null;
+  if (play && Number(range.value) === 24) range.value = 0;
+  start = play ? performance.now()-range.value*1000 : null;
+  $('#play').setAttribute('aria-label',play ? 'Приостановить подсветку' : 'Запустить подсветку');
+  $('#symbol').setAttribute('d',play ? 'M3 2h5v16H3zM12 2h5v16h-5z' : 'M4 1v18l15-9z');
+  if (play) animation = requestAnimationFrame(update);
+  else cancelAnimationFrame(animation);
+}
+function update(now) {
+  range.value = Math.min(24,(now-start)/1000);
+  show();
+  if (Number(range.value) >= 24) toggle();
+  else animation = requestAnimationFrame(update);
+}
+range.oninput = () => { if (start !== null) start = performance.now()-range.value*1000; show(); };
+$('#play').onclick = toggle;
+$('fieldset').onchange = layout;
+window.addEventListener('resize',layout);
+layout();
+show();
+</script>
+</body>
+</html>

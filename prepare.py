@@ -380,7 +380,6 @@ def prepare(work, dest, item, files, options, report):
         "separator": model_name if separated or vocal else "",
         "vocal": vocal,
         "timing": label,
-        "timing_revision": lyrics.TIMING_REVISION if audio.DESKTOP_MODELS else 0,
         "lyrics_source": origin.split(" · ")[0] if words_task and origin and label.startswith(origin) else "",
         "lines": lines,
         "notes": notes,

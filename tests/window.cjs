@@ -12,12 +12,15 @@ const sent=[], events={};
 const bridge={postMessage:s=>sent.push(s),addEventListener:(name,fn)=>events[name]=fn};
 const document={body:new Element(),documentElement:new Element(),events:{},
   createElement:()=>new Element(),addEventListener(name,fn){this.events[name]=fn;}};
+const win={NaBisNative:true,chrome:{webview:bridge}};
 vm.runInNewContext(fs.readFileSync(require.resolve('../web/window.js'),'utf8'),
-  {window:{NaBisNative:true,chrome:{webview:bridge}},document});
+  {window:win,document,tr:s=>s,i18n:{lang:'ru',onChange(){}}});
 const bar=document.body.children[0];
 assert.equal(bar.id,'windowBar'); assert.equal(bar.children.length,4);
 bar.children[1].events.click(); bar.children[2].events.click(); bar.children[3].events.click();
-assert.deepEqual(sent,['window:state','window:minimize','window:maximize','window:close']);
+assert.deepEqual(sent,['window:language:ru','window:state','window:minimize','window:maximize','window:close']);
+for (const theme of ['light','dark','system','window:close']) win.NaBisWindowTheme(theme);
+assert.deepEqual(sent.slice(5),['window:theme:light','window:theme:dark']);
 events.message({data:{type:'window-state',maximized:true}});
 assert.equal(bar.children[2].title,'Восстановить окно');
 assert(bar.children[2].path.d.includes('M8 5'));
@@ -49,13 +52,15 @@ console.log('Native caption commands, restore state, sizing grips, search select
   const macWindow={webkit:{messageHandlers:{nabisWindow:{postMessage:value=>messages.push(value)}}},
     addEventListener:(type,fn)=>listeners[type]=fn};
   vm.runInNewContext(fs.readFileSync(require.resolve('../web/window.js'),'utf8'),
-    {document:macDoc, window:macWindow});
-  assert.deepEqual(messages,['state']);
+    {document:macDoc, window:macWindow,tr:s=>s,i18n:{lang:'ru',onChange(){}}});
+  assert.deepEqual(messages,['language:ru','state']);
   const site = macWindow.NaBisMusicSite;
   for (const id of ['http://test', 'A1234567890&v=x', 'A1234567890\n', 'ТEST0000001', ['TEST0000001']])
     assert.throws(() => site.open(id));
   site.signIn(); site.home(); site.open('TEST00000-_'); site.close();
-  assert.deepEqual(messages, ['state','music:login','music:home','music:track:TEST00000-_','music:close']);
+  assert.deepEqual(messages, ['language:ru','state','music:login','music:home','music:track:TEST00000-_','music:close']);
+  for (const theme of ['dark','light','system','music:close']) macWindow.NaBisWindowTheme(theme);
+  assert.deepEqual(messages.slice(6),['theme:dark','theme:light']);
   assert(classes.has('mac-window') && classes.has('native-window'));
   assert.deepEqual(macDoc.body.children.map(c=>c.id),['windowBar','startupCover']);
   assert.equal(macDoc.body.children[0].children.length,0);
@@ -74,13 +79,13 @@ console.log('Native caption commands, restore state, sizing grips, search select
 {
   const src = fs.readFileSync(require.resolve('../web/main.js'),'utf8');
   const prefs = new Map(), actions = {}, calls = [];
-  let selection = 'audio';
-  const scope = {
+  const selection = {value:'audio'};
+  const scope = {tr:s=>s, i18n:{message:s=>s},
     live:true, display:false, song:null, flags:{host:true},
     window:{NaBisMusicSite:{signIn:()=>calls.push('login'), open:id=>calls.push(id), close:()=>calls.push('close')},
       NaBisListen:{open:options=>{assert(!options.direct && !options.embedded);calls.push('audio');}, close:()=>calls.push('stop')}},
     pref:{get:(key,d)=>prefs.get(key)??d, set:(key,value)=>prefs.set(key,value)},
-    $:id=>id==='shade'?{hidden:true}:{querySelector:()=>({value:selection})},
+    $:id=>id==='shade'?{hidden:true}:{querySelector:()=>selection},
     check:()=>'', click:(id,handler)=>actions[id]=handler, dismiss:()=>calls.push('dismiss'),
     modal:()=>calls.push('intro'), guard:handler=>handler,
     b:{dataset:{video:'TEST0000001'}}, act:'listen', useLocalRecording:()=>{},
@@ -102,8 +107,11 @@ console.log('Native caption commands, restore state, sizing grips, search select
     assert.doesNotMatch(html,/iframe|musicCheck|musicDirect|value="(embed|direct)"/);
     scope.listen(); assert.deepEqual(calls,['close','audio']);
   }
-  prefs.clear(); calls.length=0; selection='site';
-  scope.offerMusicSite(); actions.musicLogin(); scope.listen();
+  prefs.clear(); calls.length=0;
+  scope.offerMusicSite();
+  selection.value='site'; selection.onchange();
+  assert.equal(prefs.get('listenMode'),'site');
+  actions.musicLogin(); scope.listen();
   assert.deepEqual(calls,['intro','dismiss','login','stop','TEST0000001']);
   assert.equal(prefs.get('listenMode'),'site');
   prefs.clear(); prefs.set('listenOnSite',true); assert.equal(scope.musicMode(),'site');

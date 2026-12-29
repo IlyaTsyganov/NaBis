@@ -9,10 +9,22 @@
   const mac = window.webkit?.messageHandlers?.nabisWindow;
   if (!bridge && !mac) return;
   document.documentElement.classList.add('native-window');
+  // Keep the unpainted area exposed by live resize in the page palette.
+  window.NaBisWindowTheme = value => {
+    if (value !== 'light' && value !== 'dark') return;
+    if (mac) mac.postMessage('theme:' + value);
+    else bridge.postMessage('window:theme:' + value);
+  };
+  function setLanguage(lang) {
+    if (mac) mac.postMessage('language:' + lang);
+    else bridge.postMessage('window:language:' + lang);
+  }
+  i18n.onChange(setLanguage);
+  setLanguage(i18n.lang);
   const startup = document.createElement('div');
   startup.id = 'startupCover';
   startup.setAttribute('role', 'status');
-  startup.innerHTML = '<img src="/logo.svg" alt=""><strong>на бис</strong><span>Готовимся к выходу на сцену</span>';
+  startup.innerHTML = `<i class="brandMark" aria-hidden="true"></i><strong>${tr('на бис')}</strong><span>${tr('Готовимся к выходу на сцену')}</span>`;
   document.body.append(startup);
   // The Mac title bar, controls, zoom, drag and resize belong to AppKit.
   // Reserve the same strip in the page, including during WebGL warmup.
@@ -23,7 +35,7 @@
       home: () => mac.postMessage('music:home'),
       open(id) {
         if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(id))
-          throw new Error('Некорректный идентификатор YouTube Music.');
+          throw new Error(tr('Некорректный идентификатор YouTube Music.'));
         mac.postMessage('music:track:' + id);
       },
       close: () => mac.postMessage('music:close'),
@@ -80,12 +92,18 @@
     });
     document.body.append(grip);
   }
+  let maximized = false;
+  function updateMaximize() {
+    const label = maximized ? tr('Восстановить окно') : tr('Развернуть окно');
+    maximize.setAttribute('aria-label', label);
+    maximize.title = label;
+  }
+  i18n.onChange(updateMaximize);
   bridge.addEventListener('message', ({data}) => {
     if (data?.type !== 'window-state') return;
     document.documentElement.classList.toggle('window-maximized', Boolean(data.maximized));
-    const label = data.maximized ? 'Восстановить окно' : 'Развернуть окно';
-    maximize.setAttribute('aria-label', label);
-    maximize.title = label;
+    maximized = Boolean(data.maximized);
+    updateMaximize();
     maximize.querySelector('path').setAttribute('d', paths[data.maximized ? 'restore' : 'maximize']);
   });
   document.addEventListener('fullscreenchange', () =>

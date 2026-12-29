@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as home:
             else:
                 raise TimeoutError("server not ready")
             assert status["host"] and set(status["services"]) == {"auto", "youtube", "yt", "sc"}
-            for path in ("/", "/main.js", "/search.js", "/style.css", "/Manrope.ttf"):
+            for path in ("/", "/main.js", "/i18n.js", "/sky.js", "/search.js", "/style.css", "/Manrope.ttf"):
                 assert opener.open(url + path, timeout=4).read()
             if sys.platform in ("win32", "darwin"):
                 assert status["defaultSeparator"] == "kim"

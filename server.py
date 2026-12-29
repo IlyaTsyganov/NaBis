@@ -57,7 +57,6 @@ TRACKS = STORE.library
 TEMP = STORE.input
 LOCK = threading.RLock()
 SYNC_LOCK = threading.Lock()
-REPEAT_LOCK = threading.Lock()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 songs = {}
 found = {}
@@ -378,6 +377,7 @@ async def guard(req: Request, call_next):
     if not auth(req) and req.url.path not in (
         "/",
         "/main.js",
+        "/i18n.js", "/sky.js",
         "/encore.js",
         "/listen.js",
         "/listen.css",
@@ -397,7 +397,7 @@ async def guard(req: Request, call_next):
         "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
         "frame-src 'none'; img-src 'self' data:; media-src 'self' blob:"
     )
-    if req.url.path.startswith("/motion/") or req.url.path in ("/", "/main.js", "/search.js", "/style.css", "/desktop.js", "/bass.js",
+    if req.url.path.startswith("/motion/") or req.url.path in ("/", "/main.js", "/i18n.js", "/sky.js", "/search.js", "/style.css", "/desktop.js", "/bass.js",
                         "/encore.js", "/listen.css", "/listen.js", "/limiter.js", "/window.js", "/window.css"):
         res.headers["Cache-Control"] = "no-cache"
     if req.url.path.startswith(("/api", "/media/")):
@@ -778,50 +778,18 @@ async def upload(req: Request):
 
 @app.get("/api/track/{uid}")
 def track(uid: str):
-    return public_song(_timed_song(uid))
-
-
-def _timed_song(uid):
-    """Check old automatic marks on first use without rewriting the user's library."""
-    song = get_song(uid)
-    if (not DESKTOP_PLAYER or song.get("temporary") or not song.get("vocal")
-            or song.get("timing_revision", 0) >= lyrics.TIMING_REVISION
-            or not song.get("lyrics_source") or "Whisper" not in song.get("timing", "")
-            or not song.get("lines")):
-        return song
-    import windows_timing
-
-    # Do not hold the room lock during decoding. An edit or deletion wins
-    # even if it lands between reading the old file and publishing the result.
-    with REPEAT_LOCK:
-        if get_song(uid) is not song:
-            return get_song(uid)
-        rows = song["lines"]
-        try:
-            if next(windows_timing.early_repeats(rows), None) is not None:
-                with tempfile.TemporaryDirectory(dir=STORE.input) as work:
-                    samples = audio_engine.decode(STORE.path(song) / "vocal.mp3", work,
-                                                  rate=windows_timing.RATE, channels=1)
-                    rows = windows_timing.align_repeats(rows, samples[:, 0])
-                    del samples
-        except (UserError, OSError, ValueError, RuntimeError):
-            # Keep playback available even if the optional vocal cannot be read.
-            return get_song(uid)
-        with LOCK:
-            if get_song(uid) is song:
-                songs[uid] = dict(song, lines=rows, timing_revision=lyrics.TIMING_REVISION)
-            return get_song(uid)
+    return public_song(get_song(uid))
 
 
 @app.get("/media/{uid}/{part}")
 def media(uid: str, part: str):
+    song = get_song(uid)
     if part == "words.lrc":
         return Response(
-            lyrics.lrc(track(uid)["lines"]),
+            lyrics.lrc(song["lines"]),
             media_type="text/plain",
             headers={"Content-Disposition": f'attachment; filename="nabis-{uid}.lrc"'},
         )
-    song = get_song(uid)
     if part == "music.mp3":
         return FileResponse(STORE.path(song) / "music.mp3")
     if part == "vocal.mp3" and song.get("vocal"):
@@ -1000,7 +968,7 @@ def asset_file(asset: str, req: Request):
         return FileResponse(WEB / asset, media_type="text/css")
     if asset == "Manrope.ttf":
         return FileResponse(WEB / "fonts" / asset)
-    if asset not in ("main.js", "search.js", "style.css", "logo.svg"):
+    if asset not in ("main.js", "i18n.js", "sky.js", "search.js", "style.css", "logo.svg"):
         return Response(status_code=404)
     return FileResponse(WEB / asset)
 

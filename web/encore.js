@@ -198,29 +198,29 @@ window.Encore = (() => {
     const layer = document.createElement('dialog');
     const s = session = {id: ++serial, layer, abort: new AbortController()};
     layer.className = 'encoreLayer';
-    layer.setAttribute('aria-label', 'Подготовка караоке');
+    layer.setAttribute('aria-label', tr('Подготовка караоке'));
     layer.setAttribute('aria-modal','true');
     layer.innerHTML =
       '<div class="encoreAtmosphere" aria-hidden="true"></div>'+
       '<div class="encoreFrame">'+
-        '<div class="encoreTop"><div class="encoreBrand"><img src="/logo.svg" alt=""> на бис</div>'+
-          '<button class="encoreHide" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>Свернуть</button></div>'+
+        `<div class="encoreTop"><div class="encoreBrand"><i class="brandMark" aria-hidden="true"></i> ${tr('на бис')}</div>`+
+          `<button class="encoreHide" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>${tr('Свернуть')}</button></div>`+
         '<div class="encoreHero">'+
           '<div class="encoreInfo"><h2></h2><p></p></div>'+
         '</div>'+
-        '<div class="encoreFoot"><div class="encoreProgress"><span class="encoreNumber" role="progressbar" aria-label="Подготовка" aria-valuemin="0" aria-valuemax="100"></span>'+
+        `<div class="encoreFoot"><div class="encoreProgress"><span class="encoreNumber" role="progressbar" aria-label="${tr('Подготовка')}" aria-valuemin="0" aria-valuemax="100"></span>`+
           '<div class="encoreSummary"><span class="encoreMessage" role="status" aria-live="polite"></span><small></small></div></div>'+
-          '<button class="encoreCancel" type="button">Отменить</button></div>'+
+          `<button class="encoreCancel" type="button">${tr('Отменить')}</button></div>`+
       '</div>';
     const get = selector => layer.querySelector(selector);
     s.number = get('.encoreNumber');
     s.text = get('.encoreMessage');
     s.frame = get('.encoreFrame');
     const minimize = get('.encoreHide'), cancel = get('.encoreCancel');
-    get('h2').textContent = title || 'Подготовка караоке';
+    get('h2').textContent = title || tr('Подготовка караоке');
     get('p').textContent = artist || '';
     get('small').textContent = model || '';
-    progress(0, 'Готовим сцену');
+    progress(0, tr('Готовим сцену'));
     const leave = callback => {
       if (s !== session || (s.releasing && !s.compact) || !callback) return;
       close(s.id);
@@ -461,7 +461,7 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     if(!session){onCovered?.();return Promise.resolve(true)}
     const s=session;
     if(s.promise)return s.promise;
-    progress(100,'Можно петь');
+    progress(100,tr('Можно петь'));
     s.promise=new Promise(resolve=>s.resolve=resolve);
     s.releasing=true;
     s.onCovered=onCovered;

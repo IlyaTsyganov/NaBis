@@ -8,7 +8,6 @@ from difflib import SequenceMatcher
 import numpy as np
 from audio_engine import DESKTOP_MODELS, FILES, MODELS, THREADS, UserError, model_file
 
-TIMING_REVISION = 1
 STAMP = r"(\d{1,3}):(\d\d(?:[.,:]\d{1,3})?)"
 LINE = re.compile(r"\[" + STAMP + r"\]")
 WORD = re.compile(r"<" + STAMP + r">")
@@ -186,10 +185,7 @@ def sync_vocals(lines, samples, duration, scores=None, hints=None):
             phrases[-1].extend(row)
         else:
             phrases.append(list(row))
-    result = compact(phrases, duration) if phrases != lines else lines
-    if DESKTOP_MODELS:
-        result = windows_timing.align_repeats(result, samples)
-    return result
+    return compact(phrases, duration) if phrases != lines else lines
 
 
 def approximate(a, b, text):

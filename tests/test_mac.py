@@ -26,6 +26,11 @@ class MacDesktop(unittest.TestCase):
         page = server.page(local).body.decode()
         self.assertIn('src="/desktop.js"', page)
         self.assertIn('src="/listen.js"', page)
+        self.assertLess(page.index('src="/i18n.js"'), page.index('src="/window.js"'))
+        self.assertLess(page.index('src="/sky.js"'), page.index('src="/main.js"'))
+        for req in (local, remote):
+            for asset in ("i18n.js", "sky.js"):
+                self.assertTrue(Path(server.asset_file(asset, req).path).exists())
         self.assertNotIn('src="/windows.js"', page)
         self.assertIn("separators", server.init(local))
         for name in ("desktop.js", "window.js", "window.css", "listen.js", "bass.js", "limiter.js"):

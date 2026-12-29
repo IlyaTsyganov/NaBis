@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../web/main.js'), 'utf8');
 const calls = [];
-const context = {
+const context = {tr:s=>s, i18n:{message:s=>s},
   window:{Encore:{begin:info => { calls.push(['begin', info]); return 7; }, close:id => calls.push(['close', id])},
     NaBisListen:{close:() => calls.push(['listen-close'])}},
   data:{tv:null}, display:false, preparation:{id:'old'}, song:null,
@@ -40,7 +40,7 @@ vm.runInNewContext(source.slice(source.indexOf('async function choose('), source
 async function coverTest() {
   const script=fs.readFileSync(require.resolve('../web/encore.js'),'utf8');
   const log=[];
-  const ctx={
+  const ctx={tr:s=>s, i18n:{message:s=>s},
     window:{innerWidth:0,innerHeight:0}, document:{hidden:false,getElementById:()=>({hidden:true})},
     reduced:{matches:false},EncoreTurn:{arrival:1.32,departure:1.28},unit:v=>Math.max(0,Math.min(1,v)),
     progress(){},setTimeout(){},close(){ctx.session?.resolve?.(false);ctx.session=null;},

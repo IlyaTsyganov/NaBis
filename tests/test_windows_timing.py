@@ -1,8 +1,6 @@
 """Automatic desktop word timings. No models or media required."""
 import copy
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -29,61 +27,30 @@ class RepeatedEntrance(unittest.TestCase):
             frames = np.fft.irfft(np.pad(bins, ((0, 0), (1, 0))), axis=1)
             self.audio[frame*320:(frame+80)*320] = frames.ravel() * gain
 
-    def test_only_early_boundaries_move_and_rechecking_is_stable(self):
+    def test_matching_timbre_alone_does_not_shift_word_starts(self):
         original = copy.deepcopy(self.rows)
         self.assertFalse(list(wt.repeated_offsets(self.rows, self.audio)))
         with patch.object(lyrics, "DESKTOP_MODELS", True):
             result = lyrics.sync_vocals(self.rows, self.audio, 8.)
-            self.assertEqual(lyrics.sync_vocals(result, self.audio, 8.), result)
         self.assertEqual(self.rows, original)
-        self.assertEqual(result[0][-1][2], 1.6)
-        self.assertEqual([w[1] for w in result[1]], [1.6, 1.9, 2.2, 2.55, 2.8])
-        self.assertEqual(result[1][-1], original[1][-1])
-        self.assertEqual(result[2], original[2])
-        self.assertEqual([w[2] for w in result[1][:-1]], [w[1] for w in result[1][1:]])
+        self.assertEqual(result, original)
 
-    def test_missing_ambiguous_or_unrelated_audio_cannot_move_a_line(self):
-        noise = np.random.default_rng(7).normal(0, .1, self.audio.shape)
-        for audio in (self.audio[:4 * wt.RATE], self.audio * 0, noise, np.tile(noise[:320], 400)):
-            self.assertEqual(wt.align_repeats(self.rows, audio), self.rows)
-
-    def test_conflicting_repeats_are_ignored(self):
-        other = [[word, a+4, b+4] for word, a, b in self.rows[2]]
-        other[0][1] -= .38
-        rows = self.rows + [other]
-        self.assertEqual(wt.align_repeats(rows, np.r_[self.audio, self.audio[4*wt.RATE:]]), rows)
-
-    def test_respects_real_rests_and_different_words(self):
-        self.rows[0][0][2] = .5
-        self.assertEqual(wt.align_repeats(self.rows, self.audio)[0], self.rows[0])
-        self.rows[1][1][2] -= .15
-        self.assertEqual(wt.align_repeats(self.rows, self.audio), self.rows)
-        self.rows[1][1][2] = 1.9
-        self.rows[2][0][0] = "different"
-        self.assertEqual(wt.align_repeats(self.rows, self.audio), self.rows)
-
-    def test_old_automatic_song_checked_once_in_memory_only(self):
+    def test_playback_and_export_use_saved_marks_without_decoding(self):
         import server
-        song = dict(id="old", lines=self.rows, lyrics_source="provider",
-                    timing="provider + Whisper", vocal=True)
-        with (tempfile.TemporaryDirectory() as work, patch.object(server, "STORE") as store,
-              patch.object(server, "songs", {"old": song}), patch.object(server, "DESKTOP_PLAYER", True),
-              patch("prepare.save", side_effect=AssertionError("unexpected save")),
-              patch("audio_engine.decode", return_value=self.audio[:, None]) as decode):
-            store.input = store.path.return_value = Path(work)
-            for label in ("Свой LRC", "provider · метки слов", "Свой текст"):
-                server.songs["old"] = dict(song, timing=label)
-                self.assertEqual(server.track("old")["lines"], self.rows)
-            server.songs["old"] = dict(song, timing_revision=lyrics.TIMING_REVISION)
-            self.assertEqual(server.track("old")["lines"], self.rows)
-            decode.assert_not_called()
-            server.songs["old"] = song
-            track = server.track("old")
-            self.assertEqual(track["lines"][1][0][1], 1.6)
-            self.assertEqual(server.track("old"), track)
-            self.assertEqual(server.media("old", "words.lrc").body.decode(), lyrics.lrc(track["lines"]))
-            self.assertEqual(song["lines"][1][0][1], 1.)
-            decode.assert_called_once()
+        for label in ("provider + Whisper", "Свой LRC", "provider · метки слов", "Свой текст"):
+            song = dict(id="old", lines=self.rows, lyrics_source="provider",
+                        timing=label, vocal=True, cover_url="private")
+            original = copy.deepcopy(song)
+            with (self.subTest(timing=label), patch.object(server, "songs", {"old": song}),
+                  patch.object(server, "DESKTOP_PLAYER", True),
+                  patch("prepare.save") as save, patch("audio_engine.decode") as decode):
+                track = server.track("old")
+                self.assertEqual(track["lines"], original["lines"])
+                self.assertNotIn("cover_url", track)
+                self.assertEqual(server.media("old", "words.lrc").body.decode(), lyrics.lrc(original["lines"]))
+                self.assertEqual(server.songs["old"], original)
+                decode.assert_not_called()
+                save.assert_not_called()
 
 
 class DesktopTiming(unittest.TestCase):

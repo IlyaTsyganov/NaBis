@@ -19,6 +19,20 @@ class NaBis : Form {
     readonly WebView2 web = new WebView2();
     readonly bool test;
     bool closing;
+    bool english;
+    readonly string languageFile = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NaBis", "language");
+    string Localized(string ru, string en) { return english ? en : ru; }
+    void SetLanguage(bool useEnglish) {
+        if (english == useEnglish || test) return;
+        english = useEnglish;
+        Text = Localized("На бис", "NaBis");
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(languageFile));
+            File.WriteAllText(languageFile, english ? "en" : "ru");
+        } catch (IOException) {} catch (UnauthorizedAccessException) {}
+    }
+
     string root = AppDomain.CurrentDomain.BaseDirectory;
     FormWindowState previous;
     Rectangle previousBounds;
@@ -63,11 +77,17 @@ class NaBis : Form {
         if(e.Source!="http://127.0.0.1:8765/") return;
         string command;
         try { command=e.TryGetWebMessageAsString(); } catch(ArgumentException) { return; }
-        if(command=="window:minimize") WindowState=FormWindowState.Minimized;
+        if(command=="window:language:en" || command=="window:language:ru")
+            SetLanguage(command=="window:language:en");
+        else if(command=="window:minimize") WindowState=FormWindowState.Minimized;
         else if(command=="window:maximize" && !fullScreen)
             WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
         else if(command=="window:close") Close();
         else if(command=="window:state") OnResize(EventArgs.Empty);
+        else if(command=="window:theme:light" || command=="window:theme:dark") {
+            BackColor=command=="window:theme:light" ? Color.FromArgb(249,246,240) : Color.FromArgb(17,17,21);
+            web.DefaultBackgroundColor=BackColor;
+        }
         else if(command.StartsWith("window:resize:",StringComparison.Ordinal) && WindowState==FormWindowState.Normal) {
             int hit=0;
             switch(command.Substring(14)) {
@@ -92,7 +112,9 @@ class NaBis : Form {
     }
     NaBis(bool check) {
         test=check;
-        Text = "На бис";
+        try { english = File.Exists(languageFile) && File.ReadAllText(languageFile) == "en"; }
+        catch (IOException) {} catch (UnauthorizedAccessException) {}
+        Text = Localized("На бис", "NaBis");
         FormBorderStyle=FormBorderStyle.None;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
@@ -100,9 +122,9 @@ class NaBis : Form {
         AutoScaleDimensions = new SizeF(96,96);
         var screen = Screen.PrimaryScreen.WorkingArea;
         ClientSize = new Size(Math.Min(1300, screen.Width-60), Math.Min(830,screen.Height-90));
-        MinimumSize = new Size(620,450);
-        BackColor = Color.FromArgb(17,17,20);
-        Controls.Add(new Label { Text="на бис", ForeColor=Color.FromArgb(211,252,106),
+        MinimumSize = new Size(680,540);
+        BackColor = Color.FromArgb(17,17,21);
+        Controls.Add(new Label { Text=Localized("на бис", "NaBis"), ForeColor=Color.FromArgb(255,172,145),
             Font=new Font("Segoe UI", 30, FontStyle.Bold), Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleCenter });
         if (test) { Opacity=0; ShowInTaskbar=false; }
         Shown += StartServer;
@@ -110,7 +132,7 @@ class NaBis : Form {
     }
     void Fail(string message) {
         if (closing) return;
-        if (!test) MessageBox.Show(this,message,"На бис");
+        if (!test) MessageBox.Show(this,message,Text);
         else Console.Error.WriteLine(message);
         Close();
     }
@@ -158,7 +180,7 @@ class NaBis : Form {
                 }
             };
             view.NavigationCompleted += async delegate(object s, CoreWebView2NavigationCompletedEventArgs e) {
-                if (!e.IsSuccess) { Fail("Не удалось открыть окно караоке."); return; }
+                if (!e.IsSuccess) { Fail(Localized("Не удалось открыть окно караоке.", "Couldn’t open the karaoke window.")); return; }
                 if (!test) return;
                 for(int i=0;i<250;i++) {
                     if (await view.ExecuteScriptAsync("!!(window.NaBisDesktop && window.NaBisNative && document.documentElement.classList.contains('motion-ready') && !document.querySelector('#startupCover') && window.Encore && (Encore.warmup.prepared===10 || Encore.warmup.reduced || Encore.warmup.fallback) && document.querySelector('#windowBar') && document.scrollingElement.scrollHeight<=innerHeight+1 && getComputedStyle(document.querySelector('#library')).overflowY==='auto' && getComputedStyle(document.querySelector('#query')).userSelect==='text' && getComputedStyle(document.body).userSelect==='none' && document.querySelector('#source option') && document.querySelector('#countArc') && document.querySelector('#songProgress') && !document.querySelector('#wordLine'))")=="true") {
@@ -171,7 +193,7 @@ class NaBis : Form {
             };
             view.Navigate("http://127.0.0.1:8765/");
             web.Focus();
-        } catch (Exception ex) { Fail("Не удалось открыть интерфейс. Проверь установку Microsoft Edge WebView2 Runtime.\n"+ex.Message); }
+        } catch (Exception ex) { Fail(Localized("Не удалось открыть интерфейс. Проверь установку Microsoft Edge WebView2 Runtime.\n", "Couldn’t open the interface. Check your Microsoft Edge WebView2 Runtime installation.\n")+ex.Message); }
     }
     void StartServer(object sender, EventArgs e) {
         var info = new ProcessStartInfo(Path.Combine(root, @"runtime\python.exe"),
@@ -192,7 +214,7 @@ class NaBis : Form {
             host.BeginOutputReadLine();
             host.Exited += delegate {
                 if (!closing && !IsDisposed) BeginInvoke(new Action(delegate {
-                    Fail("Не удалось запустить караоке. Закрой предыдущую копию программы и запусти «На бис» снова.");
+                    Fail(Localized("Не удалось запустить караоке. Закрой предыдущую копию программы и запусти «На бис» снова.", "Couldn’t start karaoke. Quit the previous instance and open NaBis again."));
                 }));
             };
             host.EnableRaisingEvents=true;

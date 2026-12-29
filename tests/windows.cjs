@@ -3,14 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const env = {window: {},document:{getElementById() {},documentElement:{classList:{add(){}}}}};
+const env = {tr:s=>s, i18n:{message:s=>s}, window: {},document:{getElementById() {},documentElement:{classList:{add(){}}}}};
 function run(file, ctx) {
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','web',file),'utf8'), ctx);
 }
 run('desktop.js',env);
 {
   const src = fs.readFileSync(path.join(__dirname, '..', 'web', 'main.js'), 'utf8');
-  const settings = {pref:{get:()=>({lang:'ru',video:false,separator:'urktv'})}};
+  const settings = {tr:s=>s, i18n:{message:s=>s}, pref:{get:()=>({lang:'ru',video:false,separator:'urktv'})}};
   vm.runInNewContext(src.slice(src.indexOf('let options = pref.get'),src.indexOf('const languages =')) +
     '\nthis.actual = options;',settings);
   assert.deepEqual(settings.actual, {lang:'ru',video:false});
@@ -86,8 +86,8 @@ async function syncPreview() {
   const track = {id:'local', title:'Тест', vocal:true, lines:phrases, video:[], notes:[], timing:'Whisper'};
   const calls = [];
   let buttons = {};
-  const ui = {
-    flags:{host:true}, song:track, esc:String, time:String, siteLinks:String, trackQuery:String,
+  const ui = {tr:s=>s, i18n:{message:s=>s},
+    flags:{host:true}, song:track, esc:String, time:String,
     modal(title, html) {
       for (const button of Object.values(buttons)) button.isConnected = false;
       buttons = Object.fromEntries([...html.matchAll(/id="(\w+)"/g)].map(m=>[m[1], {isConnected:true}]));

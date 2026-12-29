@@ -5,10 +5,10 @@
 <meta name="theme-color" content="#111114"></head>
 <body>
 <header><div class="frame bar">
- <a class="brand" href="/"><img src="/logo.svg" alt="">на бис</a>
+ <a class="brand" href="/"><i class="brandMark" aria-hidden="true"></i>на бис</a>
  <nav id="controls" hidden>
- <button class="sub" id="network" data-icon="wifi">Подключить<span class="wide"> устройство</span></button>
- <button class="sub" id="display" data-icon="tv">Экран ТВ</button>
+ <button class="sub" id="network" data-icon="wifi"><span class="controlLabel">Подключить<span class="wide"> устройство</span></span></button>
+ <button class="sub" id="display" data-icon="tv"><span class="controlLabel">Экран ТВ</span></button>
  <button class="round dim" data-icon="help" id="help" aria-label="Как пользоваться"></button>
  </nav>
 </div></header>
@@ -23,11 +23,10 @@
 </section>
 <div class="hero">
  <section id="browse">
-  <h1>Что споём<span>?</span></h1>
+  <h1 id="searchTitle">Что споём<span>?</span></h1>
   <form id="search" role="search" autocomplete="off">
    <div class="query-top">
     <label class="query-label" for="query">Название, слова, исполнитель или ссылка на песню</label>
-    <button class="sub" type="button" id="sites">Другие сайты ↗</button>
    </div>
    <div class="lookup">
     <div class="fields">
@@ -58,7 +57,6 @@
  </section>
 </div>
 <section id="results" class="block" hidden><div class="heading"><h2 id="matchTitle">Результаты поиска</h2><button class="round dim" id="clear" data-icon="close" aria-label="Закрыть результаты"></button></div>
- <div id="siteResults" hidden></div>
  <div id="keepChoice" hidden>
   <label class="check"><input type="checkbox" id="keepTrack" autocomplete="off">Сохранить после подготовки</label>
   <small>Без галочки песня доступна до закрытия программы.</small>
@@ -74,14 +72,14 @@
   <div id="queue"></div>
  </section>
 </div>
-<footer><span id="connectState"></span><span class="shortcuts"><kbd>Пробел</kbd> Пауза <kbd>F</kbd> На весь экран</span></footer>
+<footer><span id="connectState" role="status"></span><span class="shortcuts"><kbd>Пробел</kbd> Пауза <kbd>F</kbd> На весь экран</span></footer>
 </main>
 <section id="gate" hidden>
  <h1>Код входа</h1><p>Введи шесть цифр из окна «Подключить устройство» на компьютере.</p>
  <form id="login"><input type="text" inputmode="numeric" name="pin" id="pin" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required><button class="accent">Войти</button></form>
 </section>
 <section id="stage" hidden tabindex="-1">
- <canvas id="sky" width="1000" height="600"></canvas>
+ <canvas aria-hidden="true" id="sky" width="1000" height="600"></canvas>
  <video id="film" playsinline muted preload="auto" hidden></video>
  <div id="dimming"></div>
  <div id="cue">
@@ -95,7 +93,7 @@
   </div>
   <div id="current"></div><div id="wordLine"><div></div></div><div id="upcoming"></div>
  </div>
- <div id="waiting" hidden><div class="brand"><img src="/logo.svg" alt="">на бис</div><h2>Экран подключён</h2><p>Выбери песню на телефоне или компьютере.</p></div>
+ <div id="waiting" hidden><div class="brand"><i class="brandMark" aria-hidden="true"></i>на бис</div><h2>Экран подключён</h2><p>Выбери песню на телефоне или компьютере.</p></div>
  <div class="hud top">
   <button class="round glass" data-icon="down" id="min" aria-label="Свернуть"></button>
   <div class="stretch"><strong id="now"></strong><small id="by"></small></div>
@@ -132,6 +130,8 @@
  </section>
 </div>
 <div id="toast" role="status" hidden></div>
+<script src="/i18n.js"></script>
+<script src="/sky.js"></script>
 <script src="/main.js"></script>
 <script src="/search.js"></script>
 </body></html>

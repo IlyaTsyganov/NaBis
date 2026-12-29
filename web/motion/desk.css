@@ -1,6 +1,10 @@
 /* Desktop navigation. The same controls remain mounted across layouts. */
 body[data-layout] {
+  --search-fill:#ffac91;
   --ink:#f7f6fc; --soft:#b6b3be; --rule:#ffffff1a; --mark:#ffa387;
+  /* Lengths between 0 and 1px. CSS resolves them against the current
+     viewport and panels in the same layout pass as their content. */
+  --room:clamp(0px,(100dvh - 540px) / 240,1px);
   --selected:#ff91661e; --rim:#ffb48c;
   --paper:#111115; --surface:#1c1c23; --tone:#ffffff0b; --gap:clamp(22px,3vw,54px);
   background:var(--paper);
@@ -8,51 +12,133 @@ body[data-layout] {
 body[data-layout] :is(header,main) { color:var(--ink) }
 body[data-layout] .frame.bar,body[data-layout] main.frame { width:min(92%,1480px) }
 body[data-layout] header {border-color:var(--rule);background:var(--paper)}
-body[data-layout] .bar {height:76px;gap:22px}
-body[data-layout] .brand {color:var(--ink);font-size:27px}
-body[data-layout] .brand img {width:35px}
-body[data-layout] #controls {gap:14px;margin-left:auto}
-body[data-layout] #controls .sub {font-size:13px;color:var(--soft)}
+/* Only the labels need to fold. The brand, icons and hit targets keep
+   their dimensions throughout the drag, including with a player open. */
+body[data-layout]>header {
+  container-type:inline-size;--labels:0;--devices:0;--labels-focus:0;--devices-focus:0;
+  --spacing:clamp(0px,(100cqi - 680px) / 620,1px);
+}
+body[data-layout] .bar {
+  display:grid;grid-template-columns:max-content minmax(0,1fr) max-content;
+  height:calc(60px + 16 * var(--room));
+  gap:calc(10px + 12 * var(--spacing));
+}
+body[data-layout] .brand {color:var(--ink);font-size:25px;gap:7px;flex:none}
+/* Keep the mark and wordmark on the same pixel grid. The fixed, even
+   boxes give them the same center without rounding each child separately. */
+body[data-layout] header .brand {
+  position:relative;height:32px;line-height:28px;color:var(--search-fill);
+}
+body[data-layout] .brandMark {width:32px;height:28px;transform:none}
+body[data-layout] .brand .brandMark {position:relative;top:2px}
+/* The middle column absorbs unused space. Fixed icon tracks never
+   participate in distributing the width of neighbouring captions. */
+#deskNav,#controls {
+  display:grid;grid-auto-flow:column;grid-auto-columns:max-content;justify-content:start;
+}
+#deskNav button,body[data-layout] #controls .sub {
+  display:grid;grid-template-columns:20px auto;grid-template-rows:minmax(0,1fr);
+  align-items:center;justify-items:center;
+  justify-content:start;column-gap:0;
+}
+body[data-layout] #controls {gap:calc(6px + 8 * var(--spacing));--extent:var(--devices);--focus:var(--devices-focus)}
+body[data-layout] #controls .sub {padding:8px 3px;min-width:26px;height:36px;font-size:13px;color:var(--soft)}
+body[data-layout] #controls .wide {display:none}
 body[data-layout] #controls .sub:hover {color:var(--ink)}
 body[data-layout] #help {width:34px;height:34px;background:var(--tone);color:var(--ink)}
-#deskNav {gap:5px}
+#deskNav {min-width:0;gap:calc(3px + 2 * var(--spacing));--extent:var(--labels);--focus:var(--labels-focus)}
 #deskNav button {
-  padding:10px 13px;background:none;color:var(--soft);border-radius:11px;
+  position:relative;min-width:40px;height:40px;padding:10px;
+  background:none;color:var(--soft);border-radius:11px;
   font-size:14px;font-weight:650;letter-spacing:-.02em;
 }
+/* Fold the gap into the column. The text stays at its full-size inset
+   from the icon, even when only a sliver of the column is visible. */
+.captionSlot {
+  --inset:8px;
+  --slot:calc(var(--extent) * (var(--inset) + var(--natural,0px)));
+  --feather:min(7px,var(--slot));
+  display:block;position:relative;min-width:0;width:var(--slot);height:20px;line-height:20px;
+  white-space:nowrap;pointer-events:none;
+}
+/* Keep blur inside a separate mask, leaving focus rings and the queue
+   counter outside it. The mask shrinks independently of the text. */
+.captionSlot > .captionMask {
+  position:absolute;inset:0 auto 0 0;width:calc(100% + var(--feather));
+  overflow:clip;
+  mask-image:linear-gradient(to right,#000 var(--slot),transparent);
+}
+.captionText {
+  display:grid;width:max-content;margin-left:var(--inset);isolation:isolate;
+  --softness:calc(1 - var(--focus));
+}
+/* WebKit quantizes small blur radii. Interpolate fixed samples instead.
+   The three weights sum to one, keeping the lettering at full strength. */
+.captionText > span {grid-area:1/1;mix-blend-mode:plus-lighter}
+.captionText > :first-child {filter:blur(3.2px);opacity:calc(var(--softness) * var(--softness))}
+.captionText > :nth-child(2) {filter:blur(1px);opacity:calc(2 * var(--softness) * var(--focus))}
+.captionText > :last-child {opacity:calc(var(--focus) * var(--focus))}
+#controls .captionSlot {--feather:min(3px,var(--slot))}
+#deskNav button svg, #controls .sub svg {flex:none;width:20px;height:20px}
 #deskNav button:hover {color:var(--ink);background:var(--tone)}
 #deskNav [aria-current] {background:var(--tone);color:var(--mark)}
-#queueBadge {font-size:12px;margin-left:auto}
+#queueBadge {
+  position:absolute;right:-2px;top:-3px;min-width:16px;padding:0 3px;
+  font-size:10px;line-height:16px;border-radius:8px;
+  background:var(--mark);color:#21191b;pointer-events:none;
+}
 #queueBadge:empty {display:none}
 body[data-layout] main.frame {padding-top:32px}
 main:not([data-view="search"]):is([data-view]) :is(.hero,#results),
 main[data-view="queue"] #collection,main[data-view="queue"] #working,
 main[data-view="queue"] #lineup .number:empty {display:none}
 main[data-view="queue"] .lower {display:block}
-body[data-layout] #browse h1 {font-size:clamp(38px,4.1vw,64px);letter-spacing:-.058em;word-spacing:0}
+body[data-layout] #browse h1 {letter-spacing:-.058em;word-spacing:0}
 body[data-layout] #browse h1 span {color:var(--mark)}
-body[data-layout] #search {margin-top:19px}
 body[data-layout] .query-top {margin:0}
 body[data-layout] .query-label {position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
 body[data-layout] #search {position:relative}
-body[data-layout] #search .tools {gap:8px 18px;margin:13px 0 0}
+body[data-layout] #search .tools {flex-wrap:nowrap;margin:0}
 body[data-layout] #search :is(.source, .source select, .sub) {font-size:13px;color:var(--soft)}
 body[data-layout] #search .fields {padding:5px;background:var(--surface);border:1px solid var(--rule);border-radius:17px;gap:4px;align-items:center}
 body[data-layout] #search .fields:focus-within {border-color:var(--mark)}
-body[data-layout] #query {min-width:0;height:48px;color:var(--ink);background:none;box-shadow:none;border:0;outline:0;font-size:16px}
-body[data-layout] #query::placeholder {color:var(--soft)}
-body[data-layout] #find {height:47px;font-size:15px}
+/* Keep both alternatives in the same grid cell. Their visibility and
+   blur always use complementary values from a single animation. */
+.replacement {display:grid;grid-template-columns:minmax(0,1fr);align-items:center}
+.replacement > * {
+  grid-area:1/1;opacity:var(--clarity);
+  filter:blur(calc(3.2px - 3.2px * var(--clarity)));
+}
+.replacement > :first-child {--clarity:var(--focus)}
+.replacement > :last-child {--clarity:calc(1 - var(--focus))}
+body[data-layout] .input-wrap {--query-inset:14px}
+body[data-layout] #query {
+  min-width:0;height:48px;color:var(--ink);background:none;box-shadow:none;border:0;outline:0;
+  font-size:16px;padding-left:var(--query-inset);
+}
+body[data-layout] #query::placeholder {color:transparent}
+.queryHints {
+  --focus:var(--hint-focus,1);
+  position:absolute;inset:0 var(--query-inset);pointer-events:none;overflow:clip;
+  color:var(--soft);font-size:16px;font-weight:580;letter-spacing:-.025em;text-align:left;
+}
+.queryHints > span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#query:not(:placeholder-shown) + .queryHints {display:none}
+@media (forced-colors:active) {
+  body[data-layout] #query::placeholder {color:GrayText}
+  .queryHints {display:none}
+}
+body[data-layout] #find {
+  flex:0 0 122px;width:122px;height:48px;padding:0;gap:8px;font-size:15px;transform:none;
+}
+body[data-layout] #find span {display:block;min-width:46px;text-align:left}
 body[data-layout] #search #options {display:none}
-body[data-layout] #sites {color:var(--soft);font-size:13px;border:0;background:transparent;gap:4px;padding:0 4px}
-body[data-layout] #sites svg {height:15px;width:15px}
 body[data-layout] .tools>:is(.source,button) {border-color:var(--rule)}
 body[data-layout] .tools .modelChoice>svg {color:var(--mark)}
 body[data-layout] #search .source:focus-within {border-color:var(--mark)}
 body[data-layout] #search :is(#emptyQuery,.source i svg) {color:var(--soft)}
-body[data-layout] .siteChoice svg {margin-left:4px;width:14px;height:14px}
-body[data-layout] #matches .artwork {height:50px;width:50px;border-radius:12px}
-body[data-layout] #matches .siteChoice {align-items:center}
-body[data-layout] #search #sites:hover,body[data-layout] .tools .source:hover {color:var(--ink)}
+body[data-layout] #matches .artwork {height:46px;width:46px;border-radius:12px}
+body[data-layout] .tools .source:hover {color:var(--ink)}
 body[data-layout] .tools #upload {background:var(--tone);color:var(--ink);font-size:13px;padding:8px 13px}
 body[data-layout] .heroArt {display:none}
 body[data-layout] .hero {display:block}
@@ -84,25 +170,26 @@ body[data-layout] :is(#collection,#lineup) small {color:var(--soft);font-size:13
 #lineup .row .round,.favorite {flex:none}
 #lineup .row .round svg {width:16px}
 #lineup #queue .empty {background:none;border:0}
-#historyTabs {display:flex;margin-left:12px;border-radius:12px;background:var(--tone);padding:3px}
+#historyTabs {display:flex;border-radius:12px;background:var(--tone);padding:3px}
 #historyTabs button {padding:7px 12px;font-size:13px;color:var(--soft);background:none;border-radius:9px}
 #historyTabs [aria-pressed=true] {color:var(--ink);background:var(--surface);box-shadow:0 1px 4px #0002}
 #clearHistory {margin-left:auto;color:var(--soft);font-size:13px}
 #collection .queryRow {width:100%;padding:16px 8px;display:flex;gap:14px;background:none;color:var(--ink);border-bottom:1px solid var(--rule)}
 .queryRow span {flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis}
 .queryRow svg {color:var(--soft)}
-body[data-layout] main footer {color:var(--soft);border-color:var(--rule)}
-body[data-layout] #connectState {color:var(--soft)}
-/* Keep the same placeholder in every view until the release image loads. */
+body[data-layout] main footer:not(:has(.error)),body[data-layout] main footer .shortcuts {display:none}
+body[data-layout] main footer:has(.error) {flex:none;padding:8px 0;margin:0;border-color:var(--rule)}
+body[data-layout] #controls #network.connected svg {color:var(--mark)}
+/* Only the image occupies the sleeve while it loads and after it appears. */
 .albumCover {position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:cover;opacity:0;pointer-events:none}
 .albumCover.loaded {opacity:1}
 @media(prefers-reduced-motion:no-preference) {
   .albumCover {transition:opacity .18s ease-out}
 }
 .hint>i:first-child,.listen-record-label {position:relative;overflow:hidden;isolation:isolate}
-.artwork {width:41px;height:41px;position:relative;overflow:hidden;border-radius:9px;flex:none;isolation:isolate;background:#777}
-.coverPlay .artwork {position:absolute;inset:0;z-index:-1;width:100%;height:100%;border-radius:inherit}
-.artwork::before,.artwork::after {content:"";position:absolute;inset:0}
+.artwork {width:41px;height:41px;position:relative;overflow:hidden;border-radius:9px;flex:none;isolation:isolate}
+.coverPlay .artwork {position:absolute;inset:0;z-index:-1;width:100%;height:100%;border-radius:inherit;pointer-events:none}
+.artwork:where(:not(:has(.albumCover)))::before,.artwork:where(:not(:has(.albumCover)))::after {content:"";position:absolute;inset:0}
 .art0 {background:radial-gradient(circle at 68% 32%,#fff5b4 0 12%,transparent 12.5%),linear-gradient(6deg,#41174a,#f54673 50%,#ffb375)}
 .art0::before {background:#952553;clip-path:polygon(0 34%,29% 56%,51% 47%,70% 59%,100% 44%,100% 100%,0 100%)}
 .art0::after {background:linear-gradient(145deg,#551342,#130d2d);clip-path:polygon(0 62%,18% 69%,49% 58%,65% 70%,100% 56%,100% 100%,0 100%)}
@@ -135,6 +222,7 @@ body[data-layout] #connectState {color:var(--soft)}
 /* Gallery */
 body[data-theme="light"] {
   --selected:#ffdfcd;--rim:#ff8c56;
+  --search-fill:var(--ink);
   --ink:#242027;--soft:#656068;--rule:#312b361a;--mark:#c13f25;--paper:#f9f6f0;
   --surface:#fff;--tone:#2118250b;
 }
@@ -142,111 +230,80 @@ body[data-layout] #library .empty {background:var(--surface);border-color:var(--
 body[data-layout] nav .sub svg,
 body[data-layout] .tools .source>svg {color:var(--soft)}
 body[data-layout] .tools .modelChoice>svg {color:var(--mark)}
-body[data-layout] #results .accent:not(:active,.singHeld) {
+body[data-layout] :is(#results,#jobs) .accent:not(:active,.singHeld) {
   background:linear-gradient(#ffb7a3,#ff967c);box-shadow:inset 0 1px 0 #fff8,0 4px 0 #c36448,0 6px 12px #16080020;
 }
-body[data-layout] #results .accent:is(:active,.singHeld) {background:#ff967c;box-shadow:inset 0 3px 6px #9f371540,0 1px 0 #c36448}
+body[data-layout] :is(#results,#jobs) .accent:is(:active,.singHeld) {background:#ff967c;box-shadow:inset 0 3px 6px #9f371540,0 1px 0 #c36448}
 body[data-layout] #results .match-badge {color:var(--mark)}
 body[data-layout] #library :is(.refind,.retention button) {color:var(--mark)}
 body[data-layout] #results p,body[data-layout] #working p,body[data-layout] #results small {color:var(--soft)}
 body[data-layout] #clear {background:var(--tone);color:var(--ink)}
-body[data-theme="light"] .brand img {filter:brightness(.2)}
 body[data-layout] #deskNav [aria-current] {background:var(--selected);color:var(--mark)}
 body[data-layout] .hero {text-align:center;max-width:785px;margin:6px auto 34px}
 body[data-layout] #search .fields {border-radius:100px;box-shadow:0 6px 21px #5838180c;padding-left:13px}
-body[data-layout] #search .tools {justify-content:center}
-body[data-layout] #find {border-radius:100px;background:var(--ink);color:var(--paper)}
+body[data-layout] #find {border-radius:100px;background:var(--search-fill);color:var(--paper);transition-property:filter,transform}
 body[data-layout] #hintPanel {text-align:left}
-body[data-layout] #results :is(.sub,.siteChoice,.release-origin,.check),
+body[data-layout] #results :is(.sub,.release-origin,.check),
 body[data-layout] #matches :is(small,.round),
 body[data-layout] main :is(.empty p,footer,.muted,.retention) {color:var(--soft)}
-body[data-layout] #results :is(.sub,.siteChoice):hover {color:var(--mark)}
+body[data-layout] #results .sub:hover {color:var(--mark)}
 body[data-layout] main:not([data-view="queue"]) #lineup {display:none}
 body[data-layout] .lower {display:block}
-[data-presentation="grid"] #library:has(.track) {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(204px,43%),1fr));gap:26px 21px}
-body[data-layout] #collection .heading {margin-bottom:20px}
 body [data-presentation="grid"] #library .track {position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px 3px;padding:0;border-bottom:0;align-items:start}
 #collection #library .track::before {content:none}
 body [data-presentation="grid"] #library .coverPlay {width:100%;height:auto;aspect-ratio:1;grid-column:1/-1;border-radius:20px}
 body [data-presentation="grid"] #library .coverPlay svg {padding:12px;width:54px;height:54px;background:#140820aa;border-radius:50%}
-body [data-presentation="grid"] #library .favorite {position:absolute;top:10px;right:10px;color:#29232a;background:#fffffff0}
+body [data-presentation="grid"] #library .favorite {position:absolute;color:#29232a;background:#fffffff0}
 body [data-presentation="grid"] #library .favorite[aria-pressed=true] {color:#dc4939}
 body [data-presentation="grid"] #library .round:not(.favorite) {width:29px;height:31px;color:var(--soft)}
 body [data-presentation="grid"] #library .round:not(.favorite):hover {color:var(--ink)}
 body[data-layout] #desktopSettings {color:var(--soft)}
 body[data-layout] #desktopSettings:hover {color:var(--ink)}
 body[data-layout] #deskNav:has(+ #controls[hidden]) {display:none}
-body[data-layout] #search .tools #sites {margin-left:auto}
+body[data-layout] #search .tools #upload {margin-left:auto}
 body[data-layout] #historyTabs button {white-space:nowrap}
 #clearHistory:not([hidden]) + #viewPicker {margin-left:4px}
-@media(min-width:1051px) {
-  body[data-layout] #controls .wide {display:none}
+/* Gaps follow the available panel width, not the screen width. */
+body[data-layout] main.frame {
+  container-type:inline-size;
+  --space:clamp(0px,(100cqi - 625px) / 425,1px);
+  --artist-room:0;--below-focus:1;--column-focus:0;--below-filter:none;--column-filter:none;
+  --rise:0;--duration:0;--date:0;--duration-focus:0;--date-focus:0;
 }
-@media(max-width:1260px) {
-  body[data-layout] #controls .sub {font-size:0;gap:0}
-  body[data-layout] #deskNav button {padding-inline:10px}
-  body[data-layout] #controls {gap:10px}
+body[data-layout] #search .tools {
+  column-gap:calc(8px + 10 * var(--space));
+  margin-top:calc(8px + 5 * var(--room));
 }
-@media(max-width:1100px) {
-  body[data-layout] .bar {height:auto;display:flex;flex-wrap:wrap;padding:16px 0 11px;gap:10px}
-  body[data-layout] .bar .brand {position:static}
-  body[data-layout] #deskNav {order:4;position:static;width:100%;flex-direction:row;align-items:center;overflow-x:auto;scrollbar-width:none;gap:6px;background:none;border:0;padding:0}
-  body[data-layout] #deskNav button {padding:10px 12px;font-size:14px}
-  body[data-layout] #controls .sub {font-size:0;gap:0}
-
+body[data-layout] #search .tools .source {padding-inline:10px}
+/* Let the model selector give up spare space during a fast drag. */
+body[data-layout] #search .modelChoice {flex:0 1 auto;min-width:0}
+body[data-layout] #search .modelChoice select {min-width:0}
+body[data-layout] #matches .track {
+  gap:calc(8px + 5 * var(--space));
+  padding:calc(10px + 5 * var(--room)) 0;
 }
-@media(max-width:900px) {
-  body[data-layout] .hero {display:block}
-  body[data-layout] main.frame:not([data-view="queue"]), body[data-layout] .lower {display:block}
-  body[data-layout] main.frame:not([data-view="queue"]) #lineup {display:none}
-  body[data-layout] .hero {margin-bottom:24px}
+body[data-layout] #matches .track>button[data-act="listen"] {
+  padding-inline:12px;color:var(--ink);background:var(--tone);border-color:var(--rule);
 }
-@media(max-width:650px) {
-  body[data-layout] .bar .brand {font-size:22px;gap:6px}
-  body[data-layout] .brand img {width:26px}
-  body[data-layout] #deskNav {gap:0;justify-content:space-between}
-  body[data-layout] #deskNav button {flex-direction:column;gap:5px;font-size:10px;padding:8px 5px}
-  body[data-layout] #deskNav #queueBadge,body[data-layout] #help,body[data-layout] #deskNav [data-view="queue"] b {display:none}
-  body[data-layout] main.frame {padding-top:18px}
-  body[data-layout] #search .tools {gap:3px 12px}
-  body[data-layout] #collection .track {gap:6px}
-  body[data-layout] #collection .track time {display:none}
-  body[data-layout] #collection .row .round {width:30px}
-  body[data-layout] #query {font-size:14px;padding-left:10px}
-  body[data-layout] #find {padding-inline:14px}
-  body[data-layout] .heading {flex-wrap:wrap}
-  #historyTabs {margin-left:0}
-  body[data-layout] #collection .heading {gap:6px}
-  body[data-layout] .heading h2 {font-size:19px}
-  [data-presentation="grid"] #library:has(.track) {gap:20px 10px}
-  body [data-presentation="grid"] #library .track {grid-template-columns:minmax(0,1fr) 30px 30px}
-  body [data-presentation="grid"] #library .track .stretch {grid-column:1/-1}
-  body [data-presentation="grid"] #library .track .round[data-act="add"] {grid-column:2}
-  body [data-presentation="grid"] #library .track .refind {grid-column:1/-1}
-  body [data-presentation="grid"] #library .track .favorite {width:32px;height:32px;top:7px;right:7px}
-  body[data-layout] #matches .track {flex-wrap:wrap}
-  body[data-layout] #matches .artwork {width:42px;height:42px}
-  body[data-layout] #search .tools #sites {margin-left:0}
-  body[data-layout] .tools>.source {padding:7px 8px}
-  body[data-layout] #matches .track .stretch {flex:1 0 calc(100% - 60px)}
+body[data-layout] #matches .track>button[data-act="listen"]:hover {background:var(--selected)}
+body[data-layout] :is(#collection,#queue,#matches) .empty>i {background:var(--selected);color:var(--mark)}
+body[data-layout] #collection #clearHistory {color:var(--soft)}
+body[data-layout] #collection #clearHistory:hover {color:var(--mark)}
+body[data-layout] #matches .track>.accent {min-width:98px;padding-inline:12px}
+body[data-layout] #matches .track .stretch>[title] {
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-
-/* Keep browsing in the remaining width alongside the listening controls. */
-body[data-layout].listen-open .hero {grid-template-columns:1fr}
-body[data-layout].listen-open .hero .heroArt {display:none}
-@media(min-width:1150px) and (min-height:630px) {
-  body[data-layout].listen-open .lower, body[data-layout].listen-open main.frame:not([data-view="queue"]) {display:block}
-  body[data-layout].listen-open main:not([data-view="queue"]) #lineup {display:none}
-  body[data-layout].listen-open .bar {height:auto;min-height:76px;padding:15px 0;flex-wrap:wrap;gap:12px}
-  body[data-layout].listen-open #deskNav {order:4;flex-wrap:wrap}
-  body[data-layout].listen-open #controls .sub {font-size:0;gap:0}
-  body[data-layout].listen-open #matches .track {flex-wrap:wrap}
-  body[data-layout].listen-open #matches .track .stretch {flex:1 0 calc(100% - 70px)}
+body[data-layout] #collection .heading {gap:calc(6px + 4 * var(--space))}
+#historyTabs {margin-left:calc(12 * var(--space))}
+body [data-presentation="grid"] #library:has(.track) {
+  position:relative;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(188px,43%),1fr));
+  gap:calc(20px + 6 * var(--room)) calc(14px + 7 * var(--space));
 }
+body [data-presentation="grid"] #library .track strong {font-size:15px}
+body [data-presentation="grid"] #library .track .favorite {width:34px;height:34px;top:8px;right:8px}
 
 /* The header stays in one place when the palette changes. */
-body[data-theme="dark"] .brand img {filter:brightness(0) invert(1)}
-body[data-theme="dark"] #find {background:#ffac91;color:#21191b}
+body[data-theme="dark"] #find {color:#21191b}
 body[data-theme="dark"] [data-presentation="grid"] #library .favorite {background:#201a21de;color:#fffcf8}
 body[data-theme="dark"] #library .favorite[aria-pressed=true] {color:#ffa889}
 body[data-theme="light"] :is(header,main,#popup) {color-scheme:light}
@@ -257,6 +314,7 @@ body[data-layout] :is(#hintPanel,#popup) {
 body[data-layout] :is(.hint small,.hint-label,#hintNote,.pickArrow,#popup p,#popup small,#popup label>span:first-child) {color:var(--soft)}
 body[data-layout] .hint:is(:hover,[aria-selected=true]) {background:var(--tone)}
 body[data-layout] .hint>i:first-child {background:var(--selected);color:var(--mark)}
+body[data-layout] :is(.hint>i:first-child,.listen-record-label):has(.albumCover) {background:none}
 body[data-layout] #popup :is(input:not([type=checkbox],[type=range]),select,textarea,option) {
   color:var(--ink);background:var(--paper);border-color:var(--rule)
 }
@@ -285,50 +343,76 @@ body[data-theme="dark"] .switchBar button[aria-pressed=true] {background:#39333b
 #viewPicker.switchBar {border-radius:15px}
 #collection .heading {align-items:center}
 #collection .coverPlay {flex:none}
-.songs {width:100%;border-spacing:0;table-layout:fixed;text-align:left}
-.songs :is(th,td) {padding:10px 14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.songs th {color:var(--soft);font-size:13px;font-weight:650;background:var(--tone)}
-.songs th:first-child {border-radius:12px 0 0 12px}
-.songs th:last-child {width:171px;border-radius:0 12px 12px 0}
-.songs .artist {width:27%;color:var(--soft);font-size:14px}
-.songs .date {width:120px;color:var(--soft);font-size:13px}
-.songs .length {width:140px;text-align:right;font-variant-numeric:tabular-nums}
+/* Keep the title sharp as the artist fades between two fixed positions. */
+.songs {
+  --px:calc(8px + 6 * var(--space));
+  /* The height of every previous row contributes to an icon's y position. */
+  --py:calc(8px + 2 * var(--room));
+  --lead:calc(var(--px) + 44px + 9px + 5 * var(--space));
+  /* History reserves the date destination independently of the clock. */
+  --artist-width:min(calc(100% - var(--lead) - 48px),calc(27cqi + var(--date-space)));
+  --date-space:0px;
+  --when:0px;
+  --length:calc(78px + 62px * var(--duration));
+  --actions:calc(136px + 35 * var(--space));
+  display:block;width:100%;text-align:left;
+}
+main[data-view=history] .songs {
+  --when:calc(110px * var(--date));
+  --date-space:calc(110px - var(--when));
+}
+.songs :is(thead,tbody) {display:block}
+.songs tr,#collection .songs .track {
+  display:grid;grid-template-columns:minmax(0,1fr) var(--when) var(--length) var(--actions);
+  align-items:center;gap:0;padding:0;min-height:0;position:static;isolation:auto;
+}
+.songs :is(th,td) {
+  grid-row:1;min-width:0;padding:var(--py) var(--px);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.songs thead tr {background:var(--tone);border-radius:12px}
+.songs th {color:var(--soft);font-size:13px;font-weight:650}
+.songs :is(th,td):first-child {grid-column:1}
+.songs td:first-child {padding-right:calc(var(--px) + var(--artist-width) * var(--artist-room))}
+.songs .artist {grid-column:1;color:var(--soft);padding-inline:0 var(--px)}
+.songs th.artist, .songs .artistColumn {
+  margin-left:calc(100% - var(--artist-width) + var(--px));
+  opacity:var(--column-focus);filter:var(--column-filter);
+}
+.songs td.artist {
+  align-self:start;display:grid;grid-template-columns:minmax(0,1fr);
+  padding:0;margin-top:var(--py);font-size:14px;line-height:20px;
+  overflow:visible;pointer-events:none;
+}
+.songs td.artist span {
+  grid-area:1/1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  padding-right:var(--px);align-self:start;
+}
+.songs .artistColumn {margin-top:12px;pointer-events:var(--column-hit,none)}
+.songs td.artist .artistBelow {
+  margin:23px calc(var(--artist-width) * var(--artist-room)) 0 var(--lead);
+  pointer-events:var(--below-hit,auto);
+  opacity:var(--below-focus);filter:var(--below-filter);
+}
+.songs .artistBelow::before {content:attr(data-copy)}
+.songs .date {
+  grid-column:2;padding-inline:0;color:var(--soft);font-size:13px;
+  opacity:var(--date-focus);filter:blur(calc(3.2px - 3.2px * var(--date-focus)));
+}
+.songs .length {grid-column:3;text-align:right;font-variant-numeric:tabular-nums}
+.songs th.length {--focus:var(--duration-focus);justify-items:end}
+.songs .length svg {width:18px;height:18px}
 .songs .length time {color:var(--soft)}
-.songs tr:not(:last-child) td {border-bottom:1px solid var(--rule)}
+.songs :is(th,td):last-child {grid-column:4}
+.songs tr:not(:last-child) {border-bottom:1px solid var(--rule)}
 .songs tbody tr:is(:hover,:focus-within) {background:var(--tone)}
-.tableSong,.tableButtons {display:flex;align-items:center;gap:14px}
-.tableSong small {display:none}
-.tableButtons {justify-content:flex-end;gap:6px}
-.tableButtons .round {height:37px;width:37px;padding:0}
+.tableSong,.tableButtons {display:flex;align-items:center;gap:calc(9px + 5 * var(--space))}
+.tableSong strong {font-size:15px;transform:translateY(calc(-11px + 11px * var(--rise)))}
+.songs .retention {margin-left:calc(var(--lead) - var(--px))}
+.tableButtons {justify-content:flex-end;gap:calc(2px + 4 * var(--space))}
+.tableButtons .round {height:36px;width:36px;padding:0}
 .tableButtons .round svg {width:19px}
-#collection .songs .track {min-height:0;position:static;isolation:auto}
-#collection .songs .coverPlay {width:46px;height:46px}
-@media(max-width:900px) {
-  .songs .artist {display:none}
-  .tableSong small {display:block}
-}
-@media(max-width:680px) {
-  .songs .length {display:none}
-  .songs .date {width:66px}
-  .songs :is(th,td) {padding:9px 5px}
-  .songs th:last-child {width:112px}
-  .tableButtons {gap:0}
-  .tableSong {gap:8px}
-  .tableButtons .round {width:32px}
-  #collection .songs .coverPlay {width:38px;height:38px}
-  #collection .songs strong {font-size:14px}
-  #historyTabs {order:4;flex-basis:100%}
-  #historyTabs button {flex:1}
-  #clearHistory {padding-inline:3px}
-  body[data-layout] #controls {gap:6px}
-  #themePicker button {width:28px;height:28px}
-  body[data-layout] #deskNav button {flex:1}
-}
-@media(max-width:380px) {
-  .songs .date {display:none}
-  body[data-layout] .bar {gap:4px}
-  body[data-layout] #controls .sub {padding:4px}
-}
+#collection .songs .coverPlay {width:44px;height:44px}
 .themeRim {position:fixed;inset:0;width:100%;height:100%;pointer-events:none;view-transition-name:rim;z-index:100}
 .themeWave::view-transition {pointer-events:none}
 .themeWave::view-transition-group(*),
@@ -336,3 +420,129 @@ body[data-theme="dark"] .switchBar button[aria-pressed=true] {background:#39333b
 .themeWave::view-transition-new(*) {animation:none;mix-blend-mode:normal}
 .themeWave::view-transition-new(root) {clip-path:var(--theme-mask,inset(50%))}
 .themeWave::view-transition-group(rim) {z-index:1}
+
+/* Shared gallery surfaces outside the main library. */
+body[data-layout] {
+  --bg:var(--paper);--panel:var(--surface);--fg:var(--ink);--low:var(--soft);
+  --line:var(--rule);--lav:var(--mark);--lime:var(--mark);
+  --primary:#ffac91;--on-primary:#24191a;--danger:#ff968c;
+  --track-rail:color-mix(in srgb,var(--ink) 23%,transparent);
+  color:var(--ink);color-scheme:dark;
+}
+body[data-theme=light] {
+  --primary:var(--ink);--on-primary:var(--paper);--danger:#af2f31;
+  color-scheme:light;
+}
+body[data-layout] :is(#mini,#remote,.listen-dock) {
+  color:var(--ink);background:var(--surface);border-color:var(--rule);
+  box-shadow:0 10px 38px #170c2312;
+}
+body[data-layout] #remote .dim {background:var(--tone)}
+body[data-layout] :is(#mini,#remote) button:hover:not(.accent) {background:var(--selected)}
+body[data-layout] #mini {box-shadow:0 -8px 26px #170c230d}
+body[data-layout] :is(#mini,#remote,#stage) .round:not(.accent),
+body[data-layout] #mini #restore {color:var(--ink)}
+body[data-layout] :is(#mini,#remote,#stage) .accent,
+body[data-layout] .listen-transport .listen-play {
+  color:var(--on-primary);background:var(--primary);
+}
+body[data-layout] :is(#popup,#remote,#stage,#mini,.listen-dock) :focus-visible {outline-color:var(--mark)}
+body[data-layout] #toast {color:var(--paper);background:var(--ink);box-shadow:0 7px 22px #160c181a}
+body[data-layout] #popup button:not(.round,.sub,.accent),
+body[data-layout] #popup .btn,body[data-layout] #jobs button:not(.round,.sub,.accent) {
+  color:var(--ink);background:var(--tone);border:1px solid var(--rule);
+}
+body[data-layout] #popup button.danger:not(.round,.sub,.accent),
+body[data-layout] :is(#jobs,#popup,#remote,footer) .error {color:var(--danger)}
+body[data-layout] #popup :is(summary,.code,a:not(.btn)),body[data-layout] #jobs .sub {color:var(--mark)}
+body[data-layout] #popup :is(.sync button,#resetShift,#backdrop):hover {background:var(--selected)}
+body[data-layout] .jobbar {background:var(--rule)}
+body[data-layout] #jobs .jobbar span {background:var(--mark)}
+body[data-layout] #search .fields:focus-within {box-shadow:0 0 0 4px var(--selected)}
+body[data-layout] #matches .watch-video {color:var(--mark)}
+body[data-layout] input[type=range]::-webkit-slider-runnable-track {
+  background:linear-gradient(to right,var(--mark) 0% var(--ratio,0%),var(--track-rail) var(--ratio,0%) 100%);
+}
+body[data-layout] input[type=range]::-webkit-slider-thumb {background:var(--mark)}
+body[data-layout] .listen-transport {color-scheme:inherit;--lime:var(--mark)}
+body[data-layout] .listen-dock .listen-link:hover {color:var(--mark)}
+body[data-layout] .listen-dock :is(.listen-transport,.listen-copy,.listen-title,.listen-sound,.music-log,.music-log .sub) {color:var(--ink)}
+body[data-layout] .listen-dock :is(.listen-status,.listen-artist,.listen-time,.listen-link) {color:var(--soft)}
+body[data-layout] .listen-dock :is(.listen-search,.listen-close,.music-log .sub) {background:var(--tone);color:var(--ink)}
+body[data-layout] .listen-dock :is(.listen-search,.listen-close,.music-log .sub):hover {background:var(--selected)}
+body[data-layout] .listen-dock :is(.listen-mode,.listen-file) {color:var(--mark);background:var(--selected)}
+body[data-layout] .listen-dock .listen-login {background:var(--primary);color:var(--on-primary)}
+body[data-layout] .listen-dock .listen-mic {
+  background:linear-gradient(#ffb7a3,#ff967c);color:#21191b;
+  box-shadow:inset 0 1px 0 #fff8,0 4px 0 #c36448,0 6px 12px #16080020;
+}
+body[data-layout] .listen-dock .listen-mic:is(:active,.singHeld) {
+  background:#ff967c;box-shadow:inset 0 3px 6px #9f371540,0 1px 0 #c36448;
+}
+
+/* Karaoke. Use the same ink, surfaces and coral accents as the library.
+   Keep the actual clip in its own contrast space, independent of the UI. */
+body[data-layout] #stage {
+  --glass:color-mix(in srgb,var(--surface) 80%,transparent);
+  --stage-fill:var(--mark);
+  color:var(--ink);
+}
+body[data-layout] #stage:not(.hasClip) #dimming {
+  background:linear-gradient(var(--paper),transparent 21%,transparent 77%,color-mix(in srgb,var(--paper) 89%,transparent));
+}
+body[data-layout] #stage:not(.hasClip) #cue {text-shadow:none;top:48%}
+body[data-layout] #stage :is(#waiting p,#current,#upcoming) {color:var(--ink)}
+body[data-layout] #stage :is(#current,#upcoming)>span::after {
+  color:var(--stage-fill);-webkit-text-fill-color:var(--stage-fill);
+}
+body[data-layout] #stage #cue .preview {opacity:.63}
+body[data-layout] #stage #counter {color:var(--mark)}
+body[data-layout] #stage #counter.counting {
+  background:var(--glass);box-shadow:0 4px 24px #190e230f;text-shadow:none;
+}
+body[data-layout] #countRing circle:first-child {stroke:var(--rule)}
+body[data-layout] #stage :is(#songProgress,#wordLine) {background:var(--rule)}
+body[data-layout] #stage :is(#songProgress,#wordLine) div {background:var(--mark);box-shadow:none}
+body[data-layout] #stage .hud :is(.glass,.round:not(.big)) {
+  color:var(--ink);background:var(--glass);border:1px solid var(--rule);
+  backdrop-filter:blur(12px);box-shadow:0 2px 6px #180e2006;
+}
+body[data-layout] #stage .hud button:not(.big):hover {background:var(--surface);filter:none;color:var(--mark)}
+body[data-layout] #stage .hud .stretch small {color:var(--soft)}
+body[data-layout] #stage .hud :is(.progress time,#toggleVocal) {color:var(--ink)}
+body[data-layout] #stage :is(.progress time,#vocalPercent) {font-variant-numeric:tabular-nums}
+body[data-layout] #stage #toggleVocal {background:var(--tone)}
+body[data-layout] #stage #toggleVocal:hover {background:var(--selected)}
+body[data-layout] #stage #toggleVocal[aria-pressed=true] {background:var(--selected);color:var(--mark)}
+body[data-layout] #stage #vocalPercent {color:var(--mark)}
+body[data-layout] #stage .transport .big {box-shadow:0 4px 14px #15061120}
+body[data-layout] #stage :is(.round,.glass) {transition:background .16s,color .16s,box-shadow .16s}
+body[data-layout] #stage.hasClip {--stage-fill:#ffac91}
+body[data-layout] #stage.hasClip #dimming {
+  background:linear-gradient(var(--paper),transparent 24%,#05040a21 36%,#05040aab 61%,#05040a99 73%,var(--paper));
+}
+body[data-layout] #stage.hasClip :is(#current,#upcoming) {color:#fff}
+body[data-layout] #stage.hasClip .hud .stretch,
+body[data-layout] #stage.hasClip .hud.bottom {background:var(--glass);border-radius:18px;padding:8px 14px}
+body[data-layout] #stage.hasClip #counter:not(.counting) {color:#ffac91}
+body[data-layout] #stage.hasClip #cue {top:55%;transform:translateY(-56%)}
+@media (max-height:640px) {
+  body[data-layout] #stage .hud.top {top:12px}
+  body[data-layout] #stage .hud.bottom {bottom:13px;gap:7px}
+  body[data-layout] #stage .transport .big {width:50px;height:50px}
+  body[data-layout] #stage.hasClip #cue {top:52%}
+}
+
+/* Preserve the instrument's colour while matching the selected paper. */
+body[data-layout] .encoreLayer :is(.encoreTop,.encoreFoot) button {
+  background:var(--surface);color:var(--ink);border-color:var(--rule);
+}
+body[data-layout] .encoreLayer :is(.encoreTop,.encoreFoot) button:hover {color:var(--mark)}
+body[data-theme=light] .encoreLayer .encoreAtmosphere {
+  background:radial-gradient(ellipse at 50% 32%,var(--tone),var(--paper) 71%);
+}
+body[data-theme=light] .encoreLayer .encoreFrame {color:var(--ink)}
+body[data-theme=light] .encoreLayer :is(.encoreInfo p,.encoreSummary small) {color:var(--soft)}
+body[data-theme=light] .encoreLayer .encoreFoot {border-color:var(--rule)}
+body[data-theme=light] .encoreLayer .encoreNumber {color:var(--mark)}
+body[data-theme=light] .encoreLayer .encoreFoot::before {background:var(--mark);box-shadow:none}

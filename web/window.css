@@ -1,6 +1,8 @@
 body, body * { -webkit-user-select:none; user-select:none; }
 #query { -webkit-user-select:text; user-select:text; }
-.native-window { --caption-height:34px; }
+.native-window { --caption-height:34px; --bg:#111115; }
+.native-window[data-theme=light] { --bg:#f9f6f0; color-scheme:light; }
+.mac-window { --caption-height:38px; }
 .native-window body { padding-top:var(--caption-height); }
 .native-window:not(.motion-ready) body > :not(#windowBar):not(#startupCover):not(.windowGrip) { visibility:hidden; }
 #startupCover {
@@ -8,7 +10,7 @@ body, body * { -webkit-user-select:none; user-select:none; }
   display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px;
   background:var(--paper,#111115); color:var(--ink,#f7f6fc);
 }
-#startupCover img { width:52px; height:52px; }
+#startupCover .brandMark { width:52px; height:52px; }
 #startupCover strong { font-size:32px; font-weight:700; letter-spacing:-.04em; }
 #startupCover span { color:var(--soft,#b6b3be); font-size:14px; }
 #windowBar {
@@ -37,9 +39,11 @@ body, body * { -webkit-user-select:none; user-select:none; }
 .grip-se { bottom:0; right:0; } .grip-sw { bottom:0; left:0; }
 .window-maximized .windowGrip,.native-fullscreen .windowGrip,.native-fullscreen #windowBar { display:none; }
 .native-fullscreen body { padding-top:0; }
-.mac-window.native-fullscreen { --caption-height:0px; }
+.native-window.native-fullscreen { --caption-height:0px; }
 .native-window:not(.native-fullscreen) #stage { top:var(--caption-height); }
-.native-window body.playing #windowBar { background:var(--bg); color:var(--low); }
+.native-window #shade { top:var(--caption-height); }
+.native-window #popup { max-height:100%; }
+.native-window body.playing #windowBar { background:var(--paper); color:var(--soft); }
 .native-window { overflow:hidden; }
 .native-window body[data-layout] {
   display:flex; flex-direction:column; height:100dvh; min-height:0; overflow:hidden;
@@ -47,10 +51,10 @@ body, body * { -webkit-user-select:none; user-select:none; }
 .native-window body[data-layout]>header { flex:none; }
 .native-window body[data-layout] main.frame:not([hidden]) {
   display:flex; flex-direction:column; flex:1 1 0; min-height:0;
-  padding:24px 0 0; overflow:hidden;
+  padding:calc(12px + 12 * var(--room)) 0 10px; overflow:hidden;
 }
 .native-window body[data-layout] main.frame>.hero {
-  flex:none; width:100%; margin:0 auto 24px;
+  flex:none; width:100%; margin:0 auto calc(12px + 12 * var(--room));
 }
 .native-window body[data-layout] .lower {
   display:flex; flex-direction:column; flex:1 1 0; min-height:0; overflow:hidden;
@@ -65,15 +69,26 @@ body, body * { -webkit-user-select:none; user-select:none; }
   overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain;
 }
 .native-window :is(#library,#queue,#matches,#jobs) { padding-right:8px; padding-bottom:8px; }
+/* The cover spring grows 2.25% on each side and rises 1px. Extend the
+   scrollport into the existing gutters, keeping the grid tracks, heading
+   and main's container-query width in their original positions. */
+.native-window body[data-layout] main.frame:has(#collection[data-presentation=grid] .coverPlay) {
+  --cover-bleed:10px;
+  width:calc(min(92%,1480px) + 2 * var(--cover-bleed));
+  padding-inline:var(--cover-bleed);
+}
+.native-window body[data-layout] .lower:has(#collection[data-presentation=grid] .coverPlay),
+.native-window #collection[data-presentation=grid]:has(.coverPlay) {overflow:visible}
+.native-window #collection[data-presentation=grid] #library:has(.coverPlay) {
+  margin:calc(-1 * var(--cover-bleed)) calc(-1 * var(--cover-bleed)) 0;
+  padding:var(--cover-bleed) calc(8px + var(--cover-bleed)) 8px var(--cover-bleed);
+}
 .native-window :is(#results,#working) {
   display:flex; flex-direction:column; flex:0 1 auto; min-height:0; margin:0 0 20px; overflow:hidden;
 }
-.native-window #results { max-height:40vh; }
-.native-window #working { max-height:20vh; }
-.native-window main.hasResults .lower { min-height:100px; }
 .native-window :is(#results,#working)>.heading,.native-window #keepChoice { flex:none; }
 .native-window :is(#matches,#jobs) { flex:1 1 auto; min-height:0; }
-.native-window body[data-layout] main footer { flex:none; margin:12px 0 0; padding:13px 0; }
+
 .native-window :is(#library,#queue,#matches,#jobs,.listen-dock,#popup)::-webkit-scrollbar { width:8px; height:8px; }
 .native-window :is(#library,#queue,#matches,#jobs,.listen-dock,#popup)::-webkit-scrollbar-track { background:transparent; }
 .native-window :is(#library,#queue,#matches,#jobs,.listen-dock,#popup)::-webkit-scrollbar-thumb {
@@ -83,18 +98,106 @@ body, body * { -webkit-user-select:none; user-select:none; }
 .native-window :is(#library,#queue,#matches,#jobs,.listen-dock,#popup)::-webkit-scrollbar-thumb:hover {
   background:var(--mark); border:2px solid transparent; background-clip:padding-box;
 }
-@media (max-height:750px) {
-  .native-window body[data-layout] main.frame:not([hidden]) { padding-top:14px; }
-  .native-window body[data-layout] main.frame>.hero { margin-bottom:16px; }
-  .native-window body[data-layout] #browse h1 { font-size:clamp(30px,5vh,44px); }
-  .native-window body[data-layout] #search { margin-top:12px; }
-  .native-window body[data-layout] #collection .heading { margin-bottom:12px; }
-  .native-window body[data-layout] main footer { padding:8px 0; margin-top:6px; }
+/* Interpolate the whitespace as well as the content it separates.
+   A collapsed heading reserves neither its line nor its trailing gap. */
+.native-window body[data-layout] #browse h1 {
+  --clarity:var(--headline-focus,1);
+  /* Horizontal drags must not shift the search form and library vertically. */
+  font-size:clamp(38px,6.4dvh,64px);line-height:1.16;
+  height:calc(1.16em * var(--headline,1));
+  opacity:var(--clarity);white-space:nowrap;
+  filter:blur(calc(3px - 3px * var(--clarity)));
+  pointer-events:none;
 }
-@media (max-height:540px) {
-  .native-window body[data-layout] main footer { display:none; }
-  .native-window body[data-layout] #browse h1 { display:none; }
-  .native-window main.hasResults .lower { min-height:70px; }
+/* Leave the vertical rhythm intact when a long title needs less space. */
+.native-window body[data-layout] #browse h1:lang(en) {
+  --title-height:clamp(38px,6.4dvh,64px);
+  --title-width-limit:min(8.3cqi,64px);
+  font-size:min(var(--title-height),var(--title-width-limit));
+  line-height:calc(1.16 * var(--title-height));
+  height:calc(1.16 * var(--title-height) * var(--headline,1));
+}
+.native-window body[data-layout] #browse h1:lang(en)[data-long=true] {
+  --title-width-limit:min(6.6cqi,52px);
+}
+.native-window body[data-layout] #search {margin-top:calc(19px * var(--headline,1))}
+.native-window body[data-layout] #collection .heading {margin-bottom:calc(9px + 11 * var(--room))}
+.native-window #results>.heading {
+  min-height:calc(38px + 7 * var(--room));margin-bottom:calc(4px + 6 * var(--room));
+}
+.native-window #results #clear {width:38px;height:38px}
+.native-window #keepChoice small {
+  margin-top:calc(4px * var(--headline,1));height:calc(1.5em * var(--headline,1));
+  overflow:hidden;opacity:var(--headline-focus,1);filter:blur(calc(3.2px - 3.2px * var(--headline-focus,1)));
+}
+/* Keep control geometry and WebKit compositing stable on hover. The
+   physical Sing press and focus indicators are independent of hover. */
+.native-window :is(button,.btn):hover:not(:active,.singHeld) { filter:none; }
+.native-window :is(.brand:hover .brandMark,.search:hover svg) { animation:none; }
+.native-window #stage .transport .big:hover:not(:active) { transform:none; }
+.native-window #find:hover { box-shadow:inset 0 0 0 2px #ffffff57; }
+.native-window #emptyQuery:active { transform:translateY(-50%) scale(.97); }
+.native-window #windowBar button:active { transform:none; }
+.native-window #mini:not([hidden]) { position:static; flex:none; }
+.native-window #mini .row { padding:8px 0; }
+.native-window main[data-view="search"].hasResults #results { flex:1 1 0; margin-bottom:0; }
+.native-window main[data-view="search"].hasResults .lower { display:none; }
+.native-window main[data-view="search"].hasResults #keepChoice { margin:4px 0 8px; }
+.native-window #working { max-height:clamp(112px,calc(34vh - 72px),260px);margin-bottom:10px; }
+.native-window #working>.heading { min-height:30px;margin:0 0 5px; }
+.native-window #working h2 { font-size:19px; }
+.native-window :is(#remote,#working) { flex-shrink:0; }
+.native-window #remote { margin-bottom:12px; }
+.native-window #remote .row { padding-block:5px; }
+.native-window body[data-layout] main.frame:is(.hasResults,:has(#working:not([hidden]))) #browse h1 {
+  display:none;
+}
+.native-window body[data-layout] main.frame:is(.hasResults,:has(#working:not([hidden]))) #search {
+  margin-top:0;
+}
+/* Secondary panels can appear together. Keep each reachable even on
+   short screens, including when a job has expanded diagnostics. */
+.native-window body[data-layout] main.frame:has(#working:not([hidden]),#remote:not([hidden])) {
+  overflow-y:auto; overscroll-behavior:contain;
+}
+.native-window main:has(#working:not([hidden]),#remote:not([hidden])) :is(#results,.lower) {min-height:180px}
+.native-window main:has(#working:not([hidden]),#remote:not([hidden])) #results {padding-bottom:10px}
+.native-window #jobs .row .stretch {min-width:0}
+.native-window #jobs .row button.sub {max-width:100%;white-space:normal}
+.native-window body.listen-open #browse h1 {display:none}
+.native-window body.listen-open #search {margin-top:0}
+.native-window .listen-actions button {min-height:40px;padding:8px 10px;font-size:14px}
+@media (prefers-reduced-motion:no-preference) {
+  .native-window body.listen-open {transition:padding-right 240ms ease-out}
+  .native-window .listen-dock {animation:dock-top .22s ease-out}
+  @keyframes dock-top {from {opacity:0;transform:translateY(-8px)}}
+  @keyframes dock-side {from {opacity:0;transform:translateX(12px)}}
+  @media (min-width:1150px) and (min-height:630px) {
+    .native-window .listen-dock {animation-name:dock-side}
+  }
+}
+@media (max-width:1149px), (max-height:629px) {
+  .native-window body.listen-open .listen-dock {
+    flex:none; width:min(92%,1050px); max-height:38dvh;
+    margin:10px auto 0; padding:0 14px 12px;
+    grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);
+    grid-template-areas:'head head' 'film copy'; gap:0 20px;
+    border-radius:17px;
+  }
+  .native-window .listen-head {min-height:40px;font-size:13px}
+  .native-window .listen-record {display:none}
+  .native-window .listen-media {padding:0;gap:6px;min-width:0}
+  .native-window .listen-transport {grid-template-columns:40px auto 1fr auto 32px 13%;gap:6px}
+  .native-window .listen-copy {margin:0}
+  .native-window .listen-copy .listen-title {font-size:16px;white-space:nowrap;display:block;text-overflow:ellipsis}
+  .native-window .listen-copy .listen-artist {font-size:13px;margin:2px 0}
+  .native-window .listen-actions {margin:7px 0 2px}
+  .native-window .listen-link {font-size:12px;min-height:23px}
+  .native-window .listen-status:empty {display:none}
+  .native-window body.listen-open main.frame:not([hidden]) {padding-top:10px;overflow-y:auto}
+  .native-window body.listen-open #hintPanel {max-height:32dvh}
+  .native-window body.listen-open main.frame>.hero {margin-bottom:8px}
+  .native-window body.listen-open main:is(.hasResults,[data-view]) :is(#results,.lower) {min-height:180px}
 }
 @media (min-width:1150px) and (min-height:630px) {
   .native-window body.listen-open .listen-dock {

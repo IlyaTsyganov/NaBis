@@ -47,7 +47,7 @@ const source = {url:'/listen/0123456789abcdef0123', statusUrl:'/api/listen/01234
 let fetcher = async () => ({ok:true, json:async () => source});
 let timerId = 0;
 const scheduled = new Map();
-const context = {window, document, AbortController,
+const context = {tr:s=>s, i18n:{message:s=>s}, window, document, AbortController,
   setTimeout(fn, ms) { scheduled.set(++timerId, {fn, ms}); return timerId; },
   clearTimeout(id) { scheduled.delete(id); },
   getComputedStyle:() => ({position:'fixed'}),

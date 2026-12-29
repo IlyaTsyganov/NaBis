@@ -16,9 +16,10 @@ function Export-BrandMark([int]$width,[int]$height,[string]$name) {
     $x = if ($banner) { 14 } else { $width/2 - 21*$scale }
     $g.TranslateTransform([float]$x,[float]($height/2 - 18*$scale))
     $g.ScaleTransform([float]$scale,[float]$scale)
-    $stroke = New-Object Drawing.Pen([Drawing.Color]::FromArgb(211,252,106),4.3)
-    $stroke.StartCap = $stroke.EndCap = 'Round'
     $svg = [xml](Get-Content -Raw -Encoding UTF8 (Join-Path (Split-Path $out -Parent) 'web\logo.svg'))
+    $color = [Drawing.ColorTranslator]::FromHtml($svg.svg.path.stroke)
+    $stroke = New-Object Drawing.Pen($color,[float]$svg.svg.path.'stroke-width')
+    $stroke.StartCap = $stroke.EndCap = 'Round'
     $x = $y = 0
     foreach ($m in [regex]::Matches($svg.svg.path.d,'([Mm])(-?\d+) ?(-?\d+)v(\d+)')) {
         $x += [int]$m.Groups[2].Value
@@ -33,6 +34,7 @@ function Export-BrandMark([int]$width,[int]$height,[string]$name) {
         $g.DrawString('на бис',$font,[Drawing.Brushes]::White,100,52)
     }
     $image.Save((Join-Path $out $name),[Drawing.Imaging.ImageFormat]::Png)
+    $stroke.Dispose()
     $g.Dispose()
     $image.Dispose()
 }

@@ -79,7 +79,7 @@ function backingLabel(track) {
   if (!track?.audio) return '';
   if (track.audio.startsWith('Минус · ')) return track.separator || track.audio.slice('Минус · '.length);
   if (track.audio.startsWith('Готовый минус') || track.audio === 'Свой минус')
-    return track.separator ? track.audio + ' · Вокал · ' + track.separator : track.audio;
+    return track.separator ? i18n.message(track.audio) + tr(' · Вокал · ') + track.separator : i18n.message(track.audio);
   return '';
 }
 // Ignore legacy model identifiers. Only offer models advertised by this host.
@@ -110,13 +110,13 @@ function setModel(key, save = true) {
 }
 function modelSetting() {
   if (!flags.separators) return '';
-  return `<label class="separatorField"><span>Подавление вокала</span>
+  return `<label class="separatorField"><span>${tr('Подавление вокала')}</span>
     <select name="karaokeModel">${modelOptions()}</select>
-    <small>Fast — быстрая подготовка. Kim — баланс качества и скорости. RoFormer — для мощного ПК с видеокартой. Выбор применяется к новым песням.</small></label>`;
+    <small>${tr('Fast — быстрая подготовка. Kim — баланс качества и скорости. RoFormer — для мощного ПК с видеокартой. Выбор применяется к новым песням.')}</small></label>`;
 }
 function languagesHTML() {
-  return `<label><span>Язык песни</span><select name="lang">${Object.entries(languages)
-    .map(([v, n]) => `<option value="${v}" ${options.lang === v ? 'selected' : ''}>${n}</option>`)
+  return `<label><span>${tr('Язык песни')}</span><select name="lang">${Object.entries(languages)
+    .map(([v, n]) => `<option value="${v}" ${options.lang === v ? 'selected' : ''}>${tr(n)}</option>`)
     .join('')}</select></label>`;
 }
 const time = (s) =>
@@ -132,6 +132,11 @@ function notify(msg) {
   $('toast').textContent = msg;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => ($('toast').hidden = true), 4300);
+}
+function requestError(source) {
+  const error = Error(i18n.message(source));
+  error.sourceMessage = source;
+  return error;
 }
 async function api(url, body, signal) {
   let r;
@@ -152,14 +157,14 @@ async function api(url, body, signal) {
     );
   } catch (e) {
     if (signal?.aborted) throw e;
-    throw Error('Нет связи с программой. Проверь компьютер и сеть.');
+    throw requestError('Нет связи с программой. Проверь компьютер и сеть.');
   }
   if (r.status === 401) {
     showGate();
-    throw Error('Введи код заново.');
+    throw requestError('Введи код заново.');
   }
   const obj = await r.json().catch(() => ({ error: 'Не удалось получить ответ от программы.' }));
-  if (!r.ok || obj.error) throw Error(obj.error || 'Ошибка запроса');
+  if (!r.ok || obj.error) throw requestError(obj.error || 'Ошибка запроса');
   return obj;
 }
 function guard(fn) {
@@ -205,7 +210,7 @@ function round(k, act, name, id = '', i = -1) {
 const temporaryShifts = new Map();
 function keepButton(track) {
   return track?.temporary
-    ? `<button class="sub keep-song" data-act="save" data-id="${esc(track.id)}">Сохранить</button>`
+    ? `<button class="sub keep-song" data-act="save" data-id="${esc(track.id)}">${tr('Сохранить')}</button>`
     : '';
 }
 async function saveTrack(id) {
@@ -219,13 +224,13 @@ async function saveTrack(id) {
     $('savePlaying').hidden = true;
   }
   await poll();
-  notify('Песня сохранена на компьютере');
+  notify(tr('Песня сохранена на компьютере'));
 }
 click('savePlaying', async () => {
   if (song?.temporary) await saveTrack(song.id);
 });
 function name(s, info, extra = '') {
-  return `<div class="stretch"><strong>${esc(s.title)}</strong><small>${esc(s.artist)}${info ? ' · ' + esc(info) : ''}</small>${extra}</div>`;
+  return `<div class="stretch"><strong title="${esc(s.title)}">${esc(s.title)}</strong><small title="${esc(s.artist)}">${esc(s.artist)}${info ? ' · ' + esc(info) : ''}</small>${extra}</div>`;
 }
 function setIf(k, html) {
   if ($(k)._html !== html) {
@@ -251,7 +256,7 @@ function render() {
     data.jobs
       .map(
         (j) =>
-          `<div class="row"><div class="stretch"><strong>${esc(j.title)} · ${esc(j.artist)}</strong><p class="${j.state === 'error' ? 'error' : ''}">${esc(j.msg)}</p>${j.state === 'done' ? keepButton(byId[j.id]) : ''}${j.state === 'error' && j.youtube ? `<button class="sub" data-videos="${j.id}">Другие ролики</button>` : ''}${j.state === 'error' && flags.host && (j.youtube || j.music) ? `<button class="sub" data-act="recover" data-id="${j.id}">Выбрать свой файл</button>` : ''}${['pending', 'working'].includes(j.state) ? `<div class="jobbar"><span style="width:${j.progress}%"></span></div>` : ''}</div>${j.state === 'done' ? `<button class="accent" data-act="play" data-id="${j.id}">${icon('play')}Спеть</button>` : j.state === 'working' ? j.progress + '%' : ''}${round('close', 'dismiss', 'Отменить или скрыть', j.id)}</div>`,
+          `<div class="row"><div class="stretch"><strong>${esc(j.title)} · ${esc(j.artist)}</strong><p class="${j.state === 'error' ? 'error' : ''}">${esc(i18n.message(j.msg))}</p>${j.state === 'done' ? keepButton(byId[j.id]) : ''}${j.state === 'error' && j.youtube ? `<button class="sub" data-videos="${j.id}">${tr('Другие ролики')}</button>` : ''}${j.state === 'error' && flags.host && (j.youtube || j.music) ? `<button class="sub" data-act="recover" data-id="${j.id}">${tr('Выбрать свой файл')}</button>` : ''}${['pending', 'working'].includes(j.state) ? `<div class="jobbar"><span style="width:${j.progress}%"></span></div>` : ''}</div>${j.state === 'done' ? `<button class="accent" data-act="play" data-id="${j.id}">${icon('play')}${tr('Спеть')}</button>` : j.state === 'working' ? j.progress + '%' : ''}${round('close', 'dismiss', tr('Отменить или скрыть'), j.id)}</div>`,
       )
       .join(''),
   );
@@ -266,13 +271,13 @@ function render() {
     window.NaBisDesk?.libraryRows(saved) || saved
       .map(
         (s) =>
-          `<div class="row track"><button class="disc" data-act="play" data-id="${s.id}" aria-label="Спеть ${esc(s.title)}">${icon('play')}</button>${name(s, [backingLabel(s), s.clip ? 'Клип' : 'Фон', s.text ? '' : 'Без текста'].filter(Boolean).join(' · '), s.temporary ? `<div class="retention">До закрытия ${keepButton(s)}</div>` : '')}<time>${time(s.duration)}</time>${round('add', 'add', 'В очередь', s.id)}${round('dots', 'info', 'Подробнее', s.id)}</div>`,
+          `<div class="row track"><button class="disc" data-act="play" data-id="${s.id}" aria-label="${tr('Спеть')} ${esc(s.title)}">${icon('play')}</button>${name(s, [backingLabel(s), s.clip ? tr('Клип') : tr('Фон'), s.text ? '' : tr('Без текста')].filter(Boolean).join(' · '), s.temporary ? `<div class="retention">${tr('До закрытия')} ${keepButton(s)}</div>` : '')}<time>${time(s.duration)}</time>${round('add', 'add', tr('В очередь'), s.id)}${round('dots', 'info', tr('Подробнее'), s.id)}</div>`,
       )
       .join('') ||
       empty(
         'disk',
-        'Здесь будут готовые песни',
-        'Новые песни доступны до закрытия программы. Нажми «Сохранить», чтобы оставить песню на компьютере.',
+        tr('Здесь будут готовые песни'),
+        tr('Новые песни доступны до закрытия программы. Нажми «Сохранить», чтобы оставить песню на компьютере.'),
       ),
   );
   setIf(
@@ -282,27 +287,34 @@ function render() {
         const track = byId[id];
         const description = track
           ? (window.NaBisDesk?.tiles(track) || '') + name(track, backingLabel(track))
-          : '<div class="stretch">Запись недоступна</div>';
-        return `<div class="row"><span class="number">${i + 1}</span>${description}${round('close', 'remove', 'Убрать из очереди', id, i)}</div>`;
+          : `<div class="stretch">${tr('Запись недоступна')}</div>`;
+        return `<div class="row"><span class="number">${i + 1}</span>${description}${round('close', 'remove', tr('Убрать из очереди'), id, i)}</div>`;
       })
       .join('') ||
-      empty('list', 'Очередь пуста', 'Нажми «+» у готовой песни, чтобы она прозвучала следующей.'),
+      empty('list', tr('Очередь пуста'), tr('Нажми «+» у готовой песни, чтобы она прозвучала следующей.')),
   );
   window.NaBisDesk?.sync();
-  $('connectState').className = '';
-  $('connectState').textContent = data.network ? 'Доступ в домашней сети включён' : 'Локальное караоке';
+  const status = $('connectState');
+  status.className = '';
+  if (window.NaBisDesk) {
+    status.textContent = '';
+    $('network').classList.toggle('connected', Boolean(data.network));
+    $('network').title = data.network ? tr('Доступ в домашней сети включён') : tr('Подключить устройство');
+  } else {
+    status.textContent = data.network ? tr('Доступ в домашней сети включён') : tr('Локальное караоке');
+  }
   $('remote').hidden = !(data.tv && !display);
   if (!$('remote').hidden) {
     const cur = byId[data.tv.id];
-    $('remoteTitle').textContent = cur ? cur.title + ' · ' + cur.artist : 'Экран ТВ подключён';
+    $('remoteTitle').textContent = cur ? cur.title + ' · ' + cur.artist : tr('Экран ТВ подключён');
     $('remoteTime').textContent = cur
       ? time(data.tv.time) + ' / ' + time(cur.duration)
-      : 'Выбери песню для телевизора';
+      : tr('Выбери песню для телевизора');
     setIf('remoteToggle', icon(data.tv.playing ? 'pause' : 'play'));
     if (!dragging) slider($('remoteSeek'), cur ? (1000 * data.tv.time) / cur.duration : 0);
     if ($('remoteVol')) {
-      $('wordsShift').textContent = Number(data.tv.lyrics || 0).toFixed(2).replace('.', ',') + ' с';
-      if ($('videoShift')) $('videoShift').textContent = Number(data.tv.video || 0).toFixed(1).replace('.', ',') + ' с';
+      $('wordsShift').textContent = Number(data.tv.lyrics || 0).toFixed(2).replace('.', i18n.lang === 'en' ? '.' : ',') + tr(' с');
+      if ($('videoShift')) $('videoShift').textContent = Number(data.tv.video || 0).toFixed(1).replace('.', i18n.lang === 'en' ? '.' : ',') + tr(' с');
       const remoteVoice = $('remoteVoice');
       if ($('remoteVol').dataset.song !== (data.tv.id || '')) settings(true);
       else if (remoteVoice && document.activeElement !== remoteVoice) {
@@ -332,10 +344,10 @@ function openPreparation(id, track, fadeSound) {
   preparation = item;
   item.scene = window.Encore.begin({
     title: track.title, artist: track.artist, origin: track.origin, fadeSound,
-    model: track.ready ? 'Готовый минус' : flags.separators?.[options.separator],
+    model: track.ready ? tr('Готовый минус') : flags.separators?.[options.separator],
     onMinimize() {
       leave();
-      notify('Подготовка продолжится в фоне. Когда песня будет готова, нажми «Спеть».');
+      notify(tr('Подготовка продолжится в фоне. Когда песня будет готова, нажми «Спеть».'));
     },
     onCancel: guard(async () => { leave(); await control('dismiss', id); }),
   });
@@ -358,12 +370,12 @@ async function followPreparation() {
     $('working').scrollIntoView({block:'nearest'});
     return;
   }
-  window.Encore.progress(job.progress, job.msg, item.scene);
+  window.Encore.progress(job.progress, i18n.message(job.msg), item.scene);
   if (job.state !== 'done') return;
   preparation = null;
   if (item.display !== display || item.tv !== Boolean(data.tv)) {
     window.Encore.close(item.scene);
-    notify('Песня готова. Выбери экран и нажми «Спеть».');
+    notify(tr('Песня готова. Выбери экран и нажми «Спеть».'));
     return;
   }
   try {
@@ -407,7 +419,7 @@ async function singResult(b, background = false, triggerRect = null) {
       main.classList.remove('hasResults');
     }
     await poll();
-    if (!auto) notify('Подготовка началась');
+    if (!auto) notify(tr('Подготовка началась'));
   } finally {
     fadeSound?.(); // Failed submission, no scene to close.
     b.disabled = false;
@@ -434,7 +446,7 @@ async function poll() {
     if (display && !data.display) {
       display = false;
       stopSong();
-      notify('Экран отключён');
+      notify(tr('Экран отключён'));
     }
     render();
     await followPreparation();
@@ -461,11 +473,14 @@ function showGate() {
   }
   dismiss();
 }
+function updateCardTitle() {
+  $('cardTitle').innerHTML = flags.host ? `${tr('Своя')}<br>${tr('запись')}` : `${tr('Экран')}<br>${tr('караоке')}`;
+}
 async function boot() {
   flags = await api('init');
   $('network').hidden = $('upload').hidden = !flags.host;
   $('guestTV').hidden = flags.host;
-  $('cardTitle').innerHTML = flags.host ? 'Своя<br>запись' : 'Экран<br>караоке';
+  updateCardTitle();
   if (!flags.access) {
     showGate();
     return;
@@ -473,7 +488,7 @@ async function boot() {
   $('controls').hidden = main.hidden = false;
   $('gate').hidden = true;
   $('source').innerHTML = Object.entries(flags.services)
-    .map(([k, n]) => `<option value="${k}">${esc(n)}</option>`)
+    .map(([k, n]) => `<option value="${k}">${esc(tr(n))}</option>`)
     .join('');
   const service = pref.get('service', flags.separators && flags.services.yt ? 'yt' : 'auto');
   if (flags.services[service]) $('source').value = service;
@@ -510,17 +525,17 @@ function musicSiteSetting(firstRun = false) {
   const mode = musicMode();
   return `<section class="music-account">
     ${firstRun ? '' : '<strong>YouTube Music</strong>'}
-    <label><span>По кнопке «Слушать»</span><select name="listenMode">
-      <option value="audio" ${mode === 'audio' ? 'selected' : ''}>Аудиоплеер «На бис»</option>
-      <option value="site" ${mode === 'site' ? 'selected' : ''}>Сайт YouTube Music</option>
+    <label><span>${tr('По кнопке «Слушать»')}</span><select name="listenMode">
+      <option value="audio" ${mode === 'audio' ? 'selected' : ''}>${tr('Аудиоплеер «На бис»')}</option>
+      <option value="site" ${mode === 'site' ? 'selected' : ''}>${tr('Сайт YouTube Music')}</option>
     </select></label>
-    <p>Вход действует в отдельном окне сайта YouTube Music. Аудиоплеер «На бис» и «Спеть» работают без аккаунта.</p>
+    <p>${tr('Вход действует в отдельном окне сайта YouTube Music. Аудиоплеер «На бис» и «Спеть» работают без аккаунта.')}</p>
     <div class="music-account-buttons">
-      <button type="button" class="accent" id="musicLogin">Войти в YouTube</button>
-      ${firstRun ? '<button type="button" class="dim" id="musicSkip">Пропустить</button>'
-        : '<button type="button" class="dim" id="musicHome">Открыть сайт</button>'}
+      <button type="button" class="accent" id="musicLogin">${tr('Войти в YouTube')}</button>
+      ${firstRun ? `<button type="button" class="dim" id="musicSkip">${tr('Пропустить')}</button>`
+        : `<button type="button" class="dim" id="musicHome">${tr('Открыть сайт')}</button>`}
     </div>
-    ${firstRun ? '<small>Войти позже можно в настройках.</small>' : ''}
+    ${firstRun ? `<small>${tr('Войти позже можно в настройках.')}</small>` : ''}
   </section>`;
 }
 function offerMusicSite() {
@@ -528,26 +543,33 @@ function offerMusicSite() {
       !window.NaBisMusicSite || pref.get('musicIntro', false)) return;
   modal('YouTube Music', musicSiteSetting(true));
   pref.set('musicIntro', true);
-  function finish() {
-    pref.set('listenMode', $('content').querySelector('[name=listenMode]').value);
-    dismiss();
-  }
-  click('musicSkip', finish);
+  const mode = $('content').querySelector('[name=listenMode]');
+  mode.onchange = () => pref.set('listenMode', mode.value);
+  click('musicSkip', dismiss);
   click('musicLogin', () => {
-    finish();
+    dismiss();
     window.NaBisMusicSite.signIn();
   });
 }
-click('options', () => {
+click('options', function showOptions() {
   modal(
-    window.NaBisDesk ? 'Настройки' : 'Поиск и подготовка',
-    `<form class="stack" id="opts">
+    window.NaBisDesk ? tr('Настройки') : tr('Поиск и подготовка'),
+    `<div class="stack" id="opts">
+ <label><span>${tr('Язык интерфейса')}</span><select name="uiLanguage">
+   <option value="ru"${i18n.lang === 'ru' ? ' selected' : ''}>Русский</option>
+   <option value="en"${i18n.lang === 'en' ? ' selected' : ''}>English</option>
+ </select></label>
  ${musicSiteSetting()}
  ${window.NaBisDesk?.viewSetting() || ''}
  ${modelSetting()}
- ${check('onlineHints', 'Подсказки из интернета при вводе', pref.get('onlineHints', true))}
- ${check('studio', 'Для ссылок и роликов YouTube искать студийный звук отдельно', options.studio !== false)}
- ${check('minus', 'Сначала искать готовый минус', options.minus)}${check('fallback', 'При ошибке искать ту же песню в другом сервисе', options.fallback !== false)}${check('video', 'Показывать клип, если доступен', options.video)}${check('queue', 'Добавлять готовые песни в очередь', options.queue)}${languagesHTML()}<p>В студийном режиме клип используется только для изображения. Если клип недоступен, появится динамический фон. Отключи студийный режим, чтобы взять звук прямо из выбранного ролика.</p><button class="accent">Сохранить</button></form>`,
+ ${check('onlineHints', tr('Подсказки из интернета при вводе'), pref.get('onlineHints', true))}
+ ${check('studio', tr('Для ссылок и роликов YouTube искать студийный звук отдельно'), options.studio !== false)}
+ ${check('minus', tr('Сначала искать готовый минус'), options.minus)}
+ ${check('fallback', tr('При ошибке искать ту же песню в другом сервисе'), options.fallback !== false)}
+ ${check('video', tr('Показывать клип, если доступен'), options.video)}
+ ${check('queue', tr('Добавлять готовые песни в очередь'), options.queue)}
+ ${languagesHTML()}
+ <p>${tr('В студийном режиме клип используется только для изображения. Если клип недоступен, появится динамический фон. Отключи студийный режим, чтобы взять звук прямо из выбранного ролика.')}</p></div>`,
   );
   if (flags.host && window.NaBisMusicSite) {
     click('musicLogin', () => window.NaBisMusicSite.signIn());
@@ -556,23 +578,30 @@ click('options', () => {
       window.NaBisMusicSite.home();
     });
   }
-  $('opts').onsubmit = (e) => {
-    e.preventDefault();
-    const d = new FormData(e.target);
-    options = {
-      studio: d.has('studio'),
-      video: d.has('video'),
-      minus: d.has('minus'),
-      fallback: d.has('fallback'),
-      queue: d.has('queue'),
-      lang: d.get('lang'),
-    };
-    pref.set('onlineHints', d.has('onlineHints'));
-    if (flags.host && window.NaBisMusicSite) pref.set('listenMode', d.get('listenMode'));
-    window.NaBisDesk?.setPresentation(d.get('presentation'));
-    setModel(d.get('karaokeModel'));
+  $('opts').onchange = ({target}) => {
+    const {name, value, checked} = target;
+    switch (name) {
+      case 'uiLanguage': {
+        if (value === i18n.lang) return;
+        const top = $('popup').scrollTop;
+        i18n.set(value);
+        // Rebuild the translated controls while keeping this dialog open.
+        showOptions();
+        $('popup').scrollTop = top;
+        $('opts').querySelector('[name=uiLanguage]').focus({preventScroll:true});
+        return;
+      }
+      case 'presentation': return window.NaBisDesk?.setPresentation(value);
+      case 'karaokeModel': return setModel(value);
+      case 'listenMode': return pref.set(name, value);
+      case 'onlineHints': return pref.set(name, checked);
+      case 'lang': options.lang = value; break;
+      case 'studio': case 'minus': case 'fallback': case 'video': case 'queue':
+        options[name] = checked;
+        break;
+      default: return;
+    }
     pref.set('opts', options);
-    dismiss();
   };
 });
 function fileInput(n, label, accept, req = false) {
@@ -591,27 +620,27 @@ function useLocalRecording({artist, title}) {
 click('upload', () => {
   const aud = '.wav,.flac,.mp3,.ogg,.m4a,.mp4,.webm,.aac,.aiff,.opus';
   modal(
-    'Свой трек',
+    tr('Свой трек'),
     `<form class="stack" id="files">
- <div class="split"><label><span>Исполнитель</span><input name="artist" value="${esc($('query').dataset.artist || '')}" maxlength="120"></label><label><span>Название</span><input name="title" value="${esc($('query').dataset.title || '')}" maxlength="140"></label></div>
- ${fileInput('audio', 'Запись с вокалом · аудио или видео', aud + ',.m4v,.mkv,.mov,.avi', true)}
- <small>Если загрузишь ролик, звук пойдёт на разделение, а изображение останется фоном.</small>
- ${check('ready', 'Это уже минус')}
- ${fileInput('lyrics', 'Текст с метками LRC или обычный TXT · по желанию', '.lrc,.txt')}
- <details><summary>Свой клип, минус и язык</summary><div class="stack">${fileInput('video', 'Клип · звук будет отключён', '.mp4,.m4v,.mkv,.webm,.mov,.avi')}${fileInput('minus', 'Отдельный минус к студийной записи', aud)}${languagesHTML()}</div></details>
- ${check('online', 'Искать недостающие материалы в сети', true)}
- ${check('queue', 'Добавить в очередь после подготовки', options.queue)}
- ${check('save', 'Сохранить после подготовки')}
- <small>Без галочки песня доступна до закрытия программы.</small>
- <small>До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC. Если отключить поиск, модели всё равно могут потребовать разовой загрузки.</small>
- <button class="accent">Подготовить</button></form>`,
+ <div class="split"><label><span>${tr('Исполнитель')}</span><input name="artist" value="${esc($('query').dataset.artist || '')}" maxlength="120"></label><label><span>${tr('Название')}</span><input name="title" value="${esc($('query').dataset.title || '')}" maxlength="140"></label></div>
+ ${fileInput('audio', tr('Запись с вокалом · аудио или видео'), aud + ',.m4v,.mkv,.mov,.avi', true)}
+ <small>${tr('Если загрузишь ролик, звук пойдёт на разделение, а изображение останется фоном.')}</small>
+ ${check('ready', tr('Это уже минус'))}
+ ${fileInput('lyrics', tr('Текст с метками LRC или обычный TXT · по желанию'), '.lrc,.txt')}
+ <details><summary>${tr('Свой клип, минус и язык')}</summary><div class="stack">${fileInput('video', tr('Клип · звук будет отключён'), '.mp4,.m4v,.mkv,.webm,.mov,.avi')}${fileInput('minus', tr('Отдельный минус к студийной записи'), aud)}${languagesHTML()}</div></details>
+ ${check('online', tr('Искать недостающие материалы в сети'), true)}
+ ${check('queue', tr('Добавить в очередь после подготовки'), options.queue)}
+ ${check('save', tr('Сохранить после подготовки'))}
+ <small>${tr('Без галочки песня доступна до закрытия программы.')}</small>
+ <small>${tr('До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC. Если отключить поиск, модели всё равно могут потребовать разовой загрузки.')}</small>
+ <button class="accent">${tr('Подготовить')}</button></form>`,
   );
   $('files').onsubmit = guard(async (e) => {
     e.preventDefault();
     const form = e.target,
       b = form.querySelector('button');
     b.disabled = true;
-    b.textContent = 'Загружаю…';
+    b.textContent = tr('Загружаю…');
     try {
       const payload = new FormData(form);
       if (options.separator) payload.set('separator', options.separator);
@@ -620,54 +649,26 @@ click('upload', () => {
       const automatic = window.Encore && !payload.has('queue') && !song && !display && !data.tv;
       if (automatic) openPreparation(job.id, {
         title: payload.get('title') || payload.get('audio')?.name,
-        artist: payload.get('artist') || 'Свой файл',
+        artist: payload.get('artist') || tr('Свой файл'),
         ready: payload.has('ready'),
       });
       await poll();
-      if (!automatic) notify('Трек добавлен в обработку');
+      if (!automatic) notify(tr('Трек добавлен в обработку'));
     } finally {
       b.disabled = false;
-      b.textContent = 'Подготовить';
+      b.textContent = tr('Подготовить');
     }
   });
 });
-function trackQuery(track) {
-  const artist = track.artist.replace(/\s+\([^()]+\)$/, '');
-  const title = track.title.match(/^[^"«“]{1,30}\s+["«“]([^"»”]+)["»”]$/)?.[1] || track.title;
-  return artist + ' ' + title;
-}
-
-function siteLinks(query) {
-  const q = encodeURIComponent(query.trim());
-  const sites = [
-    ['VK Видео', 'https://vkvideo.ru/', '?q='],
-    ['RUTUBE', 'https://rutube.ru/', 'search/?query='],
-    ['Spotify', 'https://open.spotify.com/', 'search/'],
-    ['Apple Music', 'https://music.apple.com/ru/', 'search?term='],
-    ['YouTube', 'https://www.youtube.com/', 'results?search_query='],
-    ['SoundCloud', 'https://soundcloud.com/', 'search/sounds?q='],
-  ];
-  return '<nav class="siteLinks" aria-label="Другие сайты">' + sites.map(([name, base, path]) =>
-    `<a href="${esc(base + (q ? path + q : ''))}" target="_blank" rel="noopener noreferrer">${name} ↗</a>`,
-  ).join('') + '</nav>';
-}
-
-function openSites(query) {
-  modal('Другие сайты',
-    (query ? `<p>Искать «${esc(query)}»</p>` : '<p>Выбери сайт или сначала введи название песни.</p>') +
-    siteLinks(query) +
-    '<p>Чтобы подготовить караоке, скопируй ссылку на один трек или клип и вставь её в поиск «На бис». Для SoundCloud введи название и выбери источник под строкой поиска.</p>');
-}
-
 click('help', () =>
   modal(
-    'Как петь',
-    `<p>1. Введи название, имя исполнителя или несколько слов подряд. Для обычного YouTube выбери «YouTube» под поиском или вставь ссылку на один ролик. Выбери подсказку или нажми «Найти». Режим «Все источники» проверяет доступные сервисы. Сверь исполнителя, источник и длительность. Если песня уже есть в «Моих песнях», можно петь сразу.</p>
-<p>«Другие сайты» откроет поиск в браузере. Вставь прямую ссылку на трек из Apple Music или Spotify либо на клип из VK Видео, RUTUBE или YouTube. Для караоке программа отдельно подберёт доступную студийную запись.</p>
-<p>2. Нажми «Спеть» для подготовки и перехода к караоке. Пока программа открыта, песню можно повторять. Чтобы оставить её на следующий раз, отметь «Сохранить после подготовки» или нажми «Сохранить» у готовой песни.</p>
-<p>3. Нажми ▶ у готового трека. В плеере можно сдвигать отдельно текст и видео. Кнопка «+» добавляет трек в очередь.</p>
-<p>4. Для телевизора открой «Подключить устройство» на компьютере. На ТВ открой показанный адрес и нажми «Экран ТВ». Теперь с телефона можно выбирать песни.</p>
-<p>Используй музыку и видео, на обработку которых у тебя есть разрешение. «Слушать» открывает исходную запись в плеере YouTube. «Спеть» запускает отдельную подготовку. Настройки звука и модель можно поменять в параметрах.</p>`,
+    tr('Как петь'),
+    `<p>${tr('1. Введи название, имя исполнителя или несколько слов подряд. Для обычного YouTube выбери «YouTube» под поиском или вставь ссылку на один ролик. Выбери подсказку или нажми «Найти». Режим «Все источники» проверяет доступные сервисы. Сверь исполнителя, источник и длительность. Если песня уже есть в «Моих песнях», можно петь сразу.')}</p>
+<p>${tr('В строку поиска можно вставить прямую ссылку на трек из Apple Music или Spotify либо на клип из VK Видео, RUTUBE или YouTube. Для караоке программа отдельно подберёт доступную студийную запись.')}</p>
+<p>${tr('2. Нажми «Спеть» для подготовки и перехода к караоке. Пока программа открыта, песню можно повторять. Чтобы оставить её на следующий раз, отметь «Сохранить после подготовки» или нажми «Сохранить» у готовой песни.')}</p>
+<p>${tr('3. Нажми ▶ у готового трека. В плеере можно сдвигать отдельно текст и видео. Кнопка «+» добавляет трек в очередь.')}</p>
+<p>${tr('4. Для телевизора открой «Подключить устройство» на компьютере. На ТВ открой показанный адрес и нажми «Экран ТВ». Теперь с телефона можно выбирать песни.')}</p>
+<p>${tr('Используй музыку и видео, на обработку которых у тебя есть разрешение. «Слушать» открывает исходную запись в аудиоплеере. «Спеть» запускает отдельную подготовку. Настройки звука и модель можно поменять в параметрах.')}</p>`,
   ),
 );
 
@@ -675,11 +676,11 @@ async function network(action = 'status', ip = '') {
   const r = await api('network', { action, ip });
   if (r.url) {
     modal(
-      'Подключить устройство',
-      `<p>Открой адрес на телевизоре или отсканируй код телефоном в той же сети Wi-Fi.</p><img src="/api/qr?t=${Date.now()}" alt="QR для входа">
+      tr('Подключить устройство'),
+      `<p>${tr('Открой адрес на телевизоре или отсканируй код телефоном в той же сети Wi-Fi.')}</p><img src="/api/qr?t=${Date.now()}" alt="${tr('QR для входа')}">
   <h3 style="text-align:center">${esc(r.url)}</h3><div class="code">${esc(r.pin)}</div>
-  <p>На телевизоре нажми «Экран ТВ». Теперь на телефоне появится пульт. При отключении доступа все устройства выйдут из комнаты.</p>
-  <button id="unshare">Отключить доступ</button>`,
+  <p>${tr('На телевизоре нажми «Экран ТВ». Теперь на телефоне появится пульт. При отключении доступа все устройства выйдут из комнаты.')}</p>
+  <button id="unshare">${tr('Отключить доступ')}</button>`,
     );
     click('unshare', async () => {
       await api('network', { action: 'stop' });
@@ -688,13 +689,13 @@ async function network(action = 'status', ip = '') {
     });
   } else {
     modal(
-      'Домашняя сеть',
+      tr('Домашняя сеть'),
       r.ips.length
-        ? `<p>Выбери адрес компьютера в домашней сети. Другие устройства смогут открыть караоке по шестизначному коду.</p>
-  <select id="lanIp" aria-label="Адрес компьютера">${r.ips.map((i) => `<option>${esc(i)}</option>`).join('')}</select>
-  <p>Подключай только доверенные устройства. В локальной сети используется HTTP. Гостям доступны песни, поиск и управление очередью.</p>
-  <button class="accent" id="startSharing">Включить доступ</button>`
-        : '<p>Не нашёл локальный адрес. Подключи компьютер к домашней сети и открой это окно снова.</p>',
+        ? `<p>${tr('Выбери адрес компьютера в домашней сети. Другие устройства смогут открыть караоке по шестизначному коду.')}</p>
+  <select id="lanIp" aria-label="${tr('Адрес компьютера')}">${r.ips.map((i) => `<option>${esc(i)}</option>`).join('')}</select>
+  <p>${tr('Подключай только доверенные устройства. В локальной сети используется HTTP. Гостям доступны песни, поиск и управление очередью.')}</p>
+  <button class="accent" id="startSharing">${tr('Включить доступ')}</button>`
+        : `<p>${tr('Не нашёл локальный адрес. Подключи компьютер к домашней сети и открой это окно снова.')}</p>`,
     );
     if (r.ips.length) click('startSharing', () => network('start', $('lanIp').value));
   }
@@ -704,17 +705,16 @@ async function info(id) {
   const t = await api('track/' + id);
   modal(
     t.title,
-    `<h3>${esc(t.artist)}</h3><p>${esc(t.source)} · ${time(t.duration)}<br>${esc(t.audio)}<br>${t.video.length ? 'Клип без звука' : 'Динамический фон'}</p>
- ${t.separator && !t.audio.includes(t.separator) ? '<p>Модель выделения вокала · ' + esc(t.separator) + '</p>' : ''}
- <p>Текст и время — ${esc(t.timing).replace(/^lrc\.red/, '<a href="https://lrc.red/" target="_blank" rel="noopener noreferrer">lrc.red</a>')}</p>
- ${t.uploader ? '<p>Публикация · ' + esc(t.uploader) + '</p>' : ''}
- ${t.vocal ? '<p>В плеере можно добавить голос ползунком «Вокал». Начальная громкость — 0%.</p>' : '<p>Отдельного вокала нет. Для его регулировки подготовь песню заново из записи с голосом.</p>'}
- ${t.temporary ? '<p>Песня доступна до закрытия программы.</p><button class="accent" id="saveInInfo">Сохранить песню</button>' : ''}
- ${t.notes.map((n) => `<p>${esc(n)}</p>`).join('')}
- ${'<div><small>Найти эту песню на других сайтах</small>' + siteLinks(trackQuery(t)) + '</div>'}
- ${t.lines.length ? `<a class="btn" href="/media/${id}/words.lrc" download>Сохранить текст LRC</a>` : ''}
- ${flags.host && t.vocal && t.lines.length && (t.lyrics_source || t.timing?.includes('Whisper')) ? '<button id="syncWords">Сверить с вокалом</button>' : ''}
- ${flags.host ? '<button id="editText">Изменить текст и время</button><button class="danger" id="delete">Удалить песню</button>' : ''}`,
+    `<h3>${esc(t.artist)}</h3><p>${esc(tr(t.source))} · ${time(t.duration)}<br>${esc(i18n.message(t.audio))}<br>${t.video.length ? tr('Клип без звука') : tr('Динамический фон')}</p>
+ ${t.separator && !t.audio.includes(t.separator) ? `<p>${tr('Модель выделения вокала ·')} ` + esc(t.separator) + '</p>' : ''}
+ <p>${tr('Текст и время —')} ${esc(i18n.message(t.timing)).replace(/^lrc\.red/, '<a href="https://lrc.red/" target="_blank" rel="noopener noreferrer">lrc.red</a>')}</p>
+ ${t.uploader ? `<p>${tr('Публикация ·')} ` + esc(t.uploader) + '</p>' : ''}
+ ${t.vocal ? `<p>${tr('В плеере можно добавить голос ползунком «Вокал». Начальная громкость — 0%.')}</p>` : `<p>${tr('Отдельного вокала нет. Для его регулировки подготовь песню заново из записи с голосом.')}</p>`}
+ ${t.temporary ? `<p>${tr('Песня доступна до закрытия программы.')}</p><button class="accent" id="saveInInfo">${tr('Сохранить песню')}</button>` : ''}
+ ${t.notes.map((n) => `<p>${esc(i18n.message(n))}</p>`).join('')}
+ ${t.lines.length ? `<a class="btn" href="/media/${id}/words.lrc" download>${tr('Сохранить текст LRC')}</a>` : ''}
+ ${flags.host && t.vocal && t.lines.length && (t.lyrics_source || t.timing?.includes('Whisper')) ? `<button id="syncWords">${tr('Сверить с вокалом')}</button>` : ''}
+ ${flags.host ? `<button id="editText">${tr('Изменить текст и время')}</button><button class="danger" id="delete">${tr('Удалить песню')}</button>` : ''}`,
   );
   if (t.temporary)
     click('saveInInfo', async () => {
@@ -724,10 +724,10 @@ async function info(id) {
   if (!flags.host) return;
   function editWords(text, preview = false) {
     modal(
-      preview ? 'Сверка с вокалом' : 'Текст и время',
-      `<p>${preview ? 'Метки уточнены по отдельной дорожке голоса. Нажми «Сохранить», чтобы применить их, или закрой окно, чтобы оставить прежние.' : 'В квадратных скобках — начало строки, в угловых — границы слов. Можно вставить свой LRC целиком.'}</p>
-  <textarea id="words" spellcheck="false" aria-label="Метки LRC" placeholder="[00:01.00]Первая строка"></textarea>
-  <button id="saveWords" class="accent">Сохранить</button>`,
+      preview ? tr('Сверка с вокалом') : tr('Текст и время'),
+      `<p>${preview ? tr('Метки уточнены по отдельной дорожке голоса. Нажми «Сохранить», чтобы применить их, или закрой окно, чтобы оставить прежние.') : tr('В квадратных скобках — начало строки, в угловых — границы слов. Можно вставить свой LRC целиком.')}</p>
+  <textarea id="words" spellcheck="false" aria-label="${tr('Метки LRC')}" placeholder="${tr('[00:01.00]Первая строка')}"></textarea>
+  <button id="saveWords" class="accent">${tr('Сохранить')}</button>`,
     );
     $('words').value = text;
     click('saveWords', async () => {
@@ -738,7 +738,7 @@ async function info(id) {
       }
       dismiss();
       await poll();
-      notify(t.temporary ? 'Текст обновлён до закрытия программы' : 'Текст сохранён');
+      notify(t.temporary ? tr('Текст обновлён до закрытия программы') : tr('Текст сохранён'));
     });
   }
   click('editText', async () => {
@@ -749,21 +749,21 @@ async function info(id) {
   if ($('syncWords')) click('syncWords', async () => {
     const button = $('syncWords');
     button.disabled = true;
-    button.textContent = 'Сверяю слова с вокалом…';
+    button.textContent = tr('Сверяю слова с вокалом…');
     try {
       const result = await api('lyrics-sync', { id });
       if (!button.isConnected) return;
       if (result.changed) editWords(result.text, true);
-      else notify('Уверенных поправок нет. Метки остались прежними.');
+      else notify(tr('Уверенных поправок нет. Метки остались прежними.'));
     } finally {
       button.disabled = false;
-      button.textContent = 'Сверить с вокалом';
+      button.textContent = tr('Сверить с вокалом');
     }
   });
   click('delete', () => {
     modal(
-      'Удалить песню?',
-      `<p>Минус, клип и текст «${esc(t.title)}» будут удалены из караоке. Исходный файл останется на месте.</p><button class="danger" id="confirmDelete">Удалить</button>`,
+      tr('Удалить песню?'),
+      `<p>${tr('Минус, клип и текст «')}${esc(t.title)}${tr('» будут удалены из караоке. Исходный файл останется на месте.')}</p><button class="danger" id="confirmDelete">${tr('Удалить')}</button>`,
     );
     click('confirmDelete', async () => {
       if (song?.id === id) stopSong();
@@ -804,7 +804,7 @@ main.addEventListener(
     }
     if (act === 'prepare' || act === 'enqueue') return singResult(b, act === 'enqueue');
     await control(act, id, null, { index: +i });
-    if (act === 'add') notify('Добавлено в очередь');
+    if (act === 'add') notify(tr('Добавлено в очередь'));
   }),
 );
 click('guestTV', () => $('display').click());
@@ -837,13 +837,13 @@ audio.volume = volume;
 slider($('volume'), volume * 100);
 let vocalLevel = 0, vocalBuffering = false, previousVocal = 1;
 function showVocalButton() {
-  $('toggleVocal').textContent = vocalLevel ? 'Убрать вокал' : 'Вернуть вокал';
+  $('toggleVocal').textContent = vocalLevel ? tr('Убрать вокал') : tr('Вернуть вокал');
   $('toggleVocal').setAttribute('aria-pressed', String(!vocalLevel));
 }
 click('toggleVocal', () => setVocal(vocalLevel ? 0 : previousVocal));
 function connectDesktopSound() {
   window.NaBisDesktop?.attach(nativeAudio, voice, () =>
-    notify('Часть звуковых эффектов недоступна. Проверь громкость.'));
+    notify(tr('Часть звуковых эффектов недоступна. Проверь громкость.')));
 }
 function pauseVocal() {
   voice.muted = true;
@@ -877,7 +877,7 @@ function vocalError() {
   if (!voice.hasAttribute('src')) return;
   clearVocal();
   $('vocalControl').hidden = !song?.vocal;
-  notify('Не получилось включить вокал. Минус продолжает играть.');
+  notify(tr('Не получилось включить вокал. Минус продолжает играть.'));
 }
 function syncVocal() {
   if (audio.paired) return;
@@ -946,6 +946,8 @@ function showHUD() {
 function enterPlayer() {
   window.NaBisListen?.close();
   player.hidden = false;
+  backdropSky.select(song ? loadNo : null);
+  resize();
   $('mini').hidden = true;
   document.body.classList.add('playing');
   player.focus({ preventScroll: true });
@@ -960,7 +962,7 @@ function enterPlayer() {
   $('min').hidden = display;
   player.querySelector('.bottom').hidden = !song;
   if (!song) {
-    $('now').textContent = 'Экран ТВ';
+    $('now').textContent = tr('Экран ТВ');
     $('by').textContent = '';
     $('stop').hidden = true;
   } else $('stop').hidden = false;
@@ -996,7 +998,7 @@ async function advance() {
     await choose(result.id);
     await poll();
   } else if (!song || audio.ended) stopSong();
-  else notify('В очереди пока нет песен');
+  else notify(tr('В очереди пока нет песен'));
 }
 async function choose(id, scene, transition) {
   window.NaBisListen?.close();
@@ -1005,7 +1007,7 @@ async function choose(id, scene, transition) {
     if (scene != null) window.Encore?.close(scene);
     transition?.fadeSound?.();
     await command('play', id);
-    notify('Отправлено на экран');
+    notify(tr('Отправлено на экран'));
     return;
   }
   if (scene == null && window.Encore) {
@@ -1014,7 +1016,7 @@ async function choose(id, scene, transition) {
     connectDesktopSound();
     const track = byId[id] || {};
     scene = window.Encore.begin({
-      title: track.title, artist: track.artist, model: 'Готовый минус', ready: true,
+      title: track.title, artist: track.artist, model: tr('Готовый минус'), ready: true,
       origin: transition?.origin, fadeSound: transition?.fadeSound,
       onMinimize: () => stopSong(), onCancel: () => stopSong(),
     });
@@ -1083,7 +1085,7 @@ async function playSong(id, scene) {
   $('vocalControl').hidden = !song.vocal;
   if (window.NaBisMusicSite) {
     $('vocal').setAttribute('aria-label', audio.paired
-      ? 'Громкость вокала · синхронное воспроизведение' : 'Громкость вокала');
+      ? tr('Громкость вокала · синхронное воспроизведение') : tr('Громкость вокала'));
   }
   lineIndex = -1;
   const shifts = (song.temporary ? temporaryShifts.get(id) : pref.get('shifts.' + id, [0, 0])) || [
@@ -1119,10 +1121,10 @@ async function playSong(id, scene) {
     song.lines.length &&
     song.notes.some((n) => n.includes('приблизитель') || n.includes('Приблизитель'))
   )
-    notify('Часть меток приблизительная. В меню песни можно уточнить время слов.');
+    notify(tr('Часть меток приблизительная. В меню песни можно уточнить время слов.'));
   if (song.notes.some((n) => n.includes('Первый источник')))
-    notify('Трек получен из ' + song.source + '. Подробнее в меню песни.');
-  if (!song.lines.length) notify('Текст не найден. Можно добавить LRC в меню песни.');
+    notify(tr('Трек получен из ') + tr(song.source) + tr('. Подробнее в меню песни.'));
+  if (!song.lines.length) notify(tr('Текст не найден. Можно добавить LRC в меню песни.'));
   if (start && !(await start) && ver === loadNo) $('resume').hidden = false;
 }
 function updatePlay() {
@@ -1150,6 +1152,7 @@ function seek(seconds) {
   if (!song) return;
   pauseVocal();
   audio.currentTime = clamp(seconds, 0, song.duration);
+  if (song.duration > 0) slider($('seek'), 1000 * audio.currentTime / song.duration);
   clipSync = 0;
   lineIndex = -1;
   drawCue(audio.currentTime);
@@ -1185,29 +1188,29 @@ function backdrop() {
 }
 function settings(remote = false) {
   const adjust = (k, title) =>
-    `<div><small>${title}</small><div class="sync"><button data-shift="${k}" data-by="-0.1">−0,1 с</button><strong id="${k}Shift"></strong><button data-shift="${k}" data-by="0.1">+0,1 с</button></div></div>`;
+    `<div><small>${title}</small><div class="sync"><button data-shift="${k}" data-by="-0.1">${tr('−0,1 с')}</button><strong id="${k}Shift"></strong><button data-shift="${k}" data-by="0.1">${tr('+0,1 с')}</button></div></div>`;
   const hasVideo = remote ? byId[data.tv?.id]?.clip : song?.video.length;
   const remoteSong = remote && data.tv?.id;
   const hasVoice = remoteSong && byId[remoteSong]?.vocal;
   modal(
-    remote ? 'Пульт ТВ' : 'Синхронизация',
-    `${hasVoice ? '<div><label for="remoteVoice">Вокал на ТВ</label> <output id="remoteVoicePercent" for="remoteVoice"></output><input type="range" min="0" max="100" id="remoteVoice"></div>' : ''}
- ${adjust('words', 'Текст')}
- <div class="sync fine"><button data-shift="words" data-by="-0.02">−20 мс</button><small>Точная настройка</small><button data-shift="words" data-by="0.02">+20 мс</button></div>
- ${hasVideo ? adjust('video', 'Клип') : ''}
- <p>«+» покажет текст или кадры раньше. «−» задержит их.</p>
+    remote ? tr('Пульт ТВ') : tr('Синхронизация'),
+    `${hasVoice ? `<div><label for="remoteVoice">${tr('Вокал на ТВ')}</label> <output id="remoteVoicePercent" for="remoteVoice"></output><input type="range" min="0" max="100" id="remoteVoice"></div>` : ''}
+ ${adjust('words', tr('Текст'))}
+ <div class="sync fine"><button data-shift="words" data-by="-0.02">${tr('−20 мс')}</button><small>${tr('Точная настройка')}</small><button data-shift="words" data-by="0.02">${tr('+20 мс')}</button></div>
+ ${hasVideo ? adjust('video', tr('Клип')) : ''}
+ <p>${tr('«+» покажет текст или кадры раньше. «−» задержит их.')}</p>
  ${!remote && song?.vocal && window.NaBisMusicSite
-    ? '<small>' + (audio.paired ? 'Вокал и минус синхронизированы по одним часам.' :
-      'Вокал и минус воспроизводятся отдельно с коррекцией времени.') + '</small>' : ''}
- <button id="resetShift">Сбросить сдвиг</button>
- ${hasVideo ? '<button id="backdrop">Переключить клип и фон</button>' : ''}
- ${remote ? '<label>Громкость ТВ<input style="width:100%" type="range" min="0" max="100" id="remoteVol"></label><button id="stopRemote">Остановить песню</button>' : ''}`,
+    ? '<small>' + (audio.paired ? tr('Вокал и минус синхронизированы по одним часам.') :
+      tr('Вокал и минус воспроизводятся отдельно с коррекцией времени.')) + '</small>' : ''}
+ <button id="resetShift">${tr('Сбросить сдвиг')}</button>
+ ${hasVideo ? `<button id="backdrop">${tr('Переключить клип и фон')}</button>` : ''}
+ ${remote ? `<label>${tr('Громкость ТВ')}<input style="width:100%" type="range" min="0" max="100" id="remoteVol"></label><button id="stopRemote">${tr('Остановить песню')}</button>` : ''}`,
   );
   const sync = () => {
     if (!$('wordsShift')) return;
-    $('wordsShift').textContent = (remote ? data.tv?.lyrics || 0 : lyricsShift).toFixed(2).replace('.', ',') + ' с';
+    $('wordsShift').textContent = (remote ? data.tv?.lyrics || 0 : lyricsShift).toFixed(2).replace('.', i18n.lang === 'en' ? '.' : ',') + tr(' с');
     if ($('videoShift'))
-      $('videoShift').textContent = (remote ? data.tv?.video || 0 : videoShift).toFixed(1).replace('.', ',') + ' с';
+      $('videoShift').textContent = (remote ? data.tv?.video || 0 : videoShift).toFixed(1).replace('.', i18n.lang === 'en' ? '.' : ',') + tr(' с');
   };
   sync();
   function apply(k, v) {
@@ -1253,21 +1256,21 @@ function fullscreen() {
   if (document.fullscreenElement) return document.exitFullscreen();
   if (root.requestFullscreen) return root.requestFullscreen();
   if (root.webkitRequestFullscreen) return root.webkitRequestFullscreen();
-  notify('Этот браузер не поддерживает полноэкранный режим страницы.');
+  notify(tr('Этот браузер не поддерживает полноэкранный режим страницы.'));
 }
 click('waitingFull', fullscreen);
 click('display', async () => {
   if (data.tv && !display) {
     if (flags.host) {
       modal(
-        'Экран уже подключён',
-        '<p>Можно управлять им с этой страницы или отключить его.</p><button id="disconnect">Отключить</button>',
+        tr('Экран уже подключён'),
+        `<p>${tr('Можно управлять им с этой страницы или отключить его.')}</p><button id="disconnect">${tr('Отключить')}</button>`,
       );
       click('disconnect', async () => {
         await control('leave', '', null, { force: true });
         dismiss();
       });
-    } else notify('Другой экран уже подключён');
+    } else notify(tr('Другой экран уже подключён'));
     return;
   }
   // Unlock audio from the click before receiving remote commands.
@@ -1362,7 +1365,7 @@ film.onerror = () => {
   if (film.hasAttribute('src')) {
     visual = true;
     film.hidden = true;
-    notify('Клип не открылся. Включён динамический фон.');
+    notify(tr('Клип не открылся. Включён динамический фон.'));
   }
 };
 
@@ -1422,7 +1425,7 @@ function drawCue(t) {
       lineIndex = -2;
       $('current').textContent = song.title;
       $('upcoming').textContent = song.artist;
-      showCounter(null, 'ИНСТРУМЕНТАЛ');
+      showCounter(null, tr('ИНСТРУМЕНТАЛ'));
       $('wordLine').hidden = true;
       spans = [];
       layoutCue();
@@ -1522,71 +1525,7 @@ function syncClip(t, ms) {
     });
   if (audio.paused && !film.paused) film.pause();
 }
-// Layered, moving bands of light. Render a capped canvas even on a 4K television.
-const cvs = $('sky'),
-  cx = cvs.getContext('2d', { alpha: false });
-let lastPaint = -100;
-const dots = Array.from({ length: 138 }, (_, i) => [
-  Math.abs(Math.sin(i * 42.31)),
-  Math.abs(Math.sin(i * 91.006)),
-  (i % 9) / 9,
-]);
-function sky(t) {
-  const W = cvs.width,
-    H = cvs.height;
-  const g = cx.createLinearGradient(0, 0, W * 0.3, H);
-  g.addColorStop(0, '#090927');
-  g.addColorStop(0.52, '#241856');
-  g.addColorStop(1, '#0a0c27');
-  cx.fillStyle = g;
-  cx.fillRect(0, 0, W, H);
-  cx.globalCompositeOperation = 'screen';
-  const hue = 14 * Math.sin(t * 0.2);
-  function glow(x, y, r, h, opacity) {
-    const grad = cx.createRadialGradient(x, y, 0, x, y, r);
-    grad.addColorStop(0, `hsla(${h},92%,56%,${opacity})`);
-    grad.addColorStop(1, `hsla(${h},90%,25%,0)`);
-    cx.fillStyle = grad;
-    cx.fillRect(x - r, y - r, 2 * r, 2 * r);
-  }
-  glow(W * (0.22 + 0.14 * Math.sin(0.28 * t)), H * 0.3, W * 0.51, 262 + hue, 0.66);
-  glow(W * (0.77 + 0.15 * Math.cos(0.18 * t)), H * 0.75, W * 0.56, 312 + hue, 0.63);
-  glow(W * (0.68 + 0.21 * Math.sin(0.13 * t)), H * 0.14, W * 0.47, 195 + hue, 0.4);
-  for (let layer = 0; layer < 3; layer++) {
-    const color = [193, 286, 250][layer] + hue;
-    cx.lineWidth = 1.6;
-    for (let i = 0; i < 60; i++) {
-      const k = i / 60;
-      cx.beginPath();
-      for (let p = 0; p <= 84; p++) {
-        const u = p / 84;
-        let v =
-          0.38 +
-          0.25 * layer +
-          0.16 * Math.sin(u * 5.2 + t * 0.28 + layer * 2.7 + k * 1.35) +
-          0.15 * Math.sin(u * 2.9 - t * 0.45 + layer + k) +
-          0.14 * (k - 0.5) * Math.cos(6 * u + t * 0.18) +
-          0.055 * Math.cos(8 * u + 0.33 * t + k * 2.1);
-        cx.lineTo(u * W, v * H);
-      }
-      cx.strokeStyle = `hsla(${color + i * 0.38},88%,69%,${0.01 + 0.095 * Math.sin(k * Math.PI) ** 2})`;
-      cx.stroke();
-    }
-  }
-  for (const [a, b, z] of dots) {
-    cx.fillStyle = `rgba(236,245,255,${0.04 + 0.48 * z * (0.6 + 0.4 * Math.sin(t * 0.8 + 12 * a))})`;
-    cx.beginPath();
-    cx.arc(
-      ((a + 0.004 * t * z) % 1) * W,
-      ((b + 0.004 * t * (1 + 0.2 * z)) % 1) * H,
-      0.5 + z * 1.26,
-      0,
-      2 * Math.PI,
-    );
-    cx.fill();
-  }
-  cx.globalCompositeOperation = 'source-over';
-}
+const backdropSky = window.NaBisSky.create($('sky'), !!window.Encore);
 function frame(ms) {
   requestAnimationFrame(frame);
   if (!active()) return;
@@ -1594,20 +1533,19 @@ function frame(ms) {
   if (song) {
     syncClip(t, ms);
     drawCue(t);
-    $('clock').textContent = time(t);
-    if (!audio.seeking) slider($('seek'), (1000 * t) / song.duration);
+    const clock = $('clock'), stamp = time(t);
+    if (clock.textContent !== stamp) clock.textContent = stamp;
+    if (!audio.seeking && song.duration > 0) {
+      const seek = $('seek'), value = Math.round((1000 * t) / song.duration);
+      if (seek.valueAsNumber !== value) slider(seek, value);
+    }
   }
-  if (film.hidden && ms - lastPaint > 40) {
-    sky(song ? t : ms / 1000);
-    lastPaint = ms;
-  }
+  if (film.hidden) backdropSky.paint(song ? t : ms / 1000, document.body.dataset.theme);
 }
 function resize() {
-  let scale = Math.min(1.35, 1450 / innerWidth, 900 / innerHeight);
-  cvs.width = Math.round(innerWidth * scale);
-  cvs.height = Math.round(innerHeight * scale);
+  if (!active()) return;
+  backdropSky.resize(innerWidth, innerHeight);
   lineIndex = -1;
-  lastPaint = -100;
 }
 window.addEventListener('resize', resize);
 document.fonts?.ready.then(() => {
@@ -1696,6 +1634,7 @@ async function init() {
   } finally {
     document.documentElement.classList.add('motion-ready');
     document.getElementById('startupCover')?.remove();
+    window.NaBisDesk?.revealDesk();
   }
   if (window.NaBisMusicSite) offerMusicSite();
   async function loop() {
@@ -1707,4 +1646,19 @@ async function init() {
   }
   loop();
 }
-guard(init)();
+// Bind the static controls once, including all cloned desktop captions.
+// Dynamic rows are translated by their renderers.
+document.addEventListener('DOMContentLoaded', () => {
+  i18n.bind(document.body);
+  if (!window.NaBisDesk) changeSearchTitle();
+  i18n.onChange(() => {
+    changeSearchTitle();
+    updateCardTitle();
+    for (const option of $('source').options)
+      option.textContent = tr(flags.services[option.value]);
+    showVocalButton();
+    $('toast').hidden = true;
+    if (live) render();
+  });
+  guard(init)();
+}, {once:true});

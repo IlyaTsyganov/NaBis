@@ -6,8 +6,15 @@
     input = $('query'),
     panel = $('hintPanel'),
     list = $('suggestions');
-  const submit = $('find'),
-    submitIcon = submit.innerHTML;
+  const submit = $('find');
+  let refreshResults;
+  function showSubmit() {
+    submit.querySelector('span').textContent = submit.disabled ? tr('Ищу…') : tr('Найти');
+  }
+  i18n.onChange(() => {
+    showSubmit();
+    refreshResults?.();
+  });
   let highlighted = -1,
     hints = [],
     selected = null,
@@ -28,10 +35,6 @@
     /^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)/i.test(q);
   const identity = (t) => t.videoId || normalize(t.artist) + '|' + normalize(t.title);
   const recent = new Map();
-  click('sites', () => {
-    cancelHints();
-    openSites(selected ? trackQuery(selected) : isLink(text()) ? '' : text());
-  });
 
   function stop() {
     ++queryGeneration;
@@ -40,7 +43,7 @@
     controller?.abort();
     controller = null;
     submit.disabled = false;
-    submit.innerHTML = submitIcon;
+    showSubmit();
     $('matches').removeAttribute('aria-busy');
   }
 
@@ -60,6 +63,7 @@
   }
 
   function clearResults() {
+    refreshResults = null;
     $('results').hidden = true;
     main.classList.remove('hasResults');
     $('matches').replaceChildren();
@@ -82,20 +86,20 @@
         const tag = item.videoId
           ? time(item.duration)
           : item.ready
-            ? item.source
+            ? tr(item.source)
             : item.why === 'possible'
-              ? 'Возможно'
+              ? tr('Возможно')
               : '';
         const glyph = item.videoId ? 'play' : item.ready ? 'disk' : 'music';
         return `<div class="hint" id="suggestion-${i}" role="option" data-index="${i}" aria-selected="false">
-        <i>${icon(glyph)}${window.NaBisDesk?.image(item) || ''}</i>${name(item, item.videoId && item.uploader !== item.artist ? item.uploader || item.album || '' : '')}
+        <i>${window.NaBisDesk?.image(item, glyph) || icon(glyph)}</i>${name(item, item.videoId && item.uploader !== item.artist ? item.uploader || item.album || '' : '')}
         ${tag ? `<span class="hint-label">${esc(tag)}</span>` : ''}<i class="pickArrow">${icon('up')}</i>
       </div>`;
       })
       .join('');
     $('hintNote').hidden = !message;
     $('hintNote').textContent = message;
-    $('lookupStatus').textContent = hints.length ? 'Подсказок найдено — ' + hints.length : message;
+    $('lookupStatus').textContent = hints.length ? tr('Подсказок найдено — ') + hints.length : message;
     panel.hidden = !(message || hints.length);
     input.setAttribute('aria-expanded', String(!panel.hidden));
     mark(activeHint ? hints.findIndex((x) => identity(x) === identity(activeHint)) : -1);
@@ -154,8 +158,8 @@
           );
         if (!same) showHints(combined);
       } else if (!online) closePanel();
-      else if (finished) showHints([], warning || 'Пока нет совпадений. Введи ещё пару слов.');
-      else showHints([], 'Ищу песни…');
+      else if (finished) showHints([], warning || tr('Пока нет совпадений. Введи ещё пару слов.'));
+      else showHints([], tr('Ищу песни…'));
     };
     if (local.length || remote.length || fresh) paint();
     localTimer = setTimeout(async () => {
@@ -189,14 +193,14 @@
           }
           paint();
           if (Date.now() >= until) {
-            warning = 'Каталоги долго отвечают. Нажми «Найти», чтобы повторить поиск.';
+            warning = tr('Каталоги долго отвечают. Нажми «Найти», чтобы повторить поиск.');
             break;
           }
           await new Promise((done) => setTimeout(done, 210));
         }
       } catch {
         if (signal.aborted) return;
-        warning = 'Подсказки из сети недоступны. Нажми «Найти» или вставь ссылку на YouTube.';
+        warning = tr('Подсказки из сети недоступны. Нажми «Найти» или вставь ссылку на YouTube.');
       }
       finished = true;
       paint();
@@ -207,41 +211,39 @@
     if (r.unavailable) {
       const manual = service() !== 'auto';
       const msg = manual
-        ? 'В этом сервисе запись не нашлась.'
-        : 'Название найдено. Подходящую запись подобрать не удалось. Вставь ссылку на YouTube.';
+        ? tr('В этом сервисе запись не нашлась.')
+        : tr('Название найдено. Подходящую запись подобрать не удалось. Вставь ссылку на YouTube.');
       const btn = manual
-        ? '<button data-retry="all">Искать везде</button>'
-        : '<button data-retry="youtube">На YouTube</button>';
+        ? `<button data-retry="all">${tr('Искать везде')}</button>`
+        : `<button data-retry="youtube">${tr('На YouTube')}</button>`;
       return `<div class="row track"><div class="stretch"><strong>${esc(r.title)}</strong><small>${esc(r.artist)} · ${msg}</small></div>${btn}</div>`;
     }
     const meta = [r.artist, r.ready ? '' : r.album, r.duration ? time(r.duration) : ''].filter(Boolean);
     const origin = r.ready
-      ? [r.source, backingLabel(byId[r.id] || r)].filter(Boolean).join(' · ')
-      : [r.source, r.uploader ? (r.videoId ? 'Канал ' : 'Загрузил ') + r.uploader : '']
+      ? [tr(r.source), backingLabel(byId[r.id] || r)].filter(Boolean).join(' · ')
+      : [tr(r.source), r.uploader ? (r.videoId ? tr('Канал ') : tr('Загрузил ')) + r.uploader : '']
           .filter(Boolean)
           .join(' · ');
     let explanation = '';
-    if (r.why === 'words') explanation = '<span class="match-badge">По словам</span>';
-    else if (r.why === 'possible') explanation = '<span class="match-badge maybe">Возможно</span>';
+    if (r.why === 'words') explanation = `<span class="match-badge">${tr('По словам')}</span>`;
+    else if (r.why === 'possible') explanation = `<span class="match-badge maybe">${tr('Возможно')}</span>`;
     if (r.videoId && /^[\w-]{11}$/.test(r.videoId)) {
       if (!r.ready && r.service !== 'yt' && options.studio !== false)
-        explanation += '<small class="release-origin">Звук подберём из студийной записи</small>';
-      if (!window.NaBisListen) explanation += `<a class="watch-video" href="https://www.youtube.com/watch?v=${r.videoId}" target="_blank" rel="noreferrer noopener">Проверить ролик ↗</a>`;
+        explanation += `<small class="release-origin">${tr('Звук подберём из студийной записи')}</small>`;
+      if (!window.NaBisListen) explanation += `<a class="watch-video" href="https://www.youtube.com/watch?v=${r.videoId}" target="_blank" rel="noreferrer noopener">${tr('Проверить ролик ↗')}</a>`;
     }
     if (r.reference)
-      explanation += '<small class="release-origin">Для караоке подберём отдельную студийную запись</small>';
+      explanation += `<small class="release-origin">${tr('Для караоке подберём отдельную студийную запись')}</small>`;
     if (r.externalUrl && /^https:\/\/(?:music\.apple\.com|open\.spotify\.com|vkvideo\.ru|rutube\.ru)\//.test(r.externalUrl))
-      explanation += `<a class="watch-video" href="${esc(r.externalUrl)}" target="_blank" rel="noreferrer noopener">Открыть на сайте ↗</a>`;
-    if (!(window.NaBisListen && r.videoId))
-      explanation += `<button class="siteChoice" data-sites="${esc(trackQuery(r))}">На других сайтах ${window.NaBisDesk ? icon('external') : '↗'}</button>`;
+      explanation += `<a class="watch-video" href="${esc(r.externalUrl)}" target="_blank" rel="noreferrer noopener">${tr('Открыть на сайте ↗')}</a>`;
     const metadata = `data-id="${esc(r.id)}" data-track-title="${esc(r.title)}" data-artist="${esc(r.artist)}" data-ready="${r.ready ? 1 : 0}"`;
     const listen = window.NaBisListen && /^[\w-]{11}$/.test(r.videoId || '')
-      ? `<button data-act="listen" ${metadata} data-cover="${esc(r.cover || '')}" data-video="${r.videoId}" data-seconds="${r.service === 'yt' ? Number(r.duration) || 0 : 0}" aria-label="Слушать ${esc(r.title)}">${icon('play')}Слушать</button>` : '';
+      ? `<button data-act="listen" title="${tr('Слушать')}" ${metadata} data-cover="${esc(r.cover || '')}" data-video="${r.videoId}" data-seconds="${r.service === 'yt' ? Number(r.duration) || 0 : 0}" aria-label="${tr('Слушать')} ${esc(r.title)}">${icon('play')}${tr('Слушать')}</button>` : '';
     const action = r.ready
-      ? `${round('add', 'add', 'В очередь', r.id)}${listen}<button class="accent" data-act="play" ${metadata}>Спеть</button>`
-      : `${window.Encore ? round('add','enqueue','Подготовить и добавить в очередь',r.id) : ''}${listen}<button data-act="prepare" ${metadata} class="accent">${window.Encore ? 'Спеть' : 'Подготовить'}</button>`;
+      ? `${round('add', 'add', tr('В очередь'), r.id)}${listen}<button class="accent" data-act="play" ${metadata}>${tr('Спеть')}</button>`
+      : `${window.Encore ? round('add','enqueue',tr('Подготовить и добавить в очередь'),r.id) : ''}${listen}<button data-act="prepare" ${metadata} class="accent">${window.Encore ? tr('Спеть') : tr('Подготовить')}</button>`;
     return `<div class="row track">${window.NaBisDesk?.tiles(r) || ''}<div class="stretch">
-       <strong>${esc(r.title)}</strong><small>${esc(meta.join(' · '))}</small>${origin ? `<small class="release-origin">${esc(origin)}</small>` : ''}${explanation}
+       <strong title="${esc(r.title)}">${esc(r.title)}</strong><small title="${esc(meta.join(' · '))}">${esc(meta.join(' · '))}</small>${origin ? `<small class="release-origin" title="${esc(origin)}">${esc(origin)}</small>` : ''}${explanation}
        </div>${window.NaBisDesk?.favoriteButton(r) || ''}${action}</div>`;
   }
 
@@ -249,7 +251,7 @@
     const q = (service() === 'yt' && pick?.videoId && pick._query) || text();
     if (!normalize(q)) {
       input.focus();
-      notify('Введи название, исполнителя или несколько слов.');
+      notify(tr('Введи название, исполнителя или несколько слов.'));
       return;
     }
     window.NaBisDesk?.searched(q);
@@ -270,30 +272,27 @@
     $('keepTrack').checked = false;
     $('keepChoice').hidden = true;
     $('results').hidden = false;
-    const siteQuery = pick ? trackQuery(pick) : link ? '' : q;
-    $('siteResults').hidden = !siteQuery || !!window.NaBisListen;
-    $('siteResults').innerHTML = siteQuery ? siteLinks(siteQuery) : '';
     main.classList.add('hasResults');
-    $('matchTitle').textContent = pick?.ready
-      ? 'Можно петь'
-      : pick
-        ? 'Выбери запись'
-        : 'Результаты поиска';
     let ready = [],
       rows = [],
       pending = !pick?.ready,
       error = '';
     const renderRows = () => {
       if (gen !== queryGeneration || signal.aborted) return;
+      $('matchTitle').textContent = pick?.ready || (link && rows[0]?.ready)
+        ? tr('Можно петь')
+        : pick
+          ? tr('Выбери запись')
+          : tr('Результаты поиска');
       const waiting = pending
-        ? `<p class="looking">${from === 'auto' ? 'Проверяю доступные записи' : 'Ищу в ' + esc(flags.services[from])}…</p>`
+        ? `<p class="looking">${from === 'auto' ? tr('Проверяю доступные записи') : tr('Ищу в ') + esc(tr(flags.services[from]))}…</p>`
         : '';
-      let extra = error ? `<p class="muted">${esc(error)}</p>` : waiting;
+      let extra = error ? `<p class="muted">${esc(i18n.message(error))}</p>` : waiting;
       if (!rows.length && !ready.length && !error && !pending) {
         extra =
           from === 'youtube'
-            ? '<p>Подходящие ролики не нашлись. Попробуй другое название или вставь ссылку на видео.</p>'
-            : '<p>Запись не нашлась. Попробуй другую строчку, уточни название или смени источник.</p>';
+            ? `<p>${tr('Подходящие ролики не нашлись. Попробуй другое название или вставь ссылку на видео.')}</p>`
+            : `<p>${tr('Запись не нашлась. Попробуй другую строчку, уточни название или смени источник.')}</p>`;
       }
       const visible = rows.filter(
         (r) => !r.unavailable || !ready.some((t) => identity(t) === identity(r)),
@@ -314,13 +313,14 @@
         });
       $('matches').setAttribute('aria-busy', String(pending));
     };
+    refreshResults = renderRows;
     if (pick?.ready) {
       ready = [pick];
       renderRows();
       return;
     }
     submit.disabled = true;
-    submit.innerHTML = icon('search') + '<span>Ищу…</span>';
+    showSubmit();
     renderRows();
     const library = link
       ? Promise.resolve()
@@ -346,33 +346,25 @@
       );
       if (gen !== queryGeneration || signal.aborted) return;
       if (link && rows[0]) {
-        $('siteResults').hidden = !!window.NaBisListen;
-        $('siteResults').innerHTML = siteLinks(trackQuery(rows[0]));
-        if (rows[0].ready) $('matchTitle').textContent = 'Можно петь';
         input.dataset.artist = rows[0].artist;
         input.dataset.title = rows[0].title;
       }
       if (!rows.length && pick) rows = [{ ...pick, unavailable: true }];
     } catch (e) {
       if (signal.aborted) return;
-      error = e.message;
+      error = e.sourceMessage || e.message;
     } finally {
       if (gen === queryGeneration) {
         await library;
         if (gen === queryGeneration) {
           pending = false;
           submit.disabled = false;
-          submit.innerHTML = submitIcon;
+          showSubmit();
           renderRows();
         }
       }
     }
   }
-
-  $('matches').addEventListener('click', (e) => {
-    const control = e.target.closest('[data-sites]');
-    if (control) openSites(control.dataset.sites);
-  });
 
   async function searchVideos(track) {
     $('source').value = 'youtube';

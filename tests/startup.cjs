@@ -49,7 +49,7 @@ async function startupOrder(){
     preparation:null,display:false,data:{tv:null,jobs:[]},setTimeout(){},
     document:{documentElement:{classList:{add:name=>{assert.equal(name,'motion-ready');shown=true;}}},
       getElementById:()=>({remove:()=>{removed=true;}})}};
-  vm.runInNewContext(main.slice(main.indexOf('async function init()'),main.indexOf('guard(init)();')),ctx);
+  vm.runInNewContext(main.slice(main.indexOf('async function init()'),main.indexOf('// Bind the static controls')),ctx);
   const initializing=ctx.init();
   await Promise.resolve();
   assert(!booted&&!shown&&!polled,'buttons remain unavailable before resources are ready');

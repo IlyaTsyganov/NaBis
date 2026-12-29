@@ -26,24 +26,24 @@ window.NaBisListen = (() => {
   function addDiagnostic(parent, line) {
     if (typeof line !== 'string' || !line.startsWith('NaBis ')) return;
     const box = element('div', 'music-log');
-    const copy = element('button', 'sub', 'Скопировать лог');
+    const copy = element('button', 'sub', tr('Скопировать лог'));
     copy.type = 'button';
     const details = element('details', 'music-log-view');
     const field = element('textarea', 'music-log-text');
     field.readOnly = true;
     field.rows = 5;
-    field.setAttribute('aria-label', 'Диагностика YouTube Music');
+    field.setAttribute('aria-label', tr('Диагностика YouTube Music'));
     field.value = line;
-    details.append(element('summary', '', 'Показать лог'), field);
+    details.append(element('summary', '', tr('Показать лог')), field);
     copy.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(line);
-        copy.textContent = 'Лог скопирован';
+        copy.textContent = tr('Лог скопирован');
       } catch (_) {
         details.open = true;
         field.focus();
         field.select();
-        copy.textContent = 'Скопируй выделенный текст';
+        copy.textContent = tr('Скопируй выделенный текст');
       }
     });
     box.append(copy, details);
@@ -98,8 +98,8 @@ window.NaBisListen = (() => {
     const catalog = seconds(catalogSeconds);
     const bar = element('div', 'listen-transport');
     bar.setAttribute('role', 'group');
-    bar.setAttribute('aria-label', 'Управление прослушиванием');
-    const toggle = button('play', '', 'Воспроизвести', () => {
+    bar.setAttribute('aria-label', tr('Управление прослушиванием'));
+    const toggle = button('play', '', tr('Воспроизвести'), () => {
       if (audio.paused || audio.ended) {
         if (audio.ended) audio.currentTime = 0;
         start();
@@ -111,8 +111,8 @@ window.NaBisListen = (() => {
     seek.type = 'range';
     seek.min = 0;
     seek.step = 0.1;
-    seek.setAttribute('aria-label', 'Позиция в записи');
-    const mute = button('sound', '', 'Выключить звук', () => {
+    seek.setAttribute('aria-label', tr('Позиция в записи'));
+    const mute = button('sound', '', tr('Выключить звук'), () => {
       if (!audio.volume) { audio.volume = 1; audio.muted = false; }
       else audio.muted = !audio.muted;
       updateVolume();
@@ -122,7 +122,7 @@ window.NaBisListen = (() => {
     volume.min = 0;
     volume.max = 1;
     volume.step = 0.01;
-    volume.setAttribute('aria-label', 'Громкость прослушивания');
+    volume.setAttribute('aria-label', tr('Громкость прослушивания'));
     bar.append(audio);
     bar.append(toggle, elapsed, seek, total, mute, volume);
     bar.hidden = true;
@@ -134,7 +134,7 @@ window.NaBisListen = (() => {
     }
     function updateVolume() {
       const quiet = audio.muted || !audio.volume;
-      icon(mute, quiet ? 'quiet' : 'sound', quiet ? 'Включить звук' : 'Выключить звук');
+      icon(mute, quiet ? 'quiet' : 'sound', quiet ? tr('Включить звук') : tr('Выключить звук'));
       volume.value = quiet ? 0 : audio.volume;
       volume.style.setProperty('--ratio', (volume.value * 100) + '%');
     }
@@ -153,7 +153,7 @@ window.NaBisListen = (() => {
       elapsed.textContent = clock(value);
       seek.value = Math.min(value, length);
       seek.style.setProperty('--ratio', (length ? 100 * seek.value / length : 0) + '%');
-      seek.setAttribute('aria-valuetext', elapsed.textContent + ' из ' + total.textContent);
+      seek.setAttribute('aria-valuetext', elapsed.textContent + tr(' из ') + total.textContent);
     }
     function refresh() {
       if (!live() || !session.source) return;
@@ -185,8 +185,8 @@ window.NaBisListen = (() => {
     return {
       show() { bar.hidden = false; refresh(); },
       hide() { bar.hidden = true; },
-      playing() { icon(toggle, 'pause', 'Пауза'); refresh(); },
-      paused() { icon(toggle, 'play', 'Воспроизвести'); position(); },
+      playing() { icon(toggle, 'pause', tr('Пауза')); refresh(); },
+      paused() { icon(toggle, 'play', tr('Воспроизвести')); position(); },
       bar,
     };
   }
@@ -208,42 +208,43 @@ window.NaBisListen = (() => {
 
   function open({videoId, title, artist, cover, catalogSeconds, saved, onSing, onClose, onFile}) {
     if (typeof videoId !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(videoId))
-      throw new Error('В этой записи нет идентификатора YouTube Music.');
+      throw new Error(tr('В этой записи нет идентификатора YouTube Music.'));
     const trigger = document.activeElement;
     close();
     const panel = element('aside', 'listen-dock');
-    panel.setAttribute('aria-label', 'Аудиоплеер YouTube Music');
+    panel.setAttribute('aria-label', tr('Аудиоплеер YouTube Music'));
     const audio = element('audio', 'listen-audio');
     audio.controls = false;
     audio.preload = 'none';
-    audio.setAttribute('aria-label', 'Воспроизведение · ' + (title || 'YouTube Music'));
+    audio.setAttribute('aria-label', tr('Воспроизведение · ') + (title || 'YouTube Music'));
     const session = current = {panel, audio, trigger, onClose, abort: new AbortController()};
     const head = element('div', 'listen-head');
     head.append(element('span', 'listen-source', 'YouTube Music'),
-      element('span', 'listen-mode', 'Оригинал'),
-      button('close', '', 'Закрыть плеер', () => close(true)));
+      element('span', 'listen-mode', tr('Оригинал')),
+      button('close', '', tr('Закрыть плеер'), () => close(true)));
 
     const media = element('div', 'listen-media');
     const record = element('div', 'listen-record');
     record.setAttribute('aria-hidden', 'true');
-    const label = element('span', 'listen-record-label', 'на бис');
-    if (cover && window.NaBisDesk) label.insertAdjacentHTML('beforeend', window.NaBisDesk.image({cover}));
+    const image = cover && window.NaBisDesk?.image({cover}, 'record');
+    const label = element('span', 'listen-record-label', image ? '' : tr('на бис'));
+    if (image) label.insertAdjacentHTML('beforeend', image);
     record.append(label);
-    const status = element('p', 'listen-status', 'Подключаюсь к YouTube Music…');
+    const status = element('p', 'listen-status', tr('Подключаюсь к YouTube Music…'));
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
     const controls = transport(session, catalogSeconds, startAudio);
     media.append(record, controls.bar, status);
 
     const copy = element('div', 'listen-copy');
-    const heading = element('h2', 'listen-title', title || 'Запись YouTube Music');
+    const heading = element('h2', 'listen-title', title || tr('Запись YouTube Music'));
     heading.title = heading.textContent;
     copy.append(heading);
     if (artist) copy.append(element('p', 'listen-artist', artist));
     const actions = element('div', 'listen-actions');
     let sing;
     if (typeof onSing === 'function') {
-      sing = button('mic', 'Спеть', 'Спеть', () => {
+      sing = button('mic', tr('Спеть'), tr('Спеть'), () => {
         if (current !== session) return;
         // Stop the original before handing back to the host's preparation UI.
         const triggerRect = sing.getBoundingClientRect();
@@ -255,13 +256,13 @@ window.NaBisListen = (() => {
     }
     const query = document.getElementById('query');
     if (query) {
-      actions.append(button('search', 'К поиску', 'К поиску', () => {
+      actions.append(button('search', tr('К поиску'), tr('К поиску'), () => {
         query.focus({preventScroll: true});
         query.select();
         query.scrollIntoView({block: 'center', behavior: 'instant'});
       }));
     }
-    const file = button('file', 'Выбрать свой файл', 'Выбрать свой файл', () => {
+    const file = button('file', tr('Выбрать свой файл'), tr('Выбрать свой файл'), () => {
       if (current !== session || !onFile) return;
       close();
       onFile({title, artist});
@@ -269,7 +270,7 @@ window.NaBisListen = (() => {
     file.hidden = true;
     if (onFile) actions.append(file);
     const link = element('a', 'listen-link');
-    const linkText = element('span', '', 'Открыть в YouTube Music');
+    const linkText = element('span', '', tr('Открыть в YouTube Music'));
     link.href = 'https://music.youtube.com/watch?v=' + videoId;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
@@ -309,31 +310,31 @@ window.NaBisListen = (() => {
       session.cancelWatch();
       session.abort.abort();
       media.classList.remove('is-playing');
-      status.textContent = message;
+      status.textContent = i18n.message(message);
       audio.pause();
       audio.removeAttribute('src');
       audio.load();
       controls.hide();
       if (loginRequired) {
         if (window.NaBisMusicSite) {
-          const login = element('button', 'listen-login', 'Войти в YouTube');
+          const login = element('button', 'listen-login', tr('Войти в YouTube'));
           login.type = 'button';
           login.addEventListener('click', () => {
             if (current === session) window.NaBisMusicSite.signIn();
           });
           actions.append(login);
-          linkText.textContent = 'Открыть трек в YouTube Music';
-          status.textContent += ' Вход действует только в окне сайта.';
-        } else linkText.textContent = 'Открыть YouTube Music в браузере';
+          linkText.textContent = tr('Открыть трек в YouTube Music');
+          status.textContent += tr(' Вход действует только в окне сайта.');
+        } else linkText.textContent = tr('Открыть YouTube Music в браузере');
         if (!saved && sing && onFile) {
           sing.hidden = true;
-          status.textContent += ' Для караоке выбери свой аудиофайл.';
+          status.textContent += tr(' Для караоке выбери свой аудиофайл.');
         }
       }
       file.hidden = !onFile;
       addDiagnostic(media, diagnostic);
     }
-    const interrupted = 'Воспроизведение прервалось. Открой запись заново.';
+    const interrupted = tr('Воспроизведение прервалось. Открой запись заново.');
     // A media response can fail after WebKit has accepted its headers. In
     // that case we may get only "waiting", with no native "error" event.
     function checkStatus(terminal = false) {
@@ -352,7 +353,7 @@ window.NaBisListen = (() => {
         pollTimer = setTimeout(inspect, 1000);
       };
       deadline = setTimeout(() => {
-        if (ticket === watch) fail(terminal ? interrupted : 'Загрузка аудио остановилась. Открой запись заново.');
+        if (ticket === watch) fail(terminal ? interrupted : tr('Загрузка аудио остановилась. Открой запись заново.'));
       }, terminal ? 2500 : 20000);
       return inspect();
     }
@@ -360,20 +361,20 @@ window.NaBisListen = (() => {
       if (!active()) return;
       session.cancelWatch();
       controls.playing();
-      say('Воспроизведение оригинала');
+      say(tr('Воспроизведение оригинала'));
       media.classList.add('is-playing');
     });
     audio.addEventListener('pause', () => {
       if (!active() || audio.error) return;
       session.cancelWatch();
       controls.paused();
-      say('Пауза');
+      say(tr('Пауза'));
       media.classList.remove('is-playing');
     });
     audio.addEventListener('waiting', () => {
       if (!active() || audio.paused === true) return;
       media.classList.remove('is-playing');
-      say('Буферизация…');
+      say(tr('Буферизация…'));
       return checkStatus();
     });
     audio.addEventListener('stalled', () => {
@@ -383,7 +384,7 @@ window.NaBisListen = (() => {
     audio.addEventListener('ended', () => {
       session.cancelWatch();
       controls.paused();
-      say('Запись завершена');
+      say(tr('Запись завершена'));
       media.classList.remove('is-playing');
     });
     audio.addEventListener('error', () => {
@@ -394,7 +395,7 @@ window.NaBisListen = (() => {
       if (!active() || !session.source) return;
       try { await audio.play(); }
       catch (error) {
-        if (error.name === 'NotAllowedError') say('Нажми ▶, чтобы начать воспроизведение.');
+        if (error.name === 'NotAllowedError') say(tr('Нажми ▶, чтобы начать воспроизведение.'));
         else if (active() && error.name !== 'AbortError') await checkStatus(true);
       }
     }
@@ -405,16 +406,16 @@ window.NaBisListen = (() => {
           body: JSON.stringify({videoId}), signal: session.abort.signal,
         });
         const source = await response.json();
-        if (!response.ok) return fail(source.error || 'YouTube Music не ответил.', source.diagnostic, source.loginRequired);
+        if (!response.ok) return fail(source.error || tr('YouTube Music не ответил.'), source.diagnostic, source.loginRequired);
         if (current !== session) return;
         if (!/^\/listen\/[a-f0-9]{20}$/.test(source.url || '') ||
             !/^\/api\/listen\/[a-f0-9]{20}$/.test(source.statusUrl || ''))
-          throw new Error('Не удалось открыть аудиопоток YouTube Music.');
+          throw new Error(tr('Не удалось открыть аудиопоток YouTube Music.'));
         session.statusUrl = source.statusUrl;
         session.source = source;
         audio.src = source.url;
         controls.show();
-        say('Загружаю аудиопоток…');
+        say(tr('Загружаю аудиопоток…'));
         await startAudio();
       } catch (error) {
         if (error.name !== 'AbortError') fail(error.message);
