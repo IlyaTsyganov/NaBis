@@ -166,12 +166,36 @@ final class MusicSite: NSObject, WKNavigationDelegate, NSWindowDelegate {
     }
 }
 
+// Some input sources deliver the whole drag back to the view, without the
+// Window Server moving the window. Resolve just those drops on mouse-up.
+struct CaptionDrag {
+    let frame: NSRect
+    let start: NSPoint
+
+    func destination(at point: NSPoint, display: NSRect, work: NSRect,
+                     minimum: NSSize, tile: Bool) -> NSRect? {
+        let dx = point.x - start.x, dy = point.y - start.y
+        guard hypot(dx, dy) >= 4 else { return nil }
+        let left = point.x <= display.minX + 2
+        let right = point.x >= display.maxX - 2
+        if tile && (left || right) && abs(dx) >= 4 && work.height >= minimum.height {
+            let middle = work.minX + floor(work.width / 2)
+            let x = left ? work.minX : middle
+            let width = (left ? middle : work.maxX) - x
+            if width >= minimum.width {
+                return NSRect(x:x, y:work.minY, width:width, height:work.height)
+            }
+        }
+        return frame.offsetBy(dx:dx, dy:dy)
+    }
+}
+
 // The full-size WKWebView would otherwise consume drags below the native
 // title bar. The standard buttons and the resize border stay with AppKit.
 final class CaptionDragArea: NSView {
     static let height: CGFloat = 38
     weak var web: WKWebView?
-    private var anchor: NSPoint?
+    private var drag: CaptionDrag?
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -181,25 +205,28 @@ final class CaptionDragArea: NSView {
         return super.hitTest(point)
     }
     override func mouseDown(with event: NSEvent) {
-        guard let window, !window.styleMask.contains(.fullScreen) else { return }
-        anchor = nil
+        drag = nil
+        guard let window, !window.styleMask.contains(.fullScreen),
+              web?.fullscreenState == .notInFullscreen else { return }
         if event.clickCount == 2 { window.performZoom(nil); return }
-        anchor = event.locationInWindow
+        // Give the original mouse-down to the Window Server for edge tiling.
+        // Moving the frame again in mouseDragged fights the system drag.
+        drag = CaptionDrag(frame:window.frame, start:window.convertPoint(toScreen:event.locationInWindow))
+        window.performDrag(with: event)
     }
-
-    // Only one drag owner. The pointer position must not depend on the
-    // window origin, which may have changed since the event was queued.
-    override func mouseDragged(with event: NSEvent) {
-        guard let window, let anchor, !window.styleMask.contains(.fullScreen) else { return }
-        let point = event.cgEvent?.unflippedLocation ?? NSEvent.mouseLocation
-        var frame = window.frame
-        frame.origin = NSPoint(x:point.x-anchor.x, y:point.y-anchor.y)
-        let screen = NSScreen.screens.first { $0.frame.contains(point) }
-        let origin = window.constrainFrameRect(frame, to:screen).origin
-        if origin != window.frame.origin { window.setFrameOrigin(origin) }
+    override func mouseUp(with event: NSEvent) {
+        defer { drag = nil }
+        guard let drag, let window, window.frame == drag.frame,
+              !window.styleMask.contains(.fullScreen),
+              web?.fullscreenState == .notInFullscreen else { return }
+        let point = event.cgEvent?.unflippedLocation ?? window.convertPoint(toScreen:event.locationInWindow)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else { return }
+        let prefs = UserDefaults.standard.persistentDomain(forName:"com.apple.WindowManager")
+        let tile = prefs?["EnableTilingByEdgeDrag"] as? Bool ?? true
+        guard let target = drag.destination(at:point, display:screen.frame, work:screen.visibleFrame,
+                                           minimum:window.minSize, tile:tile) else { return }
+        window.setFrame(window.constrainFrameRect(target, to:screen), display:true)
     }
-
-    override func mouseUp(with event: NSEvent) { anchor = nil }
 }
 
 // WebKit reapplies the system background during layout and live resize.
