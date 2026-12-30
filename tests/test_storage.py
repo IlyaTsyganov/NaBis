@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import prepare
+from tests.fixtures import demo
 import server
 import storage
 from audio_engine import UserError
@@ -19,7 +20,7 @@ class Retention(unittest.TestCase):
         self.home = Path(tmp.name)
         self.store = storage.Storage(self.home)
         self.store.open()
-        self.track = dict(prepare.demo(), id="a" * 20, temporary=True, video=[[0, 0]])
+        self.track = dict(demo(), id="a" * 20, temporary=True, video=[[0, 0]])
         self.folder = self.store.path(self.track)
         self.folder.mkdir()
         (self.folder / "music.mp3").write_bytes(b"music")

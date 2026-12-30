@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import io
 import ipaddress
 import json
@@ -27,6 +28,7 @@ import audio_engine
 import discovery
 import external
 import lyrics
+import lan_audio
 import readings
 import song_languages
 import music_stream
@@ -37,7 +39,7 @@ import uvicorn
 import videos
 from audio_engine import UserError
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from playback_log import PlaybackLog
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -47,6 +49,7 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 DESKTOP_PLAYER = sys.platform in ("win32", "darwin")
+SIDEBAR = os.environ.get("NABIS_SIDEBAR") == "1"
 MOTION_SCRIPTS = (
     "three.min.js", "turn.js", "scores.js", "phrases.js", "vinyl.js", "tape.js", "devices.js",
     "synth.js", "guitar.js", "drums.js", "mic.js", "violin.js",
@@ -68,8 +71,8 @@ playlist = []
 lan = {}
 attempts = {}
 sessions = set()
+mixes = OrderedDict()
 commands = deque(maxlen=50)
-listening = OrderedDict()
 playback_log = PlaybackLog()
 room = {}
 port = 8765
@@ -121,11 +124,13 @@ def auth(req):
 
 
 def public_song(song, *, omit=()):
-    fields = {k: v for k, v in song.items() if k != "cover_url" and k not in omit}
+    fields = {k: v for k, v in song.items() if k not in ("cover_url", "syllables", "sync_base") and k not in omit}
     if fields.get("lines"):
-        pairs = readings.display_lines(fields["lines"], song.get("language", "auto"))
+        pairs = readings.display_lines(fields["lines"], song.get("language", "auto"), song.get("syllables"))
         if pairs:
             fields["playback_lines"] = pairs
+        elif song.get("syllables"):
+            fields["timed_lines"] = readings.timed_lines(fields["lines"], song["syllables"])
     return fields | album_art.library_key(song)
 
 
@@ -166,14 +171,17 @@ def worker():
                         song = STORE.keep(song)
                         message = "Готово · сохранено"
                     except UserError as exc:
+                        job["saveError"] = True
                         message = str(exc)
                 songs[uid] = song
                 job.update(state="done", msg=message)
-                if options.get("queue"):
+                if options.get("queue") and not SIDEBAR:
                     playlist.append(uid)
         except Exception as exc:  # noqa: BLE001 - A single job failure must not stop the queue.
-            diagnostic = playback_log.record(exc, "sing") if isinstance(exc, music_stream.StreamError) else None
+            diagnostic = playback_log.record(exc) if isinstance(exc, music_stream.StreamError) else None
             with LOCK:
+                if SIDEBAR and uid in playlist:
+                    playlist.remove(uid)
                 if isinstance(exc, UserError):
                     job.update(state="error", msg=str(exc))
                     if diagnostic:
@@ -206,6 +214,13 @@ def start_job(uid, item, files, opts):
         if jobs.full():
             shutil.rmtree(TEMP / uid, ignore_errors=True)
             raise UserError("Слишком много песен в обработке. Подожди немного.")
+        if SIDEBAR and opts.get("queue"):
+            # Reserve the slot now. Removing it never cancels preparation,
+            # and completion must not put a removed item back in the queue.
+            if len(playlist) >= 80:
+                shutil.rmtree(TEMP / uid, ignore_errors=True)
+                raise UserError("В очереди уже 80 треков.")
+            playlist.append(uid)
         tasks[uid] = job
         jobs.put_nowait((job, item, files, opts))
     return {"id": uid}
@@ -250,7 +265,8 @@ class MediaProtocol(H11Protocol):
     def shutdown(self):
         # A paused player may never read the rest of the response. Release the
         # media file before Windows removes the session, while letting saves finish.
-        if self.scope and self.scope["path"].endswith(("/clip.mp4", "/music.mp3", "/vocal.mp3")):
+        path = self.scope["path"] if self.scope else ""
+        if path.startswith("/media/") and path.endswith(("/clip.mp4", "/music.mp3", "/vocal.mp3", ".wav")):
             self.transport.abort()
             return
         super().shutdown()
@@ -328,6 +344,7 @@ def unshare():
             lan["server"].should_exit = True
         lan.clear()
         sessions.clear()
+        mixes.clear()
         attempts.clear()
         commands.clear()
         room.clear()
@@ -339,11 +356,7 @@ def connected():
 
 @app.exception_handler(UserError)
 async def bad(request: Request, exc: UserError):
-    result = {"error": str(exc)}
-    if local(request) and request.url.path == "/api/listen" and isinstance(exc, music_stream.StreamError):
-        result["diagnostic"] = await run_in_threadpool(playback_log.record, exc, "listen")
-        result["loginRequired"] = exc.facts.get("reason") == "LOGIN_REQUIRED"
-    return JSONResponse(result, 400)
+    return JSONResponse({"error": str(exc)}, 400)
 
 
 @app.middleware("http")
@@ -369,10 +382,8 @@ async def guard(req: Request, call_next):
     if not auth(req) and req.url.path not in (
         "/",
         "/main.js",
-        "/i18n.js", "/sky.js",
+        "/i18n.js", "/sky.js", "/pair.js",
         "/encore.js",
-        "/listen.js",
-        "/listen.css",
         "/search.js",
         "/style.css",
         "/logo.svg",
@@ -389,8 +400,8 @@ async def guard(req: Request, call_next):
         "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
         "frame-src 'none'; img-src 'self' data:; media-src 'self' blob:"
     )
-    if req.url.path.startswith("/motion/") or req.url.path in ("/", "/main.js", "/i18n.js", "/sky.js", "/search.js", "/style.css", "/desktop.js", "/bass.js",
-                        "/encore.js", "/listen.css", "/listen.js", "/limiter.js", "/window.js", "/window.css"):
+    if req.url.path.startswith("/motion/") or req.url.path in ("/", "/main.js", "/i18n.js", "/sky.js", "/pair.js", "/mix-worker.js", "/mix-buffer.js", "/search.js", "/style.css", "/desktop.js", "/bass.js",
+                        "/encore.js", "/limiter.js", "/window.js", "/window.css"):
         res.headers["Cache-Control"] = "no-cache"
     if req.url.path.startswith(("/api", "/media/")):
         res.headers["Cache-Control"] = "no-store"
@@ -402,14 +413,23 @@ def page(req: Request):
     if DESKTOP_PLAYER and local(req):
         page = (WEB / "index.html").read_text(encoding="utf-8")
         page = page.replace('<div id="wordLine"><div></div></div>', '')
-        page = page.replace('</head>', '<link rel="stylesheet" href="/listen.css">'
-                            '<link rel="stylesheet" href="/motion/stage.css">'
+        page = page.replace('</head>', '<link rel="stylesheet" href="/motion/stage.css">'
                             '<link rel="stylesheet" href="/motion/desk.css">'
                             '<link rel="stylesheet" href="/window.css"></head>')
         page = page.replace('</body>', '<script src="/motion/desk.js"></script></body>')
+        if SIDEBAR:
+            page = page.replace('<body>', '<body data-sidebar>')
+            page = page.replace('<script src="/search.js"></script>', '')
+            page = page.replace('</head>', '<link rel="stylesheet" href="/motion/sidebar.css"></head>')
+            page = page.replace('</body>', '<script src="/motion/sidebar.js"></script>'
+                                '<script src="/motion/library.js"></script>'
+                                '<script src="/motion/finder.js"></script>'
+                                '<script src="/motion/guide-effects.js"></script>'
+                                '<script src="/motion/guide.js"></script>'
+                                '<script src="/motion/tips.js"></script></body>')
         motion = ''.join(f'<script src="/motion/{path}"></script>' for path in MOTION_SCRIPTS)
         return HTMLResponse(page.replace('<script src="/main.js">',
-            '<script src="/window.js"></script><script src="/desktop.js"></script><script src="/listen.js"></script>'
+            '<script src="/window.js"></script><script src="/desktop.js"></script>'
             f'{motion}'
             '<script src="/encore.js"></script><script src="/main.js">'))
     return FileResponse(WEB / "index.html")
@@ -454,123 +474,6 @@ def network(req: Request, body: dict):
     return {"ips": addresses(), "url": lan.get("url"), "pin": lan.get("code")}
 
 
-@app.post("/api/listen")
-def listen(req: Request, body: dict):
-    require_host(req)
-    stream = music_stream.client.resolve(body.get("videoId"), initial=True)
-    token = ids()
-    with LOCK:
-        listening[token] = {"stream": stream, "error": ""}
-        while len(listening) > 24:
-            listening.popitem(last=False)
-    return {"url": "/listen/" + token, "statusUrl": "/api/listen/" + token,
-            "duration": stream.duration, "trackSeconds": stream.track_seconds, "type": stream.mime}
-
-
-@app.post("/api/listen/{token}/duration")
-def listen_duration(req: Request, token: str, body: dict):
-    """At most one mismatch per preview. No track, URL or session identifier in the log."""
-    require_host(req)
-    def seconds(key):
-        value = body.get(key)
-        return value if type(value) is int and 0 <= value <= 86400 else 0
-    native, catalog, shown = seconds("native"), seconds("catalog"), seconds("shown")
-    with LOCK:
-        entry = listening.get(token)
-        if not entry or entry.get("timingReported") or entry["error"] or not native or not shown:
-            return {}
-        stream = entry["stream"]
-        audio = round(stream.duration)
-        track = stream.track_seconds
-        values = [v for v in (native, catalog, shown, audio, track) if v > 0]
-        if max(values) - min(values) <= 2:
-            return {}
-        entry["timingReported"] = True
-    playback_log.record(music_stream.StreamError("", stage="timing", reason="DURATION_MISMATCH",
-        media_s=native, catalog_s=catalog, audio_s=audio, track_s=track, shown_s=shown), "listen")
-    return {}
-
-
-@app.get("/api/listen/{token}")
-def listen_status(req: Request, token: str):
-    require_host(req)
-    with LOCK:
-        entry = listening.get(token)
-        if entry and "diagnostic" in entry:
-            return {"error": entry["error"], "diagnostic": entry["diagnostic"],
-                    "loginRequired": entry.get("loginRequired", False)}
-        return {"error": entry["error"] if entry else "Открой запись заново."}
-
-
-def audio_range(value, size):
-    if not value:
-        return 0, size - 1
-    match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
-    if not match or not any(match.groups()):
-        raise ValueError("Invalid range")
-    first, last = match.groups()
-    if not first:
-        suffix = int(last)
-        if not suffix:
-            raise ValueError("Empty suffix")
-        return max(0, size - suffix), size - 1
-    start, end = int(first), min(size - 1, int(last)) if last else size - 1
-    if not 0 <= start <= end < size:
-        raise ValueError("Unsatisfiable range")
-    return start, end
-
-
-@app.api_route("/listen/{token}", methods=["GET", "HEAD"])
-def listen_audio(req: Request, token: str):
-    require_host(req)
-    with LOCK:
-        entry = listening.get(token)
-        if entry is None:
-            return Response(status_code=404)
-        if entry["error"]:
-            # WebKit can request further ranges after an interrupted response.
-            # A failed preview stays closed until the user opens a new one.
-            raise UserError(entry["error"])
-    stream = entry["stream"]
-    headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
-    try:
-        start, end = audio_range(req.headers.get("range"), stream.size)
-    except ValueError:
-        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{stream.size}"})
-    partial = bool(req.headers.get("range"))
-    headers["Content-Length"] = str(end - start + 1)
-    if partial:
-        headers["Content-Range"] = f"bytes {start}-{end}/{stream.size}"
-    if req.method == "HEAD":
-        return Response(status_code=206 if partial else 200, headers=headers, media_type=stream.mime)
-
-    def chunks():
-        try:
-            yield from music_stream.client.read(stream, start, end)
-        except UserError as exc:
-            with LOCK:
-                if not entry["error"]:
-                    entry["error"] = str(exc)
-                    if isinstance(exc, music_stream.StreamError):
-                        entry["loginRequired"] = "LOGIN_REQUIRED" in (exc.facts.get("reason"), exc.facts.get("hint"))
-                        entry["diagnostic"] = playback_log.record(exc, "listen")
-            raise
-
-    iterator = chunks()
-    # Fail before sending headers if the first byte range was refused.
-    first = next(iterator)
-
-    def body():
-        try:
-            yield first
-            yield from iterator
-        finally:
-            iterator.close()
-
-    return StreamingResponse(body(), status_code=206 if partial else 200,
-                             headers=headers, media_type=stream.mime)
-
-
 @app.get("/api/qr")
 def qr(req: Request):
     require_host(req)
@@ -586,9 +489,24 @@ def qr(req: Request):
 
 @app.post("/api/library-search")
 def library_search(body: dict):
+    query = body.get("query")
+    full = SIDEBAR and body.get("all") is True
     with LOCK:
         records = list(songs.values())
-    return discovery.local_search(body.get("query"), records)
+    if full and isinstance(query, str):
+        # A pasted link identifies the recording, regardless of the network
+        # selector or the settings currently chosen for preparing new mixes.
+        ref = external.link(query)
+        video_id = None if ref else videos.link_id(query)
+        if ref or video_id:
+            if ref:
+                target = external.url(*ref)
+                hits = [r for r in records if r.get("external_url") == target]
+            else:
+                hits = [r for r in records if video_id in (r.get("youtube_id"), r.get("music_id"))]
+            hits.sort(key=lambda r: r.get("created", 0), reverse=True)
+            return [discovery.local_result(r) for r in hits]
+    return discovery.local_search(query, records, full=full)
 
 
 @app.get("/covers/{key}")
@@ -668,7 +586,7 @@ def search(body: dict):
                 return [
                     dict(
                         summary(song),
-                        source="До закрытия" if song.get("temporary") else "Мои песни",
+                        source="Не сохранённые" if song.get("temporary") else "Мои песни",
                         ready=True,
                         videoId=video_id,
                         why="name",
@@ -682,10 +600,12 @@ def search(body: dict):
             if saved:
                 song = max(saved, key=lambda s: s.get("created", 0))
                 return [dict(summary(song), ready=True, why="name", externalUrl=target,
-                             source="До закрытия" if song.get("temporary") else "Мои песни")]
+                             source="Не сохранённые" if song.get("temporary") else "Мои песни")]
         rows = [external.resolve(*ref)]
     else:
-        rows = [videos.from_id(video_id)] if video_id else discovery.search(q, service, selected=selected)
+        rows = [videos.from_id(video_id)] if video_id else discovery.search(
+            q, service, selected=selected, service_only=SIDEBAR and body.get("serviceOnly") is True
+        )
     result = []
     with LOCK:
         for item in rows:
@@ -709,6 +629,7 @@ def search(body: dict):
                     "externalUrl": item.get("external_url", ""),
                     "reference": item["service"] in external.SITES,
                     "service": item["service"],
+                    **({"recording": item["key"]} if SIDEBAR and item["service"] == "sc" else {}),
                     "videoId": item["key"] if item["service"] in ("youtube", "yt") else None,
                     "caption": item.get("caption", ""),
                     "uploader": item.get("uploader", ""),
@@ -728,6 +649,16 @@ def process(body: dict):
     uid = ids()
     (TEMP / uid).mkdir(exist_ok=True)
     return start_job(uid, item, {}, {"studio": True, **body})
+
+
+def recording_tags(path):
+    """Best-effort local tags. Never replace a name the user has supplied."""
+    try:
+        import mutagen
+        meta = mutagen.File(path, easy=True) or {}
+        return {key: str(meta[key][0]).strip() for key in ("artist", "title") if meta.get(key)}
+    except Exception:
+        return {}
 
 
 @app.post("/api/upload")
@@ -751,10 +682,12 @@ async def upload(req: Request):
                     await run_in_threadpool(shutil.copyfileobj, file.file, out, 1024 * 1024)
             if "audio" not in files:
                 raise UserError("Выбери аудио или видео с вокалом.")
+            tags = recording_tags(files["audio"]) if SIDEBAR else {}
             item = {
-                "artist": str(form.get("artist", "")).strip()[:120] or "Свой файл",
-                "title": str(form.get("title", "")).strip()[:140]
-                or Path(form["audio"].filename).stem[:140],
+                "artist": (str(form.get("artist", "")).strip() or tags.get("artist")
+                           or str(form.get("guessArtist", "")) or "Свой файл")[:120],
+                "title": (str(form.get("title", "")).strip() or tags.get("title")
+                          or str(form.get("guessTitle", "")) or Path(form["audio"].filename).stem)[:140],
             }
             opts = {k: form.get(k) == "on" for k in ("ready", "queue", "online", "save")}
             if files["audio"].suffix in EXTS["video"] and "video" not in files:
@@ -762,7 +695,8 @@ async def upload(req: Request):
             opts["lang"] = str(form.get("lang", "auto"))
             if DESKTOP_PLAYER:
                 opts["separator"] = str(form.get("separator", audio_engine.DEFAULT_SEPARATOR))
-            return start_job(uid, item, files, opts)
+            job = start_job(uid, item, files, opts)
+            return {**job, **item} if SIDEBAR else job
     except Exception:
         shutil.rmtree(work, ignore_errors=True)
         raise
@@ -771,6 +705,69 @@ async def upload(req: Request):
 @app.get("/api/track/{uid}")
 def track(uid: str):
     return public_song(get_song(uid))
+
+
+@app.get("/media/{uid}/window/{index}")
+def stems_window(uid: str, index: int):
+    song = get_song(uid)
+    if not song.get("vocal"):
+        return Response(status_code=404)
+    try:
+        return lan_audio.window(STORE.path(song), song["duration"], index)
+    except FileNotFoundError:
+        return Response(status_code=404)
+
+
+def mix_key(req, uid, channel):
+    if not re.fullmatch(r"[a-z0-9-]{1,80}", channel):
+        raise UserError("Не удалось открыть аудиопоток.")
+    return (None if local(req) else req.cookies.get("nabis"), uid, channel)
+
+
+@app.get("/media/{uid}/live/{channel}.wav")
+def live_audio(req: Request, uid: str, channel: str, base: int = 0, level: int = 0, preroll: int = 0):
+    song = get_song(uid)
+    root = STORE.path(song)
+    if not song.get("vocal") or not all((root / n).is_file() for n in ("music.mp3", "vocal.mp3")):
+        return Response(status_code=404)
+    if not 0 <= level <= 100 or not 0 <= preroll <= int(1.2 * lan_audio.RATE):
+        return Response(status_code=400)
+    key = mix_key(req, uid, channel)
+    with LOCK:
+        live = mixes.get(key)
+        if live is None:
+            live = mixes[key] = lan_audio.LiveMix(level, preroll)
+            if len(mixes) > 128:
+                mixes.popitem(last=False)
+    return lan_audio.mixed(root, song["duration"], level, req.headers.get("range"), base=base, live=live)
+
+
+@app.post("/api/mix/{uid}/{channel}")
+def adjust_mix(req: Request, uid: str, channel: str, body: dict):
+    key = mix_key(req, uid, channel)
+    seq, level, position, playing = (body.get(k) for k in ("seq", "level", "position", "playing"))
+    stalls = body.get("stalls", 0)
+    if not (type(seq) is int and 0 <= seq < 2**53 and type(level) is int and 0 <= level <= 100
+            and type(stalls) is int and 0 <= stalls <= 3
+            and type(position) in (float, int) and 0 <= position <= 720 + 1.2 and type(playing) is bool):
+        return Response(status_code=400)
+    with LOCK:
+        live = mixes.get(key)
+        if live:
+            mixes.move_to_end(key)
+            live.update(seq, level, position, playing, stalls)
+        return {"active": live is not None}
+
+
+@app.get("/media/{uid}/mix/{level}.wav")
+def mixed_audio(req: Request, uid: str, level: int):
+    song = get_song(uid)
+    if not song.get("vocal"):
+        return Response(status_code=404)
+    root = STORE.path(song)
+    if not (root / "music.mp3").is_file() or (level and not (root / "vocal.mp3").is_file()):
+        return Response(status_code=404)
+    return lan_audio.mixed(root, song["duration"], level, req.headers.get("range"))
 
 
 @app.get("/media/{uid}/{part}")
@@ -801,6 +798,7 @@ def preview_sync(req: Request, body: dict):
     if not SYNC_LOCK.acquire(blocking=False):
         raise UserError("Сверка уже идёт. Дождись её завершения.")
     try:
+        import syllable_timing
         import word_timing
 
         with tempfile.TemporaryDirectory(dir=STORE.input) as work:
@@ -809,7 +807,10 @@ def preview_sync(req: Request, body: dict):
             lines = song["lines"]
             text = " ".join(w[0] for row in lines for w in row)
             lang = lyrics.language_for(text, song.get("language", "auto"))
-            if song.get("has_source_marks") or "Whisper" not in song.get("timing", ""):
+            base = syllable_timing.anchored_lines(lines, song.get("sync_base"), song["duration"])
+            if base:
+                result = base
+            elif song.get("has_source_marks") or "Whisper" not in song.get("timing", ""):
                 result = lyrics.check_marks(lines, samples, lang)
             else:
                 scores = word_timing.emissions(samples, lambda *_: None) if lang == "ru" else None
@@ -817,7 +818,15 @@ def preview_sync(req: Request, body: dict):
                 if lang != "ru":
                     import vocal_timing
                     result = vocal_timing.refine(result, samples, lang)
-            return {"changed": result != lines, "text": lyrics.lrc(result)}
+            response = {}
+            prior = result
+            result, syllables = syllable_timing.align(prior, samples, lang, previous=song if base else None)
+            if result != prior or syllables or base or lang in song_languages.EAST_ASIAN:
+                response["sync_base"] = syllable_timing.anchors(prior)
+            if syllables:
+                response["syllables"] = syllables
+            changed = result != lines or response.get("syllables", {}) != song.get("syllables", {})
+            return response | {"changed": changed, "text": lyrics.lrc(result)}
     except (RuntimeError, ValueError, ImportError, OSError) as exc:
         raise UserError("Не удалось сверить слова с вокалом. Прежние метки сохранены.") from exc
     finally:
@@ -833,9 +842,25 @@ def edit(req: Request, body: dict):
                               song.get("language", "auto"))
     if not rows:
         raise UserError("Нужны метки времени LRC. Например, [00:01.00]Первая строка.")
+    previous = song["lines"]
     song["lines"] = lyrics.compact(
         [r[3] or lyrics.approximate(*r[:3]) for r in rows], song["duration"]
     )
+    if previous != song["lines"]:
+        song.pop("syllables", None)
+        song.pop("sync_base", None)
+    if body.get("sync_base") and all(r[3] for r in rows):
+        import syllable_timing
+        exact = [r[3] for r in rows]
+        prior = syllable_timing.anchored_lines(exact, body["sync_base"], song["duration"])
+        # Keep the original grouping for contextual Japanese readings. Check
+        # that normalizing the LRC would not clip or drop any of its words.
+        if prior and [w for row in exact for w in row] == [w for row in song["lines"] for w in row]:
+            song["lines"] = exact
+            song["sync_base"] = body["sync_base"]
+            bounds = syllable_timing.validate(exact, body.get("syllables"))
+            if bounds:
+                song["syllables"] = bounds
     song.pop("lyrics_source", None)
     song["has_source_marks"] = True
     song["timing"] = "Свой LRC" + (
@@ -863,12 +888,31 @@ def control(req: Request, body: dict):
         elif op == "leave" and (cid == room.get("client") or (local(req) and body.get("force"))):
             commands.clear()
             room.clear()
+        elif SIDEBAR and op in ("session", "save_session"):
+            require_host(req)
+            if op == "save_session":
+                for key in body.get("ids", []):
+                    if key in songs and songs[key].get("temporary"):
+                        songs[key] = STORE.keep(songs[key])
+                        if key in tasks:
+                            tasks[key].pop("saveError", None)
+                            tasks[key]["msg"] = "Готово · сохранено"
+            return {"ids": [key for key, s in songs.items() if s.get("temporary")],
+                    "busy": any(j["state"] in ("pending", "working") for j in tasks.values())}
         elif op == "save":
             songs[uid] = STORE.keep(get_song(uid))
             if uid in tasks:
+                tasks[uid].pop("saveError", None)
                 tasks[uid]["msg"] = "Готово · сохранено"
         elif op == "add":
-            get_song(uid)
+            job = tasks.get(uid) if SIDEBAR and uid not in songs else None
+            if job and job["state"] in ("pending", "working") and not job.get("cancel"):
+                # Re-adding a reserved slot doesn't submit a second job.
+                require_host(req)
+            else:
+                get_song(uid)
+            if SIDEBAR and (job or body.get("unique") is True) and uid in playlist:
+                return {"ok": True}
             if len(playlist) >= 80:
                 raise UserError("В очереди уже 80 треков.")
             playlist.append(uid)
@@ -876,9 +920,24 @@ def control(req: Request, body: dict):
             idx = int(body.get("index", -1))
             if 0 <= idx < len(playlist) and playlist[idx] == uid:
                 playlist.pop(idx)
+        elif SIDEBAR and op in ("move", "clear_queue"):
+            require_host(req)
+            if body.get("order") != playlist:
+                raise UserError("Очередь уже изменилась. Повтори действие.")
+            if op == "clear_queue":
+                playlist.clear()
+            else:
+                src, dst = body.get("index"), body.get("to")
+                if not all(type(i) is int and 0 <= i < len(playlist) for i in (src, dst)) or playlist[src] != uid:
+                    raise UserError("Очередь уже изменилась. Повтори действие.")
+                playlist.insert(dst, playlist.pop(src))
         elif op == "next":
             if connected() and room["client"] != cid:
                 raise UserError("Очередь уже играет на экране ТВ.")
+            if SIDEBAR:
+                # Do not consume a pending job or block a later ready song.
+                idx = next((i for i, key in enumerate(playlist) if key in songs), None)
+                return {"id": playlist.pop(idx) if idx is not None else ""}
             return {"id": playlist.pop(0) if playlist else ""}
         elif op in ("play", "toggle", "seek", "skip", "volume", "vocal", "offset", "backdrop", "stop"):
             if not connected():
@@ -892,12 +951,18 @@ def control(req: Request, body: dict):
                 if uid != room["status"].get("id") or not get_song(uid).get("vocal"):
                     raise UserError("У этой песни нет отдельной дорожки вокала.")
             commands.append({"op": op, "id": uid, "value": body.get("value")})
+            # Host and LAN handlers can be on different event loops.
+            if waiter := room.get("waiter"):
+                loop, event = waiter
+                loop.call_soon_threadsafe(event.set)
         elif op == "dismiss":
             if uid in tasks:
                 if tasks[uid]["state"] in ("done", "error"):
                     tasks.pop(uid)
                 else:
                     tasks[uid]["cancel"] = True
+                    if SIDEBAR and uid in playlist:
+                        playlist.remove(uid)
                     tasks[uid]["msg"] = "Отменяю…"
         elif op == "delete":
             require_host(req)
@@ -918,6 +983,33 @@ def control(req: Request, body: dict):
 
 
 @app.post("/api/poll")
+async def poll_request(body: dict, req: Request):
+    # Keep one ordinary TV poll open during the idle interval. Commands
+    # still pass through the same ordered queue and are consumed only once.
+    waiter = None
+    accepted = False
+    if body.get("wait") and body.get("display"):
+        with LOCK:
+            if room and body.get("client") == room["client"] and "waiter" not in room:
+                accepted = True
+                room.update(seen=time.monotonic(), status=body.get("status") or {})
+                if not commands:
+                    waiter = room["waiter"] = (asyncio.get_running_loop(), asyncio.Event())
+    if waiter:
+        try:
+            await asyncio.wait_for(waiter[1].wait(), timeout=.42)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            with LOCK:
+                if room.get("waiter") is waiter:
+                    room.pop("waiter")
+    response = await run_in_threadpool(poll, body, req)
+    if accepted and response["display"]:
+        response["waited"] = True
+    return response
+
+
 def poll(body: dict, req: Request):
     with LOCK:
         events = []
@@ -945,6 +1037,9 @@ def poll(body: dict, req: Request):
 def motion_asset(req: Request, asset: str):
     if not DESKTOP_PLAYER or not local(req):
         return Response(status_code=404)
+    if SIDEBAR and asset in ("sidebar.css", "sidebar.js", "library.js", "finder.js", "guide-effects.js", "guide.js", "tips.js"):
+        kind = "text/css" if asset.endswith(".css") else "text/javascript"
+        return FileResponse(WEB / "motion" / asset, media_type=kind)
     if asset in ("stage.css", "desk.css"):
         return FileResponse(WEB / "motion" / asset, media_type="text/css")
     if asset in MOTION_SOUNDS:
@@ -956,13 +1051,15 @@ def motion_asset(req: Request, asset: str):
 
 @app.get("/{asset}")
 def asset_file(asset: str, req: Request):
-    if DESKTOP_PLAYER and local(req) and asset in ("desktop.js", "bass.js", "limiter.js", "encore.js", "listen.js", "window.js"):
+    if DESKTOP_PLAYER and local(req) and asset in ("desktop.js", "bass.js", "limiter.js", "encore.js", "window.js"):
         return FileResponse(WEB / asset, media_type="text/javascript")
-    if DESKTOP_PLAYER and local(req) and asset in ("listen.css", "window.css"):
+    if DESKTOP_PLAYER and local(req) and asset == "window.css":
         return FileResponse(WEB / asset, media_type="text/css")
     if asset == "Manrope.ttf":
         return FileResponse(WEB / "fonts" / asset)
-    if asset not in ("main.js", "i18n.js", "sky.js", "search.js", "style.css", "logo.svg"):
+    if asset in ("mix-worker.js", "mix-buffer.js"):
+        return FileResponse(WEB / asset, media_type="text/javascript")
+    if asset not in ("main.js", "i18n.js", "sky.js", "pair.js", "search.js", "style.css", "logo.svg"):
         return Response(status_code=404)
     return FileResponse(WEB / asset)
 

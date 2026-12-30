@@ -186,7 +186,7 @@ body[data-layout] #controls #network.connected svg {color:var(--mark)}
 @media(prefers-reduced-motion:no-preference) {
   .albumCover {transition:opacity .18s ease-out}
 }
-.hint>i:first-child,.listen-record-label {position:relative;overflow:hidden;isolation:isolate}
+.hint>i:first-child {position:relative;overflow:hidden;isolation:isolate}
 .artwork {width:41px;height:41px;position:relative;overflow:hidden;border-radius:9px;flex:none;isolation:isolate}
 .coverPlay .artwork {position:absolute;inset:0;z-index:-1;width:100%;height:100%;border-radius:inherit;pointer-events:none}
 .artwork:where(:not(:has(.albumCover)))::before,.artwork:where(:not(:has(.albumCover)))::after {content:"";position:absolute;inset:0}
@@ -282,10 +282,6 @@ body[data-layout] #matches .track {
   gap:calc(8px + 5 * var(--space));
   padding:calc(10px + 5 * var(--room)) 0;
 }
-body[data-layout] #matches .track>button[data-act="listen"] {
-  padding-inline:12px;color:var(--ink);background:var(--tone);border-color:var(--rule);
-}
-body[data-layout] #matches .track>button[data-act="listen"]:hover {background:var(--selected)}
 body[data-layout] :is(#collection,#queue,#matches) .empty>i {background:var(--selected);color:var(--mark)}
 body[data-layout] #collection #clearHistory {color:var(--soft)}
 body[data-layout] #collection #clearHistory:hover {color:var(--mark)}
@@ -314,7 +310,7 @@ body[data-layout] :is(#hintPanel,#popup) {
 body[data-layout] :is(.hint small,.hint-label,#hintNote,.pickArrow,#popup p,#popup small,#popup label>span:first-child) {color:var(--soft)}
 body[data-layout] .hint:is(:hover,[aria-selected=true]) {background:var(--tone)}
 body[data-layout] .hint>i:first-child {background:var(--selected);color:var(--mark)}
-body[data-layout] :is(.hint>i:first-child,.listen-record-label):has(.albumCover) {background:none}
+body[data-layout] .hint>i:first-child:has(.albumCover) {background:none}
 body[data-layout] #popup :is(input:not([type=checkbox],[type=range]),select,textarea,option) {
   color:var(--ink);background:var(--paper);border-color:var(--rule)
 }
@@ -433,7 +429,7 @@ body[data-theme=light] {
   --primary:var(--ink);--on-primary:var(--paper);--danger:#af2f31;
   color-scheme:light;
 }
-body[data-layout] :is(#mini,#remote,.listen-dock) {
+body[data-layout] :is(#mini,#remote) {
   color:var(--ink);background:var(--surface);border-color:var(--rule);
   box-shadow:0 10px 38px #170c2312;
 }
@@ -442,11 +438,10 @@ body[data-layout] :is(#mini,#remote) button:hover:not(.accent) {background:var(-
 body[data-layout] #mini {box-shadow:0 -8px 26px #170c230d}
 body[data-layout] :is(#mini,#remote,#stage) .round:not(.accent),
 body[data-layout] #mini #restore {color:var(--ink)}
-body[data-layout] :is(#mini,#remote,#stage) .accent,
-body[data-layout] .listen-transport .listen-play {
+body[data-layout] :is(#mini,#remote,#stage) .accent {
   color:var(--on-primary);background:var(--primary);
 }
-body[data-layout] :is(#popup,#remote,#stage,#mini,.listen-dock) :focus-visible {outline-color:var(--mark)}
+body[data-layout] :is(#popup,#remote,#stage,#mini) :focus-visible {outline-color:var(--mark)}
 body[data-layout] #toast {color:var(--paper);background:var(--ink);box-shadow:0 7px 22px #160c181a}
 body[data-layout] #popup button:not(.round,.sub,.accent),
 body[data-layout] #popup .btn,body[data-layout] #jobs button:not(.round,.sub,.accent) {
@@ -464,21 +459,6 @@ body[data-layout] input[type=range]::-webkit-slider-runnable-track {
   background:linear-gradient(to right,var(--mark) 0% var(--ratio,0%),var(--track-rail) var(--ratio,0%) 100%);
 }
 body[data-layout] input[type=range]::-webkit-slider-thumb {background:var(--mark)}
-body[data-layout] .listen-transport {color-scheme:inherit;--lime:var(--mark)}
-body[data-layout] .listen-dock .listen-link:hover {color:var(--mark)}
-body[data-layout] .listen-dock :is(.listen-transport,.listen-copy,.listen-title,.listen-sound,.music-log,.music-log .sub) {color:var(--ink)}
-body[data-layout] .listen-dock :is(.listen-status,.listen-artist,.listen-time,.listen-link) {color:var(--soft)}
-body[data-layout] .listen-dock :is(.listen-search,.listen-close,.music-log .sub) {background:var(--tone);color:var(--ink)}
-body[data-layout] .listen-dock :is(.listen-search,.listen-close,.music-log .sub):hover {background:var(--selected)}
-body[data-layout] .listen-dock :is(.listen-mode,.listen-file) {color:var(--mark);background:var(--selected)}
-body[data-layout] .listen-dock .listen-login {background:var(--primary);color:var(--on-primary)}
-body[data-layout] .listen-dock .listen-mic {
-  background:linear-gradient(#ffb7a3,#ff967c);color:#21191b;
-  box-shadow:inset 0 1px 0 #fff8,0 4px 0 #c36448,0 6px 12px #16080020;
-}
-body[data-layout] .listen-dock .listen-mic:is(:active,.singHeld) {
-  background:#ff967c;box-shadow:inset 0 3px 6px #9f371540,0 1px 0 #c36448;
-}
 
 /* Karaoke. Use the same ink, surfaces and coral accents as the library.
    Keep the actual clip in its own contrast space, independent of the UI. */

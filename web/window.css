@@ -65,7 +65,7 @@ body, body * { -webkit-user-select:none; user-select:none; }
 .native-window .lower>section>.heading { flex:none; }
 .native-window :is(#library,#queue) { flex:1 1 0; min-height:0; align-content:start; }
 .native-window [data-presentation=grid] #library { grid-auto-rows:max-content; }
-.native-window :is(#library,#queue,#matches,#jobs,.listen-dock,#popup) {
+.native-window :is(#library,#queue,#matches,#jobs,#popup) {
   overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain;
 }
 .native-window :is(#library,#queue,#matches,#jobs) { padding-right:8px; padding-bottom:8px; }
@@ -89,13 +89,13 @@ body, body * { -webkit-user-select:none; user-select:none; }
 .native-window :is(#results,#working)>.heading,.native-window #keepChoice { flex:none; }
 .native-window :is(#matches,#jobs) { flex:1 1 auto; min-height:0; }
 
-.native-window :is(#library,#queue,#matches,#jobs,.listen-dock,#popup)::-webkit-scrollbar { width:8px; height:8px; }
-.native-window :is(#library,#queue,#matches,#jobs,.listen-dock,#popup)::-webkit-scrollbar-track { background:transparent; }
-.native-window :is(#library,#queue,#matches,#jobs,.listen-dock,#popup)::-webkit-scrollbar-thumb {
+.native-window :is(#library,#queue,#matches,#jobs,#popup)::-webkit-scrollbar { width:8px; height:8px; }
+.native-window :is(#library,#queue,#matches,#jobs,#popup)::-webkit-scrollbar-track { background:transparent; }
+.native-window :is(#library,#queue,#matches,#jobs,#popup)::-webkit-scrollbar-thumb {
   background:color-mix(in srgb,var(--soft) 38%,transparent);
   border:2px solid transparent; background-clip:padding-box; border-radius:999px;
 }
-.native-window :is(#library,#queue,#matches,#jobs,.listen-dock,#popup)::-webkit-scrollbar-thumb:hover {
+.native-window :is(#library,#queue,#matches,#jobs,#popup)::-webkit-scrollbar-thumb:hover {
   background:var(--mark); border:2px solid transparent; background-clip:padding-box;
 }
 /* Interpolate the whitespace as well as the content it separates.
@@ -164,44 +164,3 @@ body, body * { -webkit-user-select:none; user-select:none; }
 .native-window main:has(#working:not([hidden]),#remote:not([hidden])) #results {padding-bottom:10px}
 .native-window #jobs .row .stretch {min-width:0}
 .native-window #jobs .row button.sub {max-width:100%;white-space:normal}
-.native-window body.listen-open #browse h1 {display:none}
-.native-window body.listen-open #search {margin-top:0}
-.native-window .listen-actions button {min-height:40px;padding:8px 10px;font-size:14px}
-@media (prefers-reduced-motion:no-preference) {
-  .native-window body.listen-open {transition:padding-right 240ms ease-out}
-  .native-window .listen-dock {animation:dock-top .22s ease-out}
-  @keyframes dock-top {from {opacity:0;transform:translateY(-8px)}}
-  @keyframes dock-side {from {opacity:0;transform:translateX(12px)}}
-  @media (min-width:1150px) and (min-height:630px) {
-    .native-window .listen-dock {animation-name:dock-side}
-  }
-}
-@media (max-width:1149px), (max-height:629px) {
-  .native-window body.listen-open .listen-dock {
-    flex:none; width:min(92%,1050px); max-height:38dvh;
-    margin:10px auto 0; padding:0 14px 12px;
-    grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);
-    grid-template-areas:'head head' 'film copy'; gap:0 20px;
-    border-radius:17px;
-  }
-  .native-window .listen-head {min-height:40px;font-size:13px}
-  .native-window .listen-record {display:none}
-  .native-window .listen-media {padding:0;gap:6px;min-width:0}
-  .native-window .listen-transport {grid-template-columns:40px auto 1fr auto 32px 13%;gap:6px}
-  .native-window .listen-copy {margin:0}
-  .native-window .listen-copy .listen-title {font-size:16px;white-space:nowrap;display:block;text-overflow:ellipsis}
-  .native-window .listen-copy .listen-artist {font-size:13px;margin:2px 0}
-  .native-window .listen-actions {margin:7px 0 2px}
-  .native-window .listen-link {font-size:12px;min-height:23px}
-  .native-window .listen-status:empty {display:none}
-  .native-window body.listen-open main.frame:not([hidden]) {padding-top:10px;overflow-y:auto}
-  .native-window body.listen-open #hintPanel {max-height:32dvh}
-  .native-window body.listen-open main.frame>.hero {margin-bottom:8px}
-  .native-window body.listen-open main:is(.hasResults,[data-view]) :is(#results,.lower) {min-height:180px}
-}
-@media (min-width:1150px) and (min-height:630px) {
-  .native-window body.listen-open .listen-dock {
-    top:calc(var(--listen-gap) + var(--caption-height));
-    max-height:calc(100dvh - 2*var(--listen-gap) - var(--caption-height));
-  }
-}

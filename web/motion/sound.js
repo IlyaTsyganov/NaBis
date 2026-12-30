@@ -2,7 +2,7 @@
 
 // Desktop only. Keep the cues independent of the vocal mix and bass contour.
 window.EncoreSound = (() => {
-  const selector = 'button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic):enabled, button.coverPlay[data-act="play"]:enabled';
+  const selector = 'button.accent:is([data-act="prepare"],[data-act="play"]):enabled, button.coverPlay[data-act="play"]:enabled';
   const player = document.getElementById('sound');
   let context, output, glassReady, ready=Promise.resolve();
   const clips = {};
@@ -74,7 +74,9 @@ window.EncoreSound = (() => {
 
   // Leave native pointer activation to click so a cancelled press never sings.
   document.addEventListener('pointerdown', e => {
-    if (e.isPrimary && e.button === 0 && e.target.closest(selector)) play('press');
+    if (!e.isPrimary || e.button !== 0 || e.ctrlKey) return;
+    const button = e.target.closest(selector);
+    if (button && !window.NaBisSidebar?.current(button.dataset)) play('press');
   });
 
   function release() {
@@ -92,7 +94,7 @@ window.EncoreSound = (() => {
     if (e.key === 'Escape') clear();
     if (![' ', 'Enter'].includes(e.key) || e.isComposing || e.defaultPrevented) return;
     const button = e.target.closest(selector);
-    if (!button) return;
+    if (!button || window.NaBisSidebar?.current(button.dataset)) return;
     e.preventDefault();
     if (held || e.repeat) return;
     held = {button, key:e.key};

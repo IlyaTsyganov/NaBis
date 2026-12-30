@@ -37,7 +37,7 @@
 }
 
 /* Sing key: keep its hit area stationary while the cap travels. */
-button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic) {
+button.accent:is([data-act="prepare"],[data-act="play"]) {
   position:relative;
   transform:translateY(-2px);
   background:linear-gradient(#e2ff99,var(--lime) 68%,#c2ef56);
@@ -45,18 +45,71 @@ button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic) {
   transition:transform 90ms ease-out,box-shadow 90ms ease-out,filter 90ms;
   touch-action:manipulation;
 }
-button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic)::before {
+button.accent:is([data-act="prepare"],[data-act="play"])::before {
   content:"";
   position:absolute;
   inset:-4px 0;
   border-radius:inherit;
 }
-button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic):is(:active,.singHeld) {
+button.accent:is([data-act="prepare"],[data-act="play"]):is(:active,.singHeld) {
   transform:translateY(2px);
   transition-duration:45ms;
   box-shadow:inset 0 3px 6px #47582052,0 1px 0 #799730;
   filter:brightness(.95);
 }
 @media (prefers-reduced-motion:reduce) {
-  button.accent:is([data-act="prepare"],[data-act="play"],.listen-mic) { transition:none; }
+  button.accent:is([data-act="prepare"],[data-act="play"]) { transition:none; }
 }
+
+/* The instrument settles into a compact message on the same backdrop. */
+.encoreLayer.prepFailed {
+  display:flex;overflow:auto;overscroll-behavior:contain;
+  padding:24px;
+}
+.prepFailed :is(.encoreFrame,.trail,.motionSurface,.orbitModel,.stillArt) {
+  opacity:0!important;pointer-events:none;
+}
+.prepFailed .loadingView {position:fixed}
+.failureCard {
+  position:relative;margin:auto;min-width:0;width:min(100%,440px);padding:26px;
+  color:var(--ink);background:var(--surface);
+  border:1px solid var(--rule);border-radius:24px;
+  box-shadow:0 15px 64px #0f031b36;overflow-wrap:anywhere;
+}
+.failureCard small {color:var(--soft);margin-bottom:8px}
+.failureCard h2 {font-size:23px;line-height:1.24;letter-spacing:-.03em}
+.failureCard :is(.sub,summary),.failureDetails>summary {color:var(--mark)}
+.failureCard :focus-visible {outline-color:var(--mark)}
+.failureActions {display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
+.failureActions button {min-height:44px;white-space:normal;flex:auto}
+.failureActions .accent {
+  background:linear-gradient(#ffb7a3,#ff967c);color:#291b19;
+  box-shadow:inset 0 1px 0 #fff8,0 3px 0 #c36448;
+}
+.failureReturn {color:var(--ink);background:var(--selected)}
+.failureCard .retryError {color:var(--ink);font-size:14px;margin-top:15px}
+.failureDetails {margin:8px 0 10px;overflow-wrap:anywhere}
+.failureDetails>summary {
+  display:inline-flex;align-items:center;gap:9px;padding:5px 0;
+  font-size:14px;list-style:none;
+}
+.failureDetails>summary::-webkit-details-marker {display:none}
+.failureDetails>summary::after {
+  content:"";width:6px;height:6px;margin-top:-3px;
+  border:solid currentColor;border-width:0 1.7px 1.7px 0;transform:rotate(45deg);
+}
+.failureDetails[open]>summary::after {transform:rotate(225deg);margin-top:3px}
+.failureDetails>p {font-size:14px;color:var(--soft);margin:7px 0;white-space:normal}
+.failureDetails>p+p {color:var(--ink)}
+.failureInline {grid-column:1/-1;flex:0 0 100%;min-width:0}
+.failureInline .failureDetails {margin:0}
+#sideDesk #matches .track:has(.failureInline) {flex-wrap:wrap}
+body[data-layout] #working p.failureTitle {margin:6px 0;color:var(--ink)}
+body[data-layout] #jobs .failureDetails {margin:0 0 5px}
+body[data-layout] #jobs [data-act="retry"] {white-space:normal;max-width:100%;margin-bottom:4px}
+@media (prefers-reduced-motion:no-preference) {
+  .prepFailed :is(.encoreFrame,.trail,.motionSurface,.orbitModel,.stillArt) {transition:opacity .24s ease}
+  .failureCard {animation:failureCardEnter .28s .08s cubic-bezier(.22,.75,.22,1) both}
+  .failureDetails>summary::after {transition:transform .16s ease}
+}
+@keyframes failureCardEnter {from{opacity:0;transform:translateY(12px) scale(.98)}}

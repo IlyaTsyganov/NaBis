@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from difflib import SequenceMatcher
@@ -61,39 +62,44 @@ def word_match(needle, text):
     return False
 
 
-def local_search(query, records):
+def local_result(song, why="name"):
+    """Only the public metadata needed for a playable result, never the lyrics."""
+    return {
+        **{k: song.get(k, "") for k in ("id", "artist", "title", "album", "duration")},
+        "source": "Не сохранённые" if song.get("temporary") else "Мои песни",
+        "temporary": bool(song.get("temporary")),
+        **album_art.library_key(song),
+        "ready": True,
+        "why": why,
+    }
+
+
+def _filter_text(text):
+    # The desktop library filter accepts accentless fragments and terms
+    # in any order. Keep the original spelling for display and lyric search.
+    return norm(re.sub(r"[\u0300-\u036f]", "", unicodedata.normalize("NFKD", text)))
+
+
+def local_search(query, records, *, full=False):
     """Scan saved lyrics locally, including phrases crossing a line break."""
     q = norm(clean_query(query))
+    terms = _filter_text(q).split() if full else []
     matches = []
     for song in records:
         score = text_score(q, song["title"], song["artist"])
         why = "name"
+        if not score and terms:
+            label = _filter_text(song["artist"] + " " + song["title"])
+            if all(term in label for term in terms):
+                score = 80
         if not score and len(q) >= 3:
             words = " ".join(word[0] for line in song.get("lines", []) for word in line)
             if word_match(q, words):
                 score, why = 78, "words"
         if score:
-            matches.append(
-                (
-                    score,
-                    song.get("created", 0),
-                    {
-                        **{
-                            k: song.get(k, "")
-                            for k in ("id", "artist", "title", "album", "duration")
-                        },
-                        "source": "Демо"
-                        if song["id"] == "demo"
-                        else ("До закрытия" if song.get("temporary") else "Мои песни"),
-                        "temporary": bool(song.get("temporary")),
-                        **album_art.library_key(song),
-                        "ready": True,
-                        "why": why,
-                    },
-                )
-            )
+            matches.append((score, song.get("created", 0), song, why))
     matches.sort(key=lambda hit: (hit[0], hit[1]), reverse=True)
-    return [s for _, _, s in matches[:12]]
+    return [local_result(song, why) for _, _, song, why in (matches if full else matches[:12])]
 
 
 # Each provider gets two reusable connections. A slow service cannot take
@@ -475,12 +481,23 @@ def _label(row, name, why="name"):
     return dict(row, why=why, display_artist=name["artist"], display_title=name["title"])
 
 
-def search(query, service="auto", *, suggest=False, selected=None):
+def search(query, service="auto", *, suggest=False, selected=None, service_only=False):
     query = clean_query(query)
     if service not in SOURCES:
         raise UserError("Источник не подключён.")
     if suggest:
         return suggestions(query, service=service)[0]
+    if service_only and service == "sc" and not selected:
+        # The grouped picker requests providers independently. Do not wait for
+        # other name indices or resolve a different provider's top release.
+        data, _ = _collect(query, ["sc"])
+        if "sc" not in data:
+            raise UserError("Нет ответа от SoundCloud. Попробуй другой источник.")
+        rows = [
+            row for row in data["sc"]
+            if row.get("service") == "sc" and text_score(query, row["title"], row["artist"])
+        ]
+        return [dict(row, why="name") for row in _combine(rows)[:12]]
     if service == "yt":
         if selected and selected.get("videoId") is not None:
             return [_music_selection(query, selected["videoId"])]
@@ -488,7 +505,7 @@ def search(query, service="auto", *, suggest=False, selected=None):
             rows, pending = _music_rows(query)
             if pending:
                 raise UserError("YouTube Music долго отвечает. Попробуй ещё раз.")
-            if rows:
+            if rows or service_only:
                 return [dict(row, why="name") for row in rows[:12]]
     if service in ("auto", "youtube") and selected and selected.get("videoId"):
         key = selected["videoId"]

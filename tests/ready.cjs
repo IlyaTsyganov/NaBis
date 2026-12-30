@@ -6,8 +6,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../web/main.js'), 'utf8');
 const calls = [];
 const context = {tr:s=>s, i18n:{message:s=>s},
-  window:{Encore:{begin:info => { calls.push(['begin', info]); return 7; }, close:id => calls.push(['close', id])},
-    NaBisListen:{close:() => calls.push(['listen-close'])}},
+  window:{Encore:{begin:info => { calls.push(['begin', info]); return 7; }, close:id => calls.push(['close', id])}},
   data:{tv:null}, display:false, preparation:{id:'old'}, song:null,
   byId:{saved:{title:'Готовая песня', artist:'Локальная библиотека'}},
   connectDesktopSound:() => {}, stopSong:() => { context.song=null; calls.push(['stop']); },
@@ -44,7 +43,7 @@ async function coverTest() {
     window:{innerWidth:0,innerHeight:0}, document:{hidden:false,getElementById:()=>({hidden:true})},
     reduced:{matches:false},EncoreTurn:{arrival:1.32,departure:1.28},unit:v=>Math.max(0,Math.min(1,v)),
     progress(){},setTimeout(){},close(){ctx.session?.resolve?.(false);ctx.session=null;},
-    loadNo:0,clearVocal(){},connectDesktopSound(){},film:{pause(){},removeAttribute(){},load(){}},
+    macWindow:false,loadNo:0,clearVocal(){},connectDesktopSound(){},film:{pause(){},removeAttribute(){},load(){}},
     audio:{pause(){},currentTime:0,async play(){log.push('play');}},$:()=>({}),
     api:async()=>({video:[],lines:[[]],notes:[]}),pref:{get:()=>[0,0]},icon(){},esc(){},time(){},
     enterPlayer(){log.push('enter');},updatePlay(){},drawCue(){},showHUD(){},
@@ -71,3 +70,57 @@ async function coverTest() {
   console.log('Library remains through arrival, player behind departure, cancellation and reduced motion OK');
 }
 coverTest().catch(error=>{console.error(error);process.exitCode=1;});
+
+// The browser unlocks Web Audio within the gesture. A missing backend or
+// an instrumental-only track uses direct playback. Windows stays unchanged.
+async function checkTransport(platform, vocal, canPair) {
+  const log = [], elements = {};
+  const nativeAudio = {pause(){}, hasAttribute(){return false;}, play:async()=>log.push('media')};
+  const paired = {paired:true, play:async()=>log.push('pair')};
+  const browser = platform.startsWith('browser');
+  const pairModule = {browser(){
+    log.push('unlock');
+    return async (id,duration,element)=>{
+      log.push([id,duration,element===nativeAudio]);
+      return canPair ? paired : null;
+    };
+  }};
+  const ctx = {
+    document:{documentElement:{classList:{contains:c=>c===platform}}},
+    window:browser ? {NaBisPair:platform==='browser' ? pairModule : undefined} : {
+      Encore:{close(){}, reveal:async(_,show)=>{show();return true;}},
+      NaBisDesktop:{loadPair:async(id,duration,element)=>{
+        log.push([id,duration,element===nativeAudio]);
+        return canPair ? paired : null;
+      }},
+    },
+    loadNo:0, clearVocal(){}, connectDesktopSound(){}, audio:nativeAudio, nativeAudio,
+    AbortController, setTimeout, clearTimeout, byId:{saved:{vocal}}, volume:.4,
+    film:{pause(){},removeAttribute(){},load(){}},
+    api:async()=>{await Promise.resolve();log.push('metadata');return {vocal,duration:200,video:[],lines:[[]],notes:[]};},
+    $:id=>elements[id] ||= {setAttribute(key,v){this[key]=v;}},
+    pref:{get:()=>[0,0]}, icon(){}, esc(){}, time(){}, tr:s=>s,
+    enterPlayer(){}, updatePlay(){}, drawCue(){}, showHUD(){},
+  };
+  vm.runInNewContext(source.slice(source.indexOf('const macWindow ='),source.indexOf('const player =')) +
+    source.slice(source.indexOf('async function playSong('),source.indexOf('function updatePlay()')),ctx);
+  await ctx.playSong('saved');
+  const mac = platform==='mac-window';
+  const tryPair=(mac || platform==='browser') && vocal;
+  const usePair = tryPair && canPair;
+  const expected = browser ? [tryPair?'unlock':'media','metadata'] : ['metadata'];
+  if (tryPair) expected.push(['saved',200,true]);
+  if (!browser || tryPair) expected.push(usePair ? 'pair' : 'media');
+  if (browser && usePair) assert.equal(paired.volume,.4);
+  assert.deepEqual(log,expected);
+  assert.equal(nativeAudio.src,usePair ? undefined : '/media/saved/music.mp3');
+  assert.equal(elements.vocalControl.hidden,!vocal);
+  if ((mac || browser) && vocal) assert.equal(elements.vocal['aria-label'].includes('синхронное'),usePair || browser);
+}
+Promise.all([
+  checkTransport('mac-window',true,true), checkTransport('mac-window',true,false),
+  checkTransport('mac-window',false,true), checkTransport('native-window',true,true),
+  checkTransport('browser',true,true),checkTransport('browser',false,true),
+  checkTransport('browser',true,false),checkTransport('browser-legacy',true,false),
+]).then(()=>console.log('Karaoke playback on Mac, fallback, instrumental only, Windows and mobile OK'))
+  .catch(error=>{console.error(error);process.exitCode=1;});

@@ -10,19 +10,51 @@ window.NaBisDesk = (() => {
   let mode = pref.get('theme', 'system');
   if (!Object.hasOwn(themes, mode)) mode = 'system';
   let presentation;
-  const pages = {search:'Поиск', history:'История', favorites:'Избранное', queue:'Очередь'};
+  const sidebar = document.body.dataset.sidebar != null;
+  const pages = {search:'Поиск', ...(sidebar ? {mine:'Мои песни'} : {}),
+    history:'История', favorites:'Избранное', queue:'Очередь'};
   const inLibrary = () => view === 'history' || view === 'favorites';
   const read = key => {
     const value = pref.get(key, []);
     return Array.isArray(value) ? value : [];
   };
-  const key = s => JSON.stringify([s.artist || '', s.title || ''].map(v => v.trim().toLowerCase()));
+  // A prepared mix is a separate recording, even for identical display names.
+  const key = s => sidebar && s.id ? 'track:' + s.id : JSON.stringify([s.artist || '', s.title || ''].map(v => v.trim().toLowerCase()));
+  const sourceKey = s => s.externalUrl || s.external_url || (s.music_id && 'yt:'+s.music_id) ||
+    (s.youtube_id && 'youtube:'+s.youtube_id) || (s.videoId && s.service+':'+s.videoId) ||
+    (s.recording && 'sc:'+s.recording) || '';
+  const recording = s => {
+    if (!sidebar || !s) return s;
+    if (byId[s.id]) return byId[s.id];
+    if (s.local || !sourceKey(s)) return s;
+    return data.tracks.find(track=>sourceKey(track)===sourceKey(s)) || s;
+  };
   const favorites = new Map(read('favorites').map(s => [key(s), s]));
+  function favoriteKey(s) {
+    if (!sidebar) return key(s);
+    const target = recording(s);
+    if (favorites.has(key(target))) return key(target);
+    const ref = sourceKey(target);
+    if (ref && (!target.local || byId[target.id])) {
+      for (const [k,v] of favorites) {
+        // A temporary file can disappear at quit. Its exact source still
+        // identifies the online favorite, but never substitutes another mix.
+        if (v.local) {
+          if (v.ephemeral && !byId[v.id] && !byId[target.id] && sourceKey(v)===ref) return k;
+          continue;
+        }
+        if (!byId[v.id] && sourceKey(v)===ref && recording(v).id===target.id) return k;
+        if (!byId[target.id] && sourceKey(v)===ref) return k;
+      }
+    }
+    return key(target);
+  }
   let history = read('played'), queries = read('queries');
   let view = 'search', queryList = false;
   changeSearchTitle();
-  const labels = {search:'search', history:'history', favorites:'heart', queue:'list'};
+  const labels = {search:'search', mine:'books', history:'history', favorites:'heart', queue:'list'};
   Object.assign(icons, {
+    books:'M4 4v16M9 4v16M14 5l6 14',
     clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
     history:'M3 5v5h5M3 10a9 9 0 1 1 1.8 7.5M12 7v5l3 2',
     heart:'M12 20.5 3.8 12C-1 6.6 6.7.2 12 6.4 17.3.2 25 6.6 20.2 12Z',
@@ -51,6 +83,9 @@ window.NaBisDesk = (() => {
     </div>`;
   }
   $('controls').insertAdjacentHTML('afterbegin', buttons('themePicker','Тема', themes));
+  if (sidebar) $('controls').insertAdjacentHTML('afterbegin',
+    `<button id="deskTasks" type="button" aria-controls="sideJobs" aria-expanded="false">
+       ${icon('clock')}<span class="controlLabel">Подготовка</span><b></b></button>`);
   library.querySelector('.heading').insertAdjacentHTML('beforeend', buttons('viewPicker','Вид библиотеки', views));
   function pressed(group, value) {
     for (const button of $(group).children)
@@ -71,18 +106,25 @@ window.NaBisDesk = (() => {
   const query = $('query');
   query.placeholder = 'Песня, исполнитель, слова или ссылка';
   query.insertAdjacentHTML('afterend', `<span class="queryHints replacement" aria-hidden="true">
-    <span>${query.placeholder}</span><span>Песня или исполнитель</span>
+    <span>${query.placeholder}</span><span>${sidebar ? 'Песня или артист' : 'Песня или исполнитель'}</span>
   </span>`);
   $('search').querySelector('.tools').append($('upload'));
+  if (sidebar) {
+    $('network').querySelector('.controlLabel').textContent = 'Устройства';
+    $('display').hidden = true;
+  }
   for (const id of ['display','network','upload']) {
     $(id).title = $(id).textContent;
     $(id).setAttribute('aria-label', $(id).textContent);
   }
-  $('desktopSettings').onclick = () => $('options').click();
+  $('desktopSettings').onclick = () => window.NaBisSidebar
+    ? window.NaBisSidebar.toggleSettings() : $('options').click();
   $('upload').type = 'button';
   $('deskNav').addEventListener('click', e => {
     const button = e.target.closest('[data-view]');
-    if (button) navigate(button.dataset.view);
+    if (!button) return;
+    if (window.NaBisSidebar) window.NaBisSidebar.select(button.dataset.view);
+    else navigate(button.dataset.view);
   });
   $('historyTabs').onclick = e => {
     if (!e.target.dataset.tab) return;
@@ -308,11 +350,11 @@ window.NaBisDesk = (() => {
   function observeCovers(list) {
     let previous;
     return () => {
-      if (presentation !== 'grid' || !list.clientWidth || !list.firstElementChild?.classList.contains('track')) {
+      const first = list.querySelector('.track:not([hidden])');
+      if (presentation !== 'grid' || !list.clientWidth || !first) {
         previous = null;
         return;
       }
-      const first = list.firstElementChild;
       const columns = getComputedStyle(list).gridTemplateColumns.split(' ').length;
       const width = first.offsetWidth;
       const changed = previous && previous.first === first && previous.columns !== columns;
@@ -320,6 +362,7 @@ window.NaBisDesk = (() => {
         const top = list.scrollTop, bottom = top + list.clientHeight;
         const visible = [];
         for (const card of list.children) {
+          if (card.hidden || !card.classList.contains('track')) continue;
           if (card.offsetTop >= bottom) break;
           if (card.offsetTop + card.offsetHeight <= top) continue;
           // A card wrapping to another row enters locally, without crossing its neighbours.
@@ -390,7 +433,7 @@ window.NaBisDesk = (() => {
       '#find', '#upload', '#search .tools .source', '#emptyQuery svg',
       'main svg:not(.coverPlay svg, #search svg)', '.hint > i',
       'main .coverPlay', 'main .artwork:not(.coverPlay .artwork)',
-      '.listen-dock svg', '#popup svg', '#stage button svg',
+      '#popup svg', '#stage button svg',
     ].join(',');
     const visibility = new IntersectionObserver(entries => {
       for (const {target, isIntersecting} of entries) {
@@ -429,8 +472,10 @@ window.NaBisDesk = (() => {
     const align = document.documentElement?.classList.contains('mac-window') ? macGraphics() : null;
     // Reserve room for the navigation first, then for the two device
     // labels. The ranges only constrain resizes faster than the animation.
-    const labels = fold(header, 'labels', 1060, {button:true,room:[640,1020]});
-    const devices = fold(header, 'devices', 1310, {button:true,room:[1020,1220]});
+    const labels = fold(header, 'labels', sidebar ? 1170 : 1060,
+      {button:true,room:sidebar ? [680,1160] : [640,1020]});
+    const devices = fold(header, 'devices', sidebar ? 1440 : 1310,
+      {button:true,room:sidebar ? [1160,1430] : [1020,1220]});
     const hints = replacement($('query').parentElement, 'hint', 650);
     const duration = replacement(main, 'duration', 823, {resize:true});
     const date = fold(main, 'date', 735), artist = artistTransition(main);
@@ -453,7 +498,7 @@ window.NaBisDesk = (() => {
           date(width);
           artist(width);
         } else if (target === document.body) {
-          headline(innerHeight);
+          headline(sidebar ? document.body.offsetHeight || innerHeight : innerHeight);
         } else if (target === list) covers();
         else if (!target.classList.contains('captionSlot')) property(target.closest('.captionSlot'), 'natural', width + 'px');
       }
@@ -495,7 +540,7 @@ window.NaBisDesk = (() => {
   }
   function changeTheme(button) {
     const animate = !reduced.matches && !document.hidden && button?.offsetWidth &&
-      $('shade').hidden && $('stage').hidden && !document.querySelector('dialog[open]');
+      $('shade').hidden && ($('stage').hidden || window.NaBisSidebar?.playing()) && !document.querySelector('dialog[open]');
     if (animate) {
       window.OrbitStudio.revealTheme(button, applyTheme);
     } else {
@@ -514,22 +559,24 @@ window.NaBisDesk = (() => {
   });
   applyTheme();
 
-  function navigate(next) {
+  function navigate(next, focus = true, preview = false) {
     if (!Object.hasOwn(pages,next)) return;
     const changed = next !== view;
-    if (changed && next === 'search') changeSearchTitle();
+    if (changed && !preview && next === 'search') changeSearchTitle();
     view=next;
     render();
-    if (changed) revealCovers();
+    if (changed && !preview) revealCovers();
     window.scrollTo(0,0);
-    if (next==='search') $('query').focus({preventScroll:true});
+    if (next==='search' && focus) $('query').focus({preventScroll:true});
   }
   function sync() {
     $('deskNav').hidden = $('controls').hidden;
     $('queueBadge').textContent = data.queue.length || '';
     main.dataset.view = view;
+    const selected = window.NaBisSidebar?.inSettings() ? null :
+      window.NaBisSidebar?.playing() ? main.dataset.side : view;
     for (const b of $('deskNav').querySelectorAll('[data-view]')) {
-      if (b.dataset.view===view) b.setAttribute('aria-current','page');
+      if (b.dataset.view===selected) b.setAttribute('aria-current','page');
       else b.removeAttribute('aria-current');
     }
     const showHistory = view==='history';
@@ -545,16 +592,21 @@ window.NaBisDesk = (() => {
   }
 
   function metadata(s) {
-    return {id:s.id,title:s.title,artist:s.artist||'',duration:s.duration,cover:s.cover};
+    const {id,title,artist,duration,cover,externalUrl,external_url,videoId,service,music_id,youtube_id,recording} = s;
+    return {id,title,artist:artist||'',duration,cover,...(sidebar?{
+      local:!!(s.local||byId[id]), ephemeral:!!(byId[id]?.temporary ?? s.ephemeral),
+      externalUrl,external_url,videoId,service,music_id,youtube_id,recording
+    }:{})};
   }
   function favoriteButton(s) {
-    const yes = favorites.has(key(s));
+    const yes = favorites.has(favoriteKey(s));
     const label=(yes?tr('Убрать из избранного'):tr('В избранное'))+' · '+s.title;
     return `<button class="round favorite" data-track="${esc(JSON.stringify(metadata(s)))}"
       aria-label="${esc(label)}" title="${esc(label)}" aria-pressed="${yes}">${icon('heart')}</button>`;
   }
   function repeatSearch(q) {
-    navigate('search');
+    if (window.NaBisSidebar?.open()) window.NaBisSidebar.show('search');
+    else navigate('search');
     $('query').value=q;
     $('query').dispatchEvent(new Event('input',{bubbles:true}));
     $('search').requestSubmit();
@@ -564,22 +616,25 @@ window.NaBisDesk = (() => {
     if (!b) return;
     if (b.hasAttribute('data-again')) return repeatSearch(b.dataset.again);
     const track = JSON.parse(b.dataset.track);
-    if (!favorites.delete(key(track))) favorites.set(key(track), track);
+    const target = recording(track);
+    if (!favorites.delete(favoriteKey(track))) favorites.set(key(target), metadata(target));
     pref.set('favorites', [...favorites.values()]);
-    for(const f of $('matches').querySelectorAll('button.favorite')) {
+    if (window.NaBisFinder) window.NaBisFinder.refresh();
+    else for(const f of $('matches').querySelectorAll('button.favorite')) {
       const match = JSON.parse(f.dataset.track);
-      if (key(match) === key(track)) f.outerHTML = favoriteButton(match);
+      if (sidebar || key(match) === key(track)) f.outerHTML = favoriteButton(match);
     }
     render();
   });
   let lastSong=null;
-  audio.addEventListener('playing', () => {
+  function played() {
     if (!song || song===lastSong) return;
     lastSong=song;
     history=[{...metadata(song),at:Date.now()},...history.filter(t=>key(t)!==key(song))].slice(0,100);
     pref.set('played',history);
     render();
-  });
+  }
+  audio.addEventListener('playing', played);
   function searched(q) {
     if (view!=='search') navigate('search');
     queries=[q,...queries.filter(item=>item.toLowerCase()!==q.toLowerCase())].slice(0,40);
@@ -614,11 +669,11 @@ window.NaBisDesk = (() => {
     const link=available ? `data-act="play" data-id="${id}" aria-label="${tr('Спеть')} ${title}"`
       : `data-again="${esc([s.artist,s.title].filter(Boolean).join(' — '))}" aria-label="${tr('Найти')} ${title}"`;
     const detail=view==='history'?new Date(s.at).toLocaleDateString(i18n.lang === 'en' ? 'en-US' : 'ru-RU',{day:'numeric',month:'short'}):'';
-    const extra=s.temporary?`<div class="retention">${tr('До закрытия')} ${keepButton(s)}</div>`:'';
+    const extra=s.temporary?`<div class="retention">${tr('Не сохранена')} ${keepButton(s)}</div>`:'';
     const cover = `<button class="coverPlay" title="${esc([s.artist,s.title].filter(Boolean).join(' — '))}" ${link}>${tiles(s)}${icon(available?'play':'search')}</button>`;
-    const actions = available ? round('add','add',tr('В очередь'),id)+round('dots','info',tr('Подробнее'),id)
+    const actions = available ? round('add','add',tr('В очередь'),id)+round('dots','info',tr(sidebar?'Действия с песней':'Подробнее'),id)
       : `<button class="sub refind" ${link}>${tr('Найти')}</button>`;
-    if (presentation === 'table') {
+    if (presentation === 'table' && !window.NaBisSidebar?.open()) {
       return `<tr class="track">
         <td><div class="tableSong">${cover}<strong title="${title}">${title}</strong></div>${extra}</td>
         <td class="artist" title="${esc(s.artist)}"><span class="artistColumn">${esc(s.artist)}</span>
@@ -628,10 +683,11 @@ window.NaBisDesk = (() => {
         <td><div class="tableButtons">${favoriteButton(s)}${actions}</div></td>
       </tr>`;
     }
-    return `<div class="row track">${cover}${name(s,detail,extra)}${favoriteButton(s)}${actions}</div>`;
+    const duration = window.NaBisSidebar?.open() && s.duration ? `<time>${time(s.duration)}</time>` : '';
+    return `<div class="row track">${cover}${name(s,detail,extra)}${duration}${favoriteButton(s)}${actions}</div>`;
   }
   function songList(rows) {
-    if (presentation === 'grid') return rows;
+    if (presentation === 'grid' || window.NaBisSidebar?.open()) return rows;
     return `<table class="songs" aria-label="${inLibrary() ? tr(pages[view]) : tr('Мои песни')}">
       <thead><tr><th scope="col">${tr('Песня')}</th><th scope="col" class="artist"><span>${tr('Исполнитель')}</span></th>
       ${view === 'history' ? `<th scope="col" class="date">${tr('Когда')}</th>` : ''}
@@ -643,6 +699,14 @@ window.NaBisDesk = (() => {
       return queries.map(q=>`<button class="queryRow" data-again="${esc(q)}">${icon('history')}<span>${esc(q)}</span>${icon('search')}</button>`).join('')
         || empty('search',tr('Здесь появятся запросы'),tr('Найди песню в разделе «Поиск».'));
     }
+    if (!inLibrary() && sidebar && saved.length && (view==='mine' || saved.some(t=>t.temporary))) {
+      return [false,true].map(temp=>{
+        const tracks=saved.filter(t=>!!t.temporary===temp);
+        if (!tracks.length) return '';
+        return '<h3 class="retentionGroup" data-temp="'+Number(temp)+'">'+
+          tr(temp?'Не сохранённые':'Сохранённые')+'</h3>'+songList(tracks.map(s=>songRow(s)).join(''));
+      }).join('');
+    }
     if(!inLibrary()) return saved.length ? songList(saved.map(s=>songRow(s)).join('')) : null;
     const songs = view==='history' ? history : [...favorites.values()].reverse();
     if (!songs.length) return view==='favorites' ?
@@ -650,11 +714,12 @@ window.NaBisDesk = (() => {
       empty('history',tr('Пока нет исполнений'),tr('Здесь появятся песни, которые ты пел на этом устройстве.'));
     const matches=new Map(saved.map(s=>[key(s),s]));
     return songList(songs.map(item=>{
-      const track=byId[item.id] || matches.get(key(item));
+      const track=byId[item.id] || (sidebar ? byId[recording(item).id] : matches.get(key(item)));
       return songRow(track?{...track,at:item.at}:item,!!track);
     }).join(''));
   }
-  return {sync, libraryRows, tiles, image, favoriteButton, searched, viewSetting, setPresentation, revealDesk};
+  return {sync, played, recording, sourceKey, libraryRows, tiles, image, favoriteButton, searched, viewSetting, setPresentation, revealDesk,
+    navigate, get view() {return view;}, get presentation() {return presentation;}};
 })();
 // The first local poll may have finished before this script loaded.
 if (live) render();

@@ -1,0 +1,453 @@
+'use strict';
+
+// The sidebar uses the live desktop views and their handlers. Only their
+// presentation changes. Keep the player and its audio graph mounted throughout.
+window.NaBisSidebar = (() => {
+  const desk = window.NaBisDesk;
+  const nav = document.querySelector('body > header');
+  const body = document.body;
+  const playing = () => body.classList.contains('sideStage');
+  const open = () => !!main.dataset.side;
+  let priorView, priorScroll;
+  const scroll = new Map();
+  let slidingOut;
+  const tabs = {mine:'Мои песни', search:'Поиск', queue:'Очередь', history:'История', favorites:'Избранное'};
+  if (document.documentElement?.classList.contains('mac-window')) {
+    const art = document.createElement('div');
+    art.id = 'stageArt';
+    player.prepend(art);
+    art.append($('sky'),$('film'),$('dimming'));
+  }
+  const small = (id, label, glyph) => `<button type="button" id="${id}" class="round" aria-label="${label}" title="${label}">${icon(glyph)}</button>`;
+  player.insertAdjacentHTML('beforebegin',`
+    <section id="sideJobs" aria-label="Подготовка" hidden>
+      <div class="heading"><h2>Подготовка</h2>${small('hideTasks','Закрыть','close')}</div>
+      <p id="noTasks">Нет активных задач</p>
+    </section>`);
+  main.id='sideDesk';
+  main.insertAdjacentHTML('afterbegin',`
+    <div id="sideTitle" hidden><h2></h2>
+      ${small('sideHide','Скрыть панель','close')}
+    </div>
+    <div id="sideLookup" hidden>
+      ${icon('search')}
+      <input id="sideFilter" type="text" maxlength="180" autocomplete="off" spellcheck="false"
+             aria-label="Искать в моих песнях" placeholder="Искать в моих песнях">
+      ${small('sideClear','Очистить поиск','close')}
+    </div>
+    <p id="sideNone" hidden>Нет совпадений</p>`);
+  main.insertAdjacentHTML('beforeend',`<button id="sideOnline" hidden>Искать в сети ${icon('search')}</button>
+    <section id="preferences" aria-labelledby="prefsTitle" hidden>
+      <div class="prefsColumn">
+        <div class="heading"><h2 id="prefsTitle" tabindex="-1">Настройки</h2></div>
+        <div id="prefsContent"></div>
+      </div>
+    </section>`);
+  const prefs = $('preferences');
+  const inSettings = () => !prefs.hidden;
+  let returnStage = false, settingsScroll;
+  const jobsButton = $('deskTasks'), jobs = $('sideJobs'), filter = $('sideFilter');
+  const list = $('library'), collection = $('collection');
+  $('working').querySelector('.heading').hidden = true;
+  jobs.append($('working'));
+  jobs.addEventListener('click',guard(handleTrackAction));
+
+  function syncEscape() {
+    const visible = window.NaBisGuide?.active() || inSettings() ||
+      (playing() && (body.classList.contains('sideOpen') || !jobs.hidden));
+    window.webkit?.messageHandlers?.nabisWindow?.postMessage(visible ? 'sidebar:open' : 'sidebar:closed');
+  }
+  function nativeEscape() {
+    if ($('songActions')?.matches(':popover-open')) $('songActions').hidePopover();
+    else if (window.NaBisGuide?.active()) window.NaBisGuide.skip();
+    else if (!$('shade').hidden) dismiss();
+    else if (!jobs.hidden) closeJobs(true);
+    else if (inSettings()) closeSettings();
+    else if (open()) hide();
+  }
+  function closeJobs(focus = false) {
+    if (jobs.hidden) return;
+    jobs.hidden = true;
+    syncEscape();
+    jobsButton.setAttribute('aria-expanded','false');
+    if (focus) jobsButton.focus({preventScroll:true});
+    if (playing()) showHUD();
+  }
+  function showJobs() {
+    if (display) return;
+    jobsButton.setAttribute('aria-expanded','true');
+    jobs.hidden = false;
+    syncEscape();
+    $('hideTasks').focus({preventScroll:true});
+    if (playing()) showHUD();
+  }
+  jobsButton.onclick = () => jobs.hidden ? showJobs() : closeJobs();
+  $('hideTasks').onclick = () => closeJobs(true);
+  document.addEventListener('pointerdown', e => {
+    if (!jobs.hidden && !jobs.contains(e.target) && !jobsButton.contains(e.target)) closeJobs();
+  });
+  function revealSearch() {
+    closeJobs();
+    if (inSettings()) closeSettings();
+    if (playing()) show('search');
+    else desk.navigate('search');
+  }
+
+  const normalized = value => value.normalize('NFKD').toLowerCase()
+    .replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  let previousList, previousQuery, matchedCount = 0;
+  function filterLibrary() {
+    const mine = desk.view === 'mine';
+    const tokens = mine ? normalized(filter.value).split(' ').filter(Boolean) : [];
+    const query = tokens.join(' ');
+    $('sideClear').hidden = !filter.value;
+    if (previousQuery === query && previousList === list.firstElementChild) {
+      if (query) $('size').textContent=matchedCount;
+      return;
+    }
+    previousQuery = query;
+    previousList = list.firstElementChild;
+    let matches = 0;
+    for (const row of list.querySelectorAll('.track')) {
+      const label = row.querySelector('.coverPlay')?.title || '';
+      row.hidden = !!query && !tokens.every(word=>normalized(label).includes(word));
+      if (!row.hidden) matches++;
+    }
+    for (const group of list.querySelectorAll('.retentionGroup')) {
+      const row = group.nextElementSibling;
+      const isTable = row?.tagName === 'TABLE';
+      const visible = isTable ? !!row.querySelector('.track:not([hidden])') :
+        !!list.querySelector('.track:not([hidden])'+(group.dataset.temp==='1'?':has(.retention)':':not(:has(.retention))'));
+      group.hidden = !visible;
+      if (isTable) row.hidden = !visible;
+    }
+    matchedCount=matches;
+    if (query) $('size').textContent=matches;
+    $('sideNone').hidden = !mine || !query || matches !== 0 || !data.tracks.length;
+  }
+  filter.oninput = () => {list.scrollTop=0; $('size').textContent=data.tracks.length; filterLibrary();};
+  $('sideClear').onclick = () => {filter.value='';filter.oninput();filter.focus();};
+  $('sideOnline').onclick = () => {
+    const term = filter.value.trim();
+    revealSearch();
+    if (term) {
+      $('query').value = term;
+      $('query').dispatchEvent(new Event('input',{bubbles:true}));
+      $('search').requestSubmit();
+    }
+  };
+
+  function sync() {
+    const current = data.jobs.find(j=>j.state==='working') || data.jobs.find(j=>j.state==='pending');
+    const failed = data.jobs.some(j=>j.state==='error'||j.saveError);
+    const relevant = data.jobs.filter(j=>j.state!=='done'||j.saveError);
+    const status = current ? Math.round(current.progress||0)+'%' : relevant.length || '';
+    jobsButton.classList.toggle('noTasks',!relevant.length);
+    jobsButton.disabled = !relevant.length;
+    if (!relevant.length && !jobs.hidden) closeJobs();
+    const label = [tr('Подготовка'),status,failed ? tr('Ошибка подготовки') : ''].filter(Boolean).join(' · ');
+    if (jobsButton.title !== label) {
+      jobsButton.title = label;
+      jobsButton.setAttribute('aria-label', label);
+      jobsButton.querySelector('b').textContent = status;
+      jobsButton.classList.toggle('failed',failed);
+      jobsButton.style.setProperty('--done',current ? status : '100%');
+    }
+    $('noTasks').hidden = !!data.jobs.length;
+    const section = main.dataset.side;
+    $('sideTitle').hidden = !section;
+    $('sideTitle').querySelector('h2').textContent = section ? tr(tabs[section]) : '';
+    $('sideLookup').hidden = desk.view !== 'mine';
+    $('sideOnline').hidden = section !== 'mine';
+    collection.dataset.presentation = section ? 'compact' : desk.presentation;
+    filterLibrary();
+  }
+
+  // Only an explicit second click on a navigation button toggles the drawer.
+  // Programmatic navigation (e.g. Cmd+K) must always reveal its destination.
+  function select(section) {
+    if (inSettings()) closeSettings();
+    if (!playing()) {
+      desk.navigate(section);
+      if (section==='mine') filter.focus({preventScroll:true});
+      return;
+    }
+    if (main.dataset.side === section && !slidingOut) hide();
+    else show(section);
+  }
+  function settingsPage(title, html) {
+    if (!inSettings()) {
+      closeJobs();
+      const onStage = playing();
+      if (onStage) minimize(true);
+      returnStage = onStage;
+      settingsScroll = [list.scrollTop,$('queue').scrollTop,$('matches').scrollTop];
+      prefs.hidden = false;
+      main.classList.add('settingsView');
+      $('desktopSettings').setAttribute('aria-current','page');
+      desk.sync();
+      syncEscape();
+      prefs.scrollTop = 0;
+      $('prefsTitle').focus({preventScroll:true});
+    }
+    $('prefsTitle').textContent = title;
+    $('prefsContent').innerHTML = html;
+  }
+  function closeSettings(restore = true) {
+    if (!inSettings()) return;
+    const resume = returnStage && song && !display;
+    returnStage = false;
+    prefs.hidden = true;
+    main.classList.remove('settingsView');
+    $('prefsContent').replaceChildren();
+    $('desktopSettings').removeAttribute('aria-current');
+    desk.sync();
+    [list.scrollTop,$('queue').scrollTop,$('matches').scrollTop] = settingsScroll;
+    syncEscape();
+    if (!restore) return;
+    if(!song) window.NaBisLibrary?.restoreOrigin();
+    if (resume) enterPlayer();
+    else $('desktopSettings').focus({preventScroll:true});
+  }
+  function toggleSettings() {
+    if (inSettings()) closeSettings();
+    else $('options').click();
+  }
+  // The modal guide borrows the real controls without sending clicks,
+  // starting a song, or changing the drawer's own return destination.
+  function guideViews() {
+    if (slidingOut) hide(true);
+    const saved = {view:desk.view, side:main.dataset.side, inert:main.inert,
+      stage:playing(), settings:inSettings(), jobs:!jobs.hidden, filter:filter.value};
+    const positions = [prefs,list,$('matches'),$('queue'),$('jobs')].map(el=>[el,el.scrollTop]);
+    const content = $('prefsContent');
+    let view, previewTimer;
+    closeJobs();
+    delete main.dataset.side;
+    body.classList.remove('sideOpen');
+    function settings(on) {
+      if (on === inSettings()) return;
+      if (on && !saved.settings && !content.childElementCount)
+        content.innerHTML = window.NaBisLibrary.settingsContent();
+      prefs.hidden = !on;
+      main.classList.toggle('settingsView',on);
+      if (on) $('desktopSettings').setAttribute('aria-current','page');
+      else $('desktopSettings').removeAttribute('aria-current');
+    }
+    function showView(next) {
+      if (view === next) return;
+      view = next;
+      if (previewTimer) clearInterval(previewTimer);
+      const stage = next === 'stage';
+      body.classList.toggle('sideStage',stage);
+      body.classList.toggle('guideDesk',!stage);
+      body.classList.toggle('guidePreview',stage && !saved.stage);
+      main.inert = stage;
+      settings(next === 'settings');
+      if (stage) {
+        if (!saved.stage) {
+          player.dataset.previewLabel = tr('на бис');
+          if (!song) {
+            $('clock').textContent = $('total').textContent = '0:00';
+            slider($('seek'),0);
+          } else {
+            // The mini player has no visual frame loop. Mirror its clock
+            // read-only while the tutorial shows the transport controls.
+            const updateClock = () => {
+              const t = audio.currentTime;
+              if (!song?.duration) return;
+              $('clock').textContent = time(t);
+              slider($('seek'),1000*t/song.duration);
+            };
+            updateClock();
+            previewTimer = setInterval(updateClock,250);
+          }
+        }
+        showHUD();
+      }
+      if (stage || inSettings()) desk.sync();
+      else {
+        desk.navigate(next,false,true);
+        // A no-match filter should not hide all three song controls.
+        if (next === 'mine' && filter.value && !matchedCount && data.tracks.length) {
+          filter.value = '';
+          filter.oninput();
+        }
+      }
+    }
+    function restore() {
+      if (previewTimer) clearInterval(previewTimer);
+      body.classList.remove('guideDesk','guidePreview');
+      delete player.dataset.previewLabel;
+      body.classList.toggle('sideStage',saved.stage);
+      if (saved.side) main.dataset.side = saved.side;
+      body.classList.toggle('sideOpen',!!saved.side);
+      main.inert = saved.inert;
+      filter.value = saved.filter;
+      settings(saved.settings);
+      if (!saved.settings) content.replaceChildren();
+      desk.navigate(saved.view,false,true);
+      if (saved.jobs && !jobsButton.disabled) showJobs();
+      for (const [el,top] of positions) el.scrollTop = top;
+    }
+    return {show:showView, restore, live:!!song};
+  }
+  function show(section) {
+    if (!playing()) return;
+    slidingOut?.cancel();
+    slidingOut = null;
+    closeJobs();
+    if (!open()) {
+      priorView = desk.view;
+      priorScroll = [list.scrollTop,$('queue').scrollTop,$('matches').scrollTop];
+    } else rememberScroll();
+    main.inert = false;
+    main.dataset.side = section;
+    body.classList.add('sideOpen');
+    syncEscape();
+    desk.navigate(section,section==='search');
+    scrollTarget(section).scrollTop = scroll.get(section) || 0;
+    if (section==='mine') filter.focus({preventScroll:true});
+    showHUD();
+  }
+  const scrollTarget = section => section==='queue' ? $('queue') : section==='search' ? $('matches') : list;
+  function rememberScroll() {
+    const section = main.dataset.side;
+    scroll.set(section,scrollTarget(section).scrollTop);
+  }
+  function restoreDesk() {
+    slidingOut = null;
+    delete main.dataset.side;
+    desk.navigate(priorView,false);
+    [list.scrollTop,$('queue').scrollTop,$('matches').scrollTop] = priorScroll;
+  }
+  function hide(immediate = false) {
+    closeJobs();
+    if (!open()) return;
+    slidingOut?.cancel();
+    rememberScroll();
+    body.classList.remove('sideOpen');
+    syncEscape();
+    main.inert = playing();
+    if (playing()) player.focus({preventScroll:true});
+    if (immediate || matchMedia('(prefers-reduced-motion: reduce)').matches) restoreDesk();
+    else {
+      // Keep the live drawer in place until the stage finishes expanding.
+      // A quick reopen cancels the exit without restoring the home grid.
+      const shift = 100 * (1 - (body.clientWidth - player.clientWidth) / main.offsetWidth);
+      const slide = slidingOut = main.animate(
+        [{transform:'translateX('+shift+'%)'},{transform:'translateX(100%)'}],
+        {duration:290,easing:'cubic-bezier(.22,.75,.18,1)',fill:'forwards'});
+      slide.onfinish = () => {
+        if (slidingOut !== slide) return;
+        slide.cancel();
+        restoreDesk();
+      };
+    }
+    showHUD();
+  }
+  function enter() {
+    // This also runs when the queue advances or a new song is selected from
+    // the drawer. The arrival wave must reveal an unobstructed stage.
+    window.NaBisGuide?.finish();
+    closeSettings(false);
+    hide(true);
+    if (display) { leave(); return; }
+    body.classList.add('sideStage');
+    main.inert = true;
+    desk.sync();
+    sync();
+  }
+  function leave() {
+    window.NaBisGuide?.finish();
+    returnStage = false;
+    hide(true);
+    body.classList.remove('sideStage');
+    main.inert = false;
+    desk.sync();
+  }
+  nav.querySelector('.brand').addEventListener('click', e => {
+    e.preventDefault();
+    if (inSettings()) return closeSettings();
+    if (playing()) hide();
+    else desk.navigate('search',false);
+  });
+  $('sideHide').onclick = () => hide();
+  function onFull() {
+    if (playing() && document.documentElement.classList.contains('native-fullscreen')) hide();
+  }
+  window.addEventListener('nabis-fullscreen',onFull);
+  document.addEventListener('fullscreenchange',onFull);
+
+  function key(e) {
+    if (display) return false;
+    if (e.isComposing) return true;
+    if (e.key==='Escape') {
+      if (!jobs.hidden) {e.preventDefault();closeJobs(true);return true;}
+      if (inSettings()) {e.preventDefault();closeSettings();return true;}
+      if (open()) {e.preventDefault();hide();return true;}
+    }
+    if (inSettings()) {
+      if ((e.metaKey || e.ctrlKey) && e.code==='KeyK') {
+        e.preventDefault();revealSearch();$('query').select();
+      }
+      return true;
+    }
+    if (!playing()) return false;
+    if ((e.metaKey || e.ctrlKey) && e.code==='KeyK') {
+      e.preventDefault();show('search');$('query').select();return true;
+    }
+    // Let native controls handle typing, activation and arrow keys.
+    return (main.contains(e.target) || nav.contains(e.target) || jobs.contains(e.target)) &&
+           (e.target.matches('input,textarea,select') || [' ','Enter'].includes(e.key));
+  }
+  function keepVisible() {
+    return window.NaBisGuide?.active() || playing() && ($('songActions')?.matches(':popover-open') || open() || !jobs.hidden || nav.matches(':hover,:has(:focus-visible)') ||
+      player.matches(':has(.hud :focus-visible),:has(.hud :active)'));
+  }
+  for (const event of ['pointerenter','pointerleave','focusin','focusout'])
+    nav.addEventListener(event,()=>{ if (playing()) showHUD(); });
+  player.addEventListener('pointerup',showHUD);
+  player.addEventListener('focusout',showHUD);
+
+  // Saved versions have independent IDs. Only compare the exact source of
+  // an online result, never a title shared by a cover or another recording.
+  function current(item) {
+    if (!song || !item || display || data.tv) return false;
+    if (item.ready || item.act === 'play') return song.id === item.id;
+    if (item.externalUrl && item.externalUrl === song.external_url) return true;
+    if (item.service==='sc' && item.recording && song.recording)
+      return String(item.recording)===String(song.recording);
+    if (!item.videoId) return false;
+    if (item.service === 'yt') return item.videoId === song.music_id;
+    // YouTube suggestions can omit the service. Music always specifies "yt".
+    return (!item.service || item.service === 'youtube') && item.videoId === song.youtube_id;
+  }
+  function returnToSong(item) {
+    if (!current(item)) return false;
+    if (!playing()) enterPlayer();
+    else {
+      hide();
+      player.focus({preventScroll:true});
+      showHUD();
+    }
+    return true;
+  }
+  // Delegate from the persistent container. Table cells, compact rows and
+  // card captions all use the same accessible buttons as the artwork.
+  main.addEventListener('click', e => {
+    if (e.defaultPrevented || e.button !== 0 || e.target.closest('button,a,input,label,select')) return;
+    const row = e.target.closest('.track');
+    const action = row?.querySelector('[data-act="play"],[data-act="prepare"],.coverPlay[data-again]');
+    if (action && (action.dataset.act !== 'prepare' || current(action.dataset))) action.click();
+  });
+  main.addEventListener('contextmenu', e => {
+    const details = e.target.closest('.track')?.querySelector('[data-act="info"]');
+    if (!details || e.target.closest('a,input,select')) return;
+    e.preventDefault();
+    if (window.NaBisLibrary) window.NaBisLibrary.menu(details.dataset.id,details,e);
+    else details.click();
+  });
+  return {enter,leave,playing,open,show,select,sync,key,keepVisible,showJobs,revealSearch,nativeEscape,
+    current,returnToSong,inSettings,toggleSettings,settingsPage,syncEscape,guideViews};
+})();

@@ -336,6 +336,17 @@ def prepare(work, dest, item, files, options, report):
                 isolated=vocal_ref is not None,
                 provider=bool(words_task and text),
             )
+        source_marks = bool(text and any(r[3] for r in lyrics.parse(text, duration)[0]))
+        syllables = {}
+        sync_base = None
+        if lines and not ready and vocal_ref is not None and (words_task or not source_marks):
+            import syllable_timing
+            report(86, "Сверяю слоги с вокалом")
+            prior = lines
+            lines, syllables = syllable_timing.align(prior, samples, options.get("lang"))
+            if (lines != prior or syllables or
+                    song_languages.from_lines(prior, options.get("lang")) in song_languages.EAST_ASIAN):
+                sync_base = syllable_timing.anchors(prior)
         report(87, "Проверяю видеоряд")
         if video_task:
             background = video_task.result()
@@ -383,12 +394,18 @@ def prepare(work, dest, item, files, options, report):
         "vocal": vocal,
         "timing": label,
         "language": song_languages.preference(options.get("lang")),
-        "has_source_marks": bool(text and any(r[3] for r in lyrics.parse(text, duration)[0])),
+        "has_source_marks": source_marks,
         "lyrics_source": origin.split(" · ")[0] if words_task and origin and label.startswith(origin) else "",
         "lines": lines,
         "notes": notes,
         "video": mapping,
     }
+    if service == "sc" and item.get("key"):
+        song["recording"] = str(item["key"])
+    if sync_base:
+        song["sync_base"] = sync_base
+    if syllables:
+        song["syllables"] = syllables
     if service == "yt":
         # The studio release and any selected video can have different IDs.
         song["music_id"] = item.get("key", "")
@@ -405,37 +422,3 @@ def save(song, dest):
     tmp = dest / "song.tmp"
     tmp.write_text(json.dumps(song, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     tmp.replace(dest / "song.json")
-
-
-def demo():
-    # Original lines timed to the 120 bpm instrumental.
-    phrases = [
-        (2, "Сегодня|весь|город|поёт", [0, 1, 1.5, 2.5]),
-        (6, "И|окна|горят|до|утра", [0, 0.25, 1.25, 2, 2.5]),
-        (10, "Пускай|этот|дождь|подождёт", [0, 1, 1.5, 2.25]),
-        (14, "Нам|сцена|сегодня|мала", [0, 0.5, 1.5, 2.5]),
-        (18, "Пой|со|мной|во|весь|голос", [0, 0.75, 1, 2, 2.25, 2.75]),
-        (22, "Слышишь,|нам|вторит|весь|город", [0, 1, 1.5, 2.5, 2.75]),
-        (26, "Ещё|раз,|ещё|на|бис", [0, 0.75, 1.5, 2.25, 2.75]),
-        (30, "Три,|два,|один!", [0, 0.5, 1]),
-    ]
-    lines = []
-    for start, phrase, marks in phrases:
-        times = [start + 0.06 + x for x in marks] + [min(31.87, start + 3.68)]
-        lines.append(
-            [[word, times[i], times[i + 1] - 0.05] for i, word in enumerate(phrase.split("|"))]
-        )
-    return {
-        "id": "demo",
-        "title": "Весь город поёт",
-        "artist": "На бис",
-        "album": "Демо",
-        "duration": 32,
-        "created": 0,
-        "source": "Демо",
-        "audio": "Студийный минус",
-        "timing": "Метки слов",
-        "lines": lines,
-        "notes": [],
-        "video": [],
-    }

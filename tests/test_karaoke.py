@@ -10,11 +10,12 @@ import catalog
 import lyrics
 import numpy as np
 import prepare
+from tests.fixtures import demo
 
 
 class Words(unittest.TestCase):
     def test_exact_roundtrip(self):
-        song = prepare.demo()
+        song = demo()
         lrc = lyrics.lrc(song["lines"])
         rows, plain = lyrics.parse(lrc, song["duration"])
         self.assertFalse(plain)
@@ -123,7 +124,7 @@ class Job(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.mix = Path(__file__).resolve().parents[1] / "web" / "demo.mp3"
         self.txt = self.base / "test.lrc"
-        self.txt.write_text(lyrics.lrc(prepare.demo()["lines"]), encoding="utf-8")
+        self.txt.write_text(lyrics.lrc(demo()["lines"]), encoding="utf-8")
 
     def tearDown(self):
         self.tmp.cleanup()

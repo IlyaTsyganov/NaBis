@@ -75,3 +75,134 @@ const css=read('style.css');
 assert.match(css, /\.lyricPair > span::after\s*\{[^}]*clip-path: inset\(0 var\(--rest,/);
 assert.match(css, /#cue\.parallel \.lyricPair\s*\{[^}]*display: inline-grid/);
 console.log('Paired lyrics use the same fill on desktop and second screens, seek and track switch OK');
+
+// Syllable width and timing are independent. The four lines must freeze
+// across a real rest and return to exactly the same state on a backward seek.
+for (const desktop of [true, false]) {
+  if (desktop) vm.runInContext(read('desktop.js'), env);
+  else delete env.window.NaBisDesktop;
+  const timed = [[['나무',1,3,'namu',[[1,1.3,1,2],[1.7,3,2,4]]]], pairs[1]];
+  env.song = {duration:6, playback_lines:timed, lines:timed.map(row=>row.map(w=>w.slice(0,3)))};
+  env.lineIndex = -1;
+  for (const [t, rest] of [[1.45,50],[1.61,50],[2.35,25],[1.15,75],[.8,100]]) {
+    env.drawCue(t);
+    const word = ids.current.children[0];
+    for (const part of word.children)
+      assert.ok(Math.abs(parseFloat(part.style['--rest'])-rest)<.001);
+  }
+  const glyph = [['海',1,3,'umi',[[1,1.3,.5,1],[1.3,3,1,3]]]];
+  env.song = {duration:6, playback_lines:[glyph,pairs[1]], lines:[[['海',1,3]]]};
+  env.lineIndex=-1;
+  env.drawCue(1.3);
+  const [kanji, latin] = ids.current.children[0].children;
+  assert.equal(kanji.style['--rest'],'50%');
+  assert.ok(Math.abs(parseFloat(latin.style['--rest'])-100*2/3)<.001);
+}
+console.log('Unequal syllables, fractional kanji, rests and reverse seeks OK');
+
+// A timed Latin word stays a single span. Only the paired scripts get a second row.
+for (const desktop of [true,false]) {
+  if (desktop) vm.runInContext(read('desktop.js'), env);
+  else delete env.window.NaBisDesktop;
+  const lines = [[['luna',1,3]], [['casa',3.3,4]]];
+  const timed_lines = [[['luna',1,3,null,[[1,2.1,2],[2.4,3,4]]]],lines[1]];
+  env.song = {duration:5, lines, timed_lines};
+  env.lineIndex=-1;
+  for (const [t, rest] of [[2.3,50],[2.7,25],[1.55,75],[.9,100]]) {
+    env.drawCue(t);
+    const word=ids.current.children[0];
+    assert.equal(word.dataset.word,'luna');
+    assert.equal(word.children.length,0);
+    assert.ok(!ids.cue.classes.has('parallel'));
+    assert.ok(Math.abs(parseFloat(word.style['--rest'])-rest)<.001);
+  }
+}
+console.log('Single-line syllables, pauses and seeking OK');
+
+// The compact desktop stage scrolls one whole row. It must not change the
+// font, the slot, the active word or the fill when the drawer opens.
+{
+  let resize;
+  env.ResizeObserver=class {constructor(fn){resize=fn;} observe(){}};
+  Object.defineProperties(Element.prototype,{
+    offsetWidth:{get(){return 160;}},
+    offsetLeft:{get(){return this.parentNode.children.indexOf(this)*165;}},
+  });
+  env.window.NaBisSidebar={};
+  vm.runInContext(read('desktop.js'),env);
+  ids.current.style.fontSize=ids.upcoming.style.fontSize='';
+  ids.current.clientWidth=ids.upcoming.clientWidth=195;
+  env.song=song;
+  env.lineIndex=-1;
+  env.drawCue(1.05);
+  assert.equal(ids.current.scrollLeft,0);
+  assert(ids.current.classes.has('moreRight'));
+  env.drawCue(2.5);
+  const second=ids.current.children[1];
+  assert.equal(ids.current.scrollLeft,130);
+  verifyPair(second,'好','hǎo','50%');
+  resize([{target:ids.current,contentRect:{width:520}}]);
+  env.drawCue(2.5);
+  assert.equal(ids.current.scrollLeft,0);
+  assert.equal(ids.current.style.fontSize,'');
+  assert.equal(ids.current.children[1],second);
+  verifyPair(second,'好','hǎo','50%');
+  resize([{target:ids.current,contentRect:{width:195}}]);
+  env.drawCue(2.5);
+  assert.equal(ids.current.scrollLeft,130);
+  env.drawCue(1.05);
+  assert.equal(ids.current.scrollLeft,0);
+  assert.equal(ids.upcoming.scrollLeft,0);
+}
+console.log('Fixed-size lyrics, drawer resize, reading alignment and reverse seeks OK');
+
+// In an open drawer the compositor can keep the mask in motion across
+// delayed input events. It must still follow every measured glyph edge.
+{
+  env.window.NaBisSidebar.open=()=>true;
+  env.audio={paired:true,paused:false};
+  const timeline=env.document.timeline={currentTime:8000};
+  Element.prototype.animate=function(frames, options){
+    return {frames, options, cancel(){this.cancelled=true;}};
+  };
+  const phrase=[['海',1,3,'umi',[[1,1.3,.5,1],[1.7,3,1,3]]]];
+  env.song={duration:6, playback_lines:[phrase,pairs[1]], lines:[[['海',1,3]]]};
+  env.lineIndex=-1;
+  env.drawCue(.9);
+  const el=ids.current.children[0];
+  const sweep=el._sweep;
+  assert.equal(sweep.origin,8100);
+  assert.equal(sweep.layers.length,2);
+  for (const {part, mask, animations:[outer,inner]} of sweep.layers){
+    assert.equal(outer.options.duration,2000);
+    assert.equal(outer.startTime,inner.startTime);
+    assert.equal(outer.startTime,8100);
+    assert.equal(mask.firstElementChild.dataset.ink,part.dataset.word);
+    assert.deepEqual(Array.from(outer.frames,f=>Math.round(f.offset*100)),[0,15,35,100]);
+    assert.equal(outer.frames[1].transform,outer.frames[2].transform);
+    const value=f=>parseFloat(f.transform.slice(11));
+    assert(Math.abs(value(outer.frames[1])+(part.dataset.word==='海'?50:200/3))<1e-5);
+    for(let i=0;i<4;i++)assert.equal(value(outer.frames[i])+value(inner.frames[i]),0);
+  }
+  timeline.currentTime=8550;
+  env.drawCue(1.45);
+  assert.equal(el._sweep,sweep);
+  env.drawCue(2.4);
+  assert.notEqual(el._sweep,sweep);
+  assert(sweep.layers.every(layer=>layer.animations.every(a=>a.cancelled)));
+  env.audio.paused=true;
+  env.drawCue(2.4);
+  assert.equal(el._sweep,null);
+  assert(el.children.every(part=>!part.classes.has('movingInk') && !part.children.length));
+  env.audio.paused=false;
+  env.window.NaBisSidebar.open=()=>false;
+  env.drawCue(1.15);
+  assert.equal(el._sweep,null);
+  env.window.NaBisSidebar.open=()=>true;
+  Element.prototype.animate=()=>{throw Error('disabled')};
+  env.drawCue(1.45);
+  assert.equal(el._sweep,null);
+  assert.equal(el.children[0].style['--rest'],'50%');
+  assert(el.children.every(part=>!part.classes.has('movingInk') && !part.children.length));
+}
+console.log('Drawer masks, measured syllables, rests, audio resync, pause and fallback OK');

@@ -22,7 +22,7 @@ def build(dst):
     runtime.mkdir()
     for path in (root / "tools/smoke.py", *root.glob("*.py")):
         shutil.copy2(path, app)
-    shutil.copytree(root / "web", app / "web", ignore=shutil.ignore_patterns("demo.mp3","fx-sound.mp3","vocal-panel.js","vocal-fx.js"))
+    shutil.copytree(root / "web", app / "web", ignore=shutil.ignore_patterns("demo.mp3"))
     shutil.copy2(root / "README.md", dst)
     shutil.copy2(root / "SONG_CHECKS.md", dst)
     # Keep DirectML inside the isolated worker, away from the alignment

@@ -308,6 +308,7 @@ def download(item, folder, stem, video=False, *, picture_only=False, on_status=N
         fmt = "ba/b"
     cmd = [
         sys.executable,
+        "-B",  # No bytecode writes inside a signed app bundle.
         "-m",
         "yt_dlp",
         "--ignore-config",

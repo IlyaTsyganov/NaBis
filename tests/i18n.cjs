@@ -63,7 +63,7 @@ assert.equal(message('Повтор 1 из 3 · YouTube Music'), 'Retry 1 of 3 ·
 assert.match(message('Временный сбой YouTube Music. Повтор 2 из 3 через 2,10 с.'), /2 of 3 in 2\.10 s/);
 assert.match(message('Получение AAC, байты 123–456. YouTube Music отказал в доступе к аудиопотоку (HTTP 403). По оценке NaBis, до истечения ссылки оставалось 80 с.'), /^Fetching AAC, bytes 123–456\. YouTube Music denied .*HTTP 403.*80 s\.$/);
 assert.equal(message('NaBis | reason=LOGIN_REQUIRED | hint=HUMAN_CHECK'),'NaBis | reason=LOGIN_REQUIRED | hint=HUMAN_CHECK');
-for (const file of ['main.js','search.js','motion/desk.js','window.js','encore.js','listen.js','desktop.js']) {
+for (const file of ['main.js','search.js','motion/desk.js','motion/library.js','motion/finder.js','motion/guide.js','window.js','encore.js','desktop.js']) {
   for (const [,label] of source(file).matchAll(/\btr\('([^']+)'\)/g))
     assert.notEqual(p.translate(label),label, file + ' missing translation: ' + label);
 }
@@ -82,7 +82,6 @@ assert.match(main, /name="uiLanguage"/);
   const settings = {
     $, window:{
       NaBisDesk:{viewSetting:()=>'',setPresentation:value=>settings.pref.set('presentation',value)},
-      NaBisMusicSite:{},
     },
     i18n:p.ui, tr:p.translate, esc:String, song:null,
     flags:{host:true,separators:{kim:'Kim Vocal 2',fast:'Fast'}},
@@ -100,7 +99,7 @@ assert.match(main, /name="uiLanguage"/);
   };
   vm.runInNewContext(main.slice(main.indexOf('let options = pref.get'),main.indexOf('const time ='))+
     main.slice(main.indexOf('function check('),main.indexOf('function empty('))+
-    main.slice(main.indexOf('function musicMode('),main.indexOf('function fileInput(')),settings);
+    main.slice(main.indexOf("click('options', function showOptions("),main.indexOf('function fileInput(')),settings);
   const change = (name,value) => $('opts').onchange({target:{name,value,checked:value}});
   handlers.options();
   assert.equal(heading,'Settings');
@@ -109,11 +108,9 @@ assert.match(main, /name="uiLanguage"/);
   assert.equal($('modelChoice').value,'fast');
   assert.equal(prefs.get('karaokeModel'),'fast');
   change('presentation','table');
-  change('listenMode','site');
   change('onlineHints',false);
-  assert.deepEqual(writes,['karaokeModel','presentation','listenMode','onlineHints']);
+  assert.deepEqual(writes,['karaokeModel','presentation','onlineHints']);
   assert.equal(prefs.get('presentation'),'table');
-  assert.equal(prefs.get('listenMode'),'site');
   assert.equal(prefs.get('onlineHints'),false);
   for (const name of ['studio','minus','fallback','video','queue']) {
     for (const value of [true,false]) {
@@ -133,7 +130,7 @@ assert.match(main, /name="uiLanguage"/);
   assert.doesNotMatch(html,/>Сохранить</);
   assert.match(html,/value="ja" selected>Японский/);
   assert.match(html,/value="fast" selected>Fast/);
-  assert.match(html,/value="site" selected/);
+  assert.doesNotMatch(html,/listenMode|musicLogin|musicHome/);
   change('uiLanguage','en');
   assert.equal(page().ui.lang,'en');
   assert.equal(heading,'Settings');
@@ -172,7 +169,7 @@ function openUI() {
   $('query').placeholder = 'Песня, исполнитель, слова или ссылка';
   const calls = [];
   const ctx = {
-    localStorage, document, $, window:{Encore:{},NaBisListen:{}}, NodeFilter:{SHOW_TEXT:4},
+    localStorage, document, $, window:{Encore:{},NaBisDesktop:{}}, NodeFilter:{SHOW_TEXT:4},
     main:$('main'), clearTimeout, AbortController, guard:f=>f, click(){}, options:{lang:'ja'},
     byId:{}, flags:{services:{yt:'YouTube Music'}}, esc:String, icon:()=>'', round:()=>'', time:String,
     api:async endpoint=>{
@@ -196,7 +193,7 @@ async function liveSwitch() {
   $('query').value='Любимка';
   $('source').value='yt';
   await $('search').events.submit({preventDefault(){}});
-  assert.match($('matches').innerHTML,/>Listen</);
+  assert.doesNotMatch($('matches').innerHTML,/data-act="listen"|>Listen<|watch-video/);
   assert.match($('matches').innerHTML,/>Sing</);
   assert.match($('matches').innerHTML,/>Поиск</);
   assert.match($('matches').innerHTML,/>История</);
@@ -205,14 +202,23 @@ async function liveSwitch() {
   assert.equal(app.document.documentElement.lang,'ru');
   assert.deepEqual(app.labels(), ['Подключить',' устройство','Поиск','Поиск','Поиск','Тема']);
   assert.equal($('query').placeholder, 'Песня, исполнитель, слова или ссылка');
-  assert.match($('matches').innerHTML,/>Слушать</);
+  assert.doesNotMatch($('matches').innerHTML,/data-act="listen"|>Слушать<|watch-video/);
   assert.match($('matches').innerHTML,/>Спеть</);
   assert.equal($('query').value,'Любимка');
   assert.equal($('source').value,'yt');
   assert.equal($('keepTrack').checked,true);
   assert.equal(app.options.lang,'ja');
   assert.deepEqual(app.calls,['library-search','search']);
-  assert.equal(openUI().document.documentElement.lang,'ru');
+  const guest = openUI();
+  assert.equal(guest.document.documentElement.lang,'ru');
+  delete guest.window.NaBisDesktop;
+  delete guest.window.Encore;
+  guest.$('query').value='Любимка';
+  guest.$('source').value='yt';
+  await guest.$('search').events.submit({preventDefault(){}});
+  assert.match(guest.$('matches').innerHTML,/class="watch-video"/);
+  assert.match(guest.$('matches').innerHTML,/data-act="prepare".*>Подготовить</);
+  assert.doesNotMatch(guest.$('matches').innerHTML,/data-act="listen"/);
   console.log('Reopened UI, cloned captions and live results switch languages without a second search OK');
 }
 liveSwitch().catch(error=>{console.error(error);process.exitCode=1;});

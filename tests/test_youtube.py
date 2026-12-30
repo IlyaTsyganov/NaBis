@@ -10,6 +10,7 @@ import discovery
 import identify
 import numpy as np
 import prepare
+from tests.fixtures import demo
 import server
 import videos
 from audio_engine import SR, UserError
@@ -91,7 +92,7 @@ class VideoSearch(unittest.TestCase):
             self.assertEqual(get.call_count, 2)
 
     def test_saved_link_reopens_offline_by_exact_id(self):
-        server.songs["one"] = dict(prepare.demo(), id="one", youtube_id=KEY)
+        server.songs["one"] = dict(demo(), id="one", youtube_id=KEY)
         with patch("videos.from_id") as net:
             item = server.search({"query": "https://youtu.be/" + KEY})[0]
             self.assertTrue(item["ready"])

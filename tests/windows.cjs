@@ -85,7 +85,8 @@ async function syncPreview() {
   const src = fs.readFileSync(path.join(__dirname,'..','web','main.js'),'utf8');
   const track = {id:'local', title:'Тест', vocal:true, lines:phrases, video:[], notes:[], timing:'Whisper'};
   const calls = [];
-  let buttons = {};
+  let buttons = {}, payload;
+  const sync_base = [[4, 5]], syllables = {0:[[4,4.2],[4.4,5]]};
   const ui = {tr:s=>s, i18n:{message:s=>s},
     flags:{host:true}, song:track, esc:String, time:String,
     modal(title, html) {
@@ -97,18 +98,23 @@ async function syncPreview() {
     async api(route, body) {
       calls.push(route);
       if (route==='track/local') return track;
-      if (route==='lyrics-sync') return {changed:true, text:'[00:04.000]Тест'};
+      if (route==='lyrics-sync') return {changed:true, text:'[00:04.000]Тест', sync_base, syllables};
       assert.equal(route,'lyrics');
-      assert.equal(body.text,'[00:04.000]Тест');
+      payload = body;
       return {...track, timing:'Свой LRC'};
     },
   };
-  vm.runInNewContext(src.slice(src.indexOf('async function info(id)'),src.indexOf('main.addEventListener(',src.indexOf('async function info(id)'))), ui);
+  const infoStart = src.indexOf('async function info(id,');
+  assert(infoStart>0);
+  vm.runInNewContext(src.slice(infoStart,src.indexOf('main.addEventListener(',infoStart)),ui);
   await ui.info('local');
   await buttons.syncWords.click();
   assert.deepEqual(calls,['track/local','lyrics-sync']);
   assert.equal(buttons.words.value,'[00:04.000]Тест');
   await buttons.saveWords.click();
+  assert.equal(payload.text,'[00:04.000]Тест');
+  assert.equal(payload.sync_base,sync_base);
+  assert.equal(payload.syllables,syllables);
   assert.equal(ui.song.timing,'Свой LRC');
   assert.equal(ui.lineIndex,-1);
   track.timing='lrc.red · метки слов';
@@ -122,6 +128,10 @@ async function syncPreview() {
   await buttons.syncWords.click();
   assert.equal(calls.at(-1),'lyrics-sync');
   assert.equal(calls.filter(x=>x==='lyrics').length,1);
+  buttons.words.value='[00:04.000]Другой текст';
+  await buttons.saveWords.click();
+  assert.equal(payload.text,buttons.words.value);
+  assert.ok(!('syllables' in payload || 'sync_base' in payload));
   track.vocal=false;
   await ui.info('local');
   assert.equal(buttons.syncWords,undefined);

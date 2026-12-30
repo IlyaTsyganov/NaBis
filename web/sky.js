@@ -128,7 +128,8 @@ window.NaBisSky = (() => {
       if (playback===previousSong && palette) return;
       previousSong=playback;
       if (playback!=null || !palette) palette=next();
-      palette.forEach((color,i)=>canvas.parentElement.style.setProperty('--sky-'+i,color));
+      const stage = canvas.closest?.('#stage') || canvas.parentElement;
+      palette.forEach((color,i)=>stage.style.setProperty('--sky-'+i,color));
       if (!opened) open();
       dirty=true;
     }

@@ -1,0 +1,469 @@
+'use strict';
+
+// One results list is shared by the desktop and the karaoke drawer. Local
+// matches never depend on the network filter or on a remote request finishing.
+window.NaBisFinder = (() => {
+  const desk = window.NaBisDesk, input = $('query'), form = $('search');
+  const results = $('results'), matches = $('matches'), source = $('source');
+  const files = $('upload'), tools = form.querySelector('.tools');
+  const keep = $('keepTrack'), choice = $('keepChoice');
+  const fileLabel=document.createElement('span');
+  fileLabel.textContent=files.textContent;
+  files.replaceChildren(files.querySelector('svg'),fileLabel);
+  icons.filterSources='M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0';
+  source.parentElement.querySelector('svg').outerHTML=icon('filterSources');
+  results.querySelector('.heading').hidden = true;
+  matches.innerHTML = `
+    <section id="savedGroup" hidden><h3>Сохранённые</h3><div id="savedHits"></div></section>
+    <section id="tempGroup" hidden><h3>Не сохранённые</h3><div id="tempHits"></div></section>
+    <p id="libraryWarning" hidden></p>
+    <section id="onlineGroup">
+      <div id="onlineHeading"><h3>Из сети</h3></div>
+      <div id="onlineHits"></div><div id="onlineStatus" role="status"></div>
+    </section>`;
+  $('onlineHeading').append(source.parentElement);
+  $('onlineHits').before(choice);
+  source.setAttribute('aria-label','Источник для поиска в сети');
+  input.setAttribute('role','searchbox');
+  input.setAttribute('aria-controls','matches');
+  for (const attr of ['aria-expanded','aria-autocomplete','aria-haspopup']) input.removeAttribute(attr);
+  const query = () => input.value.trim().replace(/\s+/g,' ');
+  const isLink = q => /^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)/i.test(q);
+  const keyOf = row => desk.sourceKey(row) || row.id;
+  const normalize = s => s.normalize('NFKD').toLowerCase().replace(/\p{M}/gu,'')
+    .replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const providers = ['yt','youtube','sc'];
+  const jobs = new Map(), submitting = new Set(), awaitingPoll = new Set();
+  let active, composing = false;
+  const onlineList = $('onlineHits');
+  const pageSize = 8;
+  let tail = null, pendingDraw = 0;
+  // Keep the expensive cover and button trees out of the drawer until the
+  // user approaches them. The query still owns all provider results.
+  const more = typeof IntersectionObserver === 'undefined' ? null :
+    new IntersectionObserver(entries=>{
+      if (entries.some(e=>e.isIntersecting && e.target===tail)) expand();
+    }, {root:matches,rootMargin:'0px 0px 240px 0px'});
+  function watchTail(node) {
+    if (node===tail) return;
+    if (tail) more.unobserve(tail);
+    tail=node;
+    if (tail) more.observe(tail);
+  }
+  function expand() {
+    if (!active || !tail) return;
+    watchTail(null);
+    active.limit+=pageSize;
+    refresh();
+  }
+  onlineList.addEventListener('focusin',e=>{
+    if (tail?.contains(e.target)) expand();
+  });
+  // Provider results often arrive together. Commit them once, after the
+  // player's frame callback. Direct actions and snapshot restores stay synchronous.
+  function refresh() {
+    if (!window.NaBisSidebar.playing()) return draw();
+    if (!pendingDraw) pendingDraw=requestAnimationFrame(()=>{
+      pendingDraw=0;
+      draw();
+    });
+  }
+
+  function open(on) {
+    results.hidden = !on;
+    main.classList.toggle('hasResults',on);
+    if (on && files.parentElement===tools) $('find').before(files);
+    else if (!on && files.parentElement!==tools) tools.append(files);
+    $('emptyQuery').hidden = !input.value;
+  }
+  function stop() {
+    watchTail(null);
+    if (pendingDraw) cancelAnimationFrame(pendingDraw);
+    pendingDraw=0;
+    if (!active) return;
+    clearTimeout(active.localTimer);
+    clearTimeout(active.webTimer);
+    active.controller.abort();
+    active = null;
+  }
+  function clear() {
+    stop();
+    keep.checked = false;
+    open(false);
+    for (const id of ['savedHits','tempHits','onlineHits']) $(id).replaceChildren();
+    setIf('onlineStatus','');
+    matches.scrollTop=0;
+  }
+  function newQuery(q) {
+    stop();
+    const tokens = normalize(q).split(' ').filter(Boolean);
+    const link = isLink(q);
+    const local = link ? [] : data.tracks.filter(t=>{
+      const label=normalize(t.artist+' '+t.title);
+      return tokens.every(word=>label.includes(word));
+    });
+    active = {q, link, local, limit:more ? pageSize : Infinity, services:new Map(), controller:new AbortController(),
+      submitted:false, localError:false, localPending:true};
+    keep.checked = false;
+    matches.scrollTop = 0;
+    if (results.hidden) open(true);
+    else $('emptyQuery').hidden=false;
+    return active;
+  }
+  async function localSearch(state) {
+    const signal=state.controller.signal;
+    state.localPending = true;
+    state.localStarted = true;
+    try {
+      const rows = await api('library-search',{query:state.q,all:true},signal);
+      if (!signal.aborted) state.local = rows;
+      state.localError = false;
+    } catch {
+      state.localError = true;
+    } finally {
+      state.localPending = false;
+      if (state===active) refresh();
+    }
+  }
+
+  // Fetch each requested service once per query. A filter change only switches
+  // which batches are visible, keeping the local rows and their focus intact.
+  function sources(state) {
+    if (state.link) return ['auto'];
+    return source.value==='auto' ? providers.filter(id=>flags.services[id]) : [source.value];
+  }
+  async function request(state, service) {
+    const batch = {pending:true,rows:[]};
+    state.services.set(service,batch);
+    const signal=state.controller.signal;
+    try {
+      const rows = await api('search',{query:state.q,service,serviceOnly:service!=='auto',
+        studio:options.studio!==false, minus:options.minus, separator:options.separator},signal);
+      if (signal.aborted) return;
+      batch.rows = rows.filter(r=>!r.unavailable);
+      for (const row of batch.rows) {
+        if (row.ready && !state.local.some(t=>t.id===row.id)) state.local.push(row);
+      }
+    } catch (e) {
+      batch.error = e.sourceMessage || e.message;
+    } finally {
+      batch.pending = false;
+      if (state===active) refresh();
+    }
+  }
+  function online(state, retry=false) {
+    if (state!==active) return;
+    clearTimeout(state.webTimer);
+    state.webTimer = null;
+    for (const service of sources(state)) {
+      const old = state.services.get(service);
+      if (!old || (retry && !old.pending && (old.error || !old.rows.length))) request(state,service);
+    }
+    // Preserve the lyric/approximate-name resolver on an explicit search.
+    if (!state.link && state.submitted && source.value==='auto' && state.q.includes(' ') &&
+        (!state.services.has('auto') || (retry && state.services.get('auto').error))) request(state,'auto');
+    draw();
+  }
+  function start(explicit) {
+    if (composing || !live) return;
+    const q=query();
+    if (!normalize(q)) {
+      clear();
+      if (explicit) {
+        input.focus();
+        notify(tr('Введи название, исполнителя или несколько слов.'));
+      }
+      return;
+    }
+    if (explicit) desk.searched(q);
+    // The host expires old search IDs. A repeat search must fetch fresh
+    // results rather than keep offering the rejected recording ID.
+    const state = active?.q===q && !(explicit && active.rejected?.expired) ? active : newQuery(q);
+    if (explicit) {
+      state.submitted = true;
+      input.blur();
+      clearTimeout(state.localTimer);
+      if (!state.localStarted || state.localError) localSearch(state);
+      online(state,true);
+    } else {
+      clearTimeout(state.localTimer);
+      clearTimeout(state.webTimer);
+      state.localTimer=setTimeout(()=>{
+        if (state!==active || state.localStarted) return;
+        localSearch(state);
+      },80);
+      // Do not send pasted links, single letters or private typing to a service.
+      if (!state.link && normalize(q).length>=2 && pref.get('onlineHints',true))
+        state.webTimer=setTimeout(()=>{
+          if (active!==state) return;
+          state.webTimer=null;
+          if (desk.view==='search' && !main.inert && !window.NaBisSidebar.inSettings() && !window.NaBisGuide?.active() &&
+              pref.get('onlineHints',true)) online(state);
+          else draw();
+        },480);
+      draw();
+    }
+  }
+  function rowsFor(state) {
+    const requested=sources(state);
+    if (!state.link && source.value==='auto' && state.services.has('auto')) requested.push('auto');
+    const batches=requested.map(id=>state.services.get(id)).filter(Boolean);
+    const local=new Map(), remote=new Map(), seen=new Set();
+    function include(track,why) {
+      if (!track || local.has(track.id)) return;
+      local.set(track.id,{...track,ready:true,why});
+      seen.add(keyOf(track));
+    }
+    for (const row of state.local) include(byId[row.id],row.why);
+    // Resolve against all known sources, not just the visible network group.
+    // A provider filter must not remove a local match discovered via an alias.
+    for (const batch of state.services.values()) {
+      for (const row of batch.rows) {
+        const key=keyOf(row);
+        const match=byId[jobs.get(key)] || (row.ready ? byId[row.id] :
+          window.NaBisSidebar.current(row) ? song : byId[desk.recording(row).id]);
+        if (match) {
+          include(match,row.why);
+          seen.add(key);
+        }
+      }
+    }
+    // Merge exact source matches only. Two mixes with the same title remain
+    // separate, and a prepared result moves into the library even mid-song.
+    const all=batches.flatMap(b=>b.rows);
+    for (const row of all) {
+      const key=keyOf(row);
+      if (row.ready || seen.has(key) || remote.has(key)) continue;
+      remote.set(key,row);
+    }
+    return {local:[...local.values()],remote:[...remote.values()],batches};
+  }
+  function card(row) {
+    const {id,title,artist,ready,temporary}=row, key=keyOf(row);
+    const job=ready ? null : jobs.get(key);
+    const busy=submitting.has(key);
+    const rejected=!ready && !job && !busy && active.rejected?.id===id ? active.rejected : null;
+    const target=job || id;
+    const i=data.queue.indexOf(target);
+    const queued=i>=0;
+    const queueLabel=queued ? tr('Убрать из очереди') :
+      ready || job ? tr('В очередь') : tr('Подготовить и добавить в очередь');
+    const queueAction=queued ? 'remove' : ready || job ? 'add' : 'enqueue';
+    const queue=`<button class="round queueToggle" data-act="${queueAction}" data-id="${esc(target)}" data-i="${i}"
+      aria-label="${queueLabel}" title="${queueLabel}" aria-pressed="${queued}" ${busy?'disabled':''}>${icon(queued?'check':'add')}</button>`;
+    const meta=[artist,row.duration?time(row.duration):'',ready?'':tr(row.source)].filter(Boolean);
+    if (row.why==='words') meta.push(tr('По словам'));
+    if (row.why==='possible') meta.push(tr('Возможно'));
+    const primary=ready
+      ? `<button type="button" class="accent" data-act="play" data-id="${esc(id)}">${tr('Спеть')}</button>`
+      : `<button type="button" class="prepareTrack" data-act="${rejected?.act || 'prepare'}" data-id="${esc(id)}" ${job||busy?'disabled':''}>${job||busy?tr('Подготовка…'):rejected?.expired?tr('Повторить поиск'):rejected?tr('Попробовать ещё раз'):tr('Подготовить')}</button>`;
+    const details=ready?round('dots','info',tr('Действия с песней'),id):'';
+    const note=!ready && (row.reference || (row.service==='youtube' && options.studio!==false))
+      ? `<small class="release-origin">${tr('Звук подберём из студийной записи')}</small>` : '';
+    const link=!ready && row.externalUrl && /^https:\/\/(?:music\.apple\.com|open\.spotify\.com|vkvideo\.ru|rutube\.ru)\//.test(row.externalUrl)
+      ? `<a class="watch-video" href="${esc(row.externalUrl)}" target="_blank" rel="noreferrer noopener">${tr('Открыть на сайте ↗')}</a>` : '';
+    const description=[...meta,row.album,row.uploader].filter(Boolean).join(' · ');
+    return `<div class="row track" data-hit="${esc(id)}">
+      ${desk.tiles(row)}<div class="stretch"><strong title="${esc(title)}">${esc(title)}</strong>
+      <small title="${esc(description)}">${esc(meta.join(' · '))}</small>${note}${link}</div>
+      <div class="hitActions">${desk.favoriteButton(row)}${temporary?keepButton(row):''}${queue}${primary}${details}</div>
+      ${rejected?`<div class="failureInline" role="status">${window.NaBisLibrary.failure({submission:true,msg:rejected.msg},'submit')}</div>`:''}</div>`;
+  }
+  // Retain already mounted cards when a slower provider responds. In
+  // particular, inserting a new batch must not reload the other covers,
+  // lose keyboard focus or restart all the macOS graphic observers.
+  const template=document.createElement('template');
+  function renderRows(list,rows) {
+    if (!rows.length) {
+      if (!list.firstElementChild) return false;
+      list.replaceChildren();
+      return true;
+    }
+    const old=new Map(Array.from(list.children,node=>[node.dataset.hit,node]));
+    let changed=false;
+    const next=rows.map(row=>{
+      const html=card(row);
+      const mounted=old.get(row.id);
+      if (mounted && mounted._card===html) {
+        old.delete(row.id);
+        return mounted;
+      }
+      template.innerHTML=html;
+      const node=template.content.firstElementChild;
+      node._card=html;
+      return node;
+    });
+    for (const node of old.values()) node.remove();
+    for (let i=0;i<next.length;i++) {
+      if (list.children[i]===next[i]) continue;
+      list.insertBefore(next[i],list.children[i] || null);
+      changed=true;
+    }
+    return changed || old.size>0;
+  }
+  function draw() {
+    if (pendingDraw) cancelAnimationFrame(pendingDraw);
+    pendingDraw=0;
+    if (!active) return;
+    const {local,remote,batches}=rowsFor(active);
+    active.hits=new Map(remote.map(r=>[r.id,r]));
+    const pending=batches.some(b=>b.pending);
+    const failures=batches.filter(b=>b.error);
+    let localChanged=false;
+    for (const [prefix,temporary] of [['saved',false],['temp',true]]) {
+      const rows=local.filter(t=>!!t.temporary===temporary);
+      $(prefix+'Group').hidden=!rows.length;
+      if (renderRows($(prefix+'Hits'),rows)) localChanged=true;
+    }
+    $('libraryWarning').hidden=!active.localError;
+    if (active.localError) $('libraryWarning').textContent=tr('Не удалось проверить библиотеку.');
+    $('onlineGroup').hidden=active.link && !!local.length && !remote.length && !pending;
+    source.parentElement.hidden=active.link;
+    choice.hidden=!remote.some(r=>!jobs.has(keyOf(r)));
+    renderRows(onlineList,remote.slice(0,active.limit));
+    watchTail(remote.length>active.limit ? onlineList.lastElementChild : null);
+    let feedback='';
+    if (pending) feedback=tr('Ищу песни…');
+    else if (!batches.length) feedback=active.webTimer ? '' : tr('Нажми «Найти», чтобы искать в сети.');
+    else if (failures.length) feedback=remote.length?tr('Часть источников недоступна.'):i18n.message(failures[0].error);
+    else if (!remote.length) feedback=source.value==='auto' || active.link
+      ? tr(local.length?'В сети нет других совпадений.':'Нет совпадений') : tr('Ничего не нашлось. Попробуй «Все источники».');
+    setIf('onlineStatus',esc(feedback)+(!pending && failures.length
+      ? ` <button type="button" class="sub" data-retry>${tr('Повторить поиск')}</button>` : ''));
+    matches.setAttribute('aria-busy',String(active.localPending));
+    if (localChanged) window.NaBisLibrary.markCurrent(matches);
+  }
+
+
+  // A preparation can outlive a page, a different filter, or the song on
+  // stage. Keep the reservation by recording, never by title or list index.
+  let libraryVersion, queueVersion;
+  function sync() {
+    let changed = false;
+    for (const [k,id] of jobs) {
+      const job=data.jobs.find(j=>j.id===id);
+      // An older poll may finish just after the prepare response.
+      if (job || byId[id]) awaitingPoll.delete(id);
+      else if (awaitingPoll.delete(id)) continue;
+      if (job?.state==='error' || job?.cancel || (!job && !byId[id] && !submitting.has(k))) {
+        jobs.delete(k);
+        changed=true;
+      }
+    }
+    const version=data.tracks.map(t=>t.id+(t.temporary?'?':'')).join(',');
+    const order=data.queue.join(',');
+    if (active && (changed || libraryVersion!==version || queueVersion!==order)) {
+      if (libraryVersion!==version && active.localStarted && !active.localPending) localSearch(active);
+      draw();
+    }
+    libraryVersion=version;
+    queueVersion=order;
+  }
+  // A retry can come from the task list after the search has changed.
+  // Use the original recording key so the row follows the new job too.
+  async function prepare(key,payload) {
+    if (jobs.has(key) || submitting.has(key)) return;
+    submitting.add(key);
+    draw();
+    try {
+      const job=await api('prepare',payload);
+      jobs.set(key,job.id);
+      awaitingPoll.add(job.id);
+      window.NaBisLibrary.trackRequest?.(job.id,payload,key);
+      return job;
+    } finally {
+      submitting.delete(key);
+      draw();
+    }
+  }
+  async function action(button) {
+    if (!active || button.disabled) return;
+    const {id,act,i}=button.dataset;
+    if (act==='add' || act==='remove') {
+      button.disabled=true;
+      try {
+        await control(act,id,null,{index:Number(i),unique:true});
+        notify(tr(act==='add'?'Добавлено в очередь':'Убрано из очереди'));
+      } finally { button.disabled=false; }
+      return;
+    }
+    const item=active.hits.get(id);
+    if (!item) return;
+    if (active.rejected?.id===id && active.rejected.expired) return start(true);
+    const key=keyOf(item);
+    const state=active;
+    // Both actions stay in the background, even while the current song is paused.
+    let job;
+    try {
+      job=await prepare(key,{...options,id,save:keep.checked,queue:act==='enqueue'||!!options.queue});
+    } catch (e) {
+      if (state!==active || !e.sourceMessage) throw e;
+      state.rejected={id,act,msg:e.sourceMessage,expired:e.sourceMessage==='Выполни поиск ещё раз.'};
+      draw();
+      return;
+    }
+    if (!job) return;
+    if (state.rejected?.id===id) state.rejected=null;
+    if (state===active) keep.checked=false;
+    notify(tr(act==='enqueue'?'Добавлено в очередь':'Подготовка началась'));
+    await poll();
+  }
+
+  window.NaBisSearchSnapshot=()=>{
+    const saved=active, value=input.value, filter=source.value, checked=keep.checked;
+    return ()=>{
+      if (saved!==active) {
+        stop();
+        if (saved) {
+          const services=new Map([...saved.services].filter(([,batch])=>!batch.pending));
+          active={...saved,services,controller:new AbortController(),webTimer:null};
+          localSearch(active);
+        }
+      }
+      input.value=value;
+      source.value=filter;
+      keep.checked=checked;
+      open(!!active);
+      draw();
+    };
+  };
+  form.addEventListener('submit',e=>{e.preventDefault();start(true);});
+  input.addEventListener('compositionstart',()=>{composing=true;stop();});
+  input.addEventListener('compositionend',()=>{composing=false;start(false);});
+  input.addEventListener('input',()=>start(false));
+  input.addEventListener('keydown',e=>{
+    if (composing || e.isComposing) return;
+    if (e.key==='Escape' && !window.NaBisSidebar.open()) {
+      e.preventDefault();
+      input.value='';
+      clear();
+    }
+    if (e.key==='ArrowDown' && active) {
+      e.preventDefault();
+      matches.querySelector('button:is([data-act=play],[data-act=prepare]):enabled')?.focus();
+    }
+  });
+  click('emptyQuery',()=>{input.value='';clear();input.focus();});
+  click('clear',clear);
+  source.onchange=()=>{
+    pref.set('service',source.value);
+    if (!active) return;
+    if (active.submitted || (!active.link && normalize(active.q).length>=2 && pref.get('onlineHints',true)))
+      online(active);
+    else draw();
+  };
+  matches.addEventListener('click',e=>{
+    if (active && e.target.closest('[data-retry]')) online(active,true);
+  });
+  $('jobs').addEventListener('click',e=>{
+    const button=e.target.closest('[data-videos]');
+    const job=button && data.jobs.find(j=>j.id===button.dataset.videos);
+    if (!job) return;
+    window.NaBisSidebar.revealSearch();
+    source.value='youtube';
+    input.value=job.artist+' — '+job.title;
+    start(true);
+  });
+  i18n.onChange(draw);
+  return {sync,action,refresh,prepare};
+})();

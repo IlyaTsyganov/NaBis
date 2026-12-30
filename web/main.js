@@ -47,6 +47,7 @@ let flags = {},
   display = false,
   live = false,
   popupBack = null;
+const macWindow = document.documentElement.classList.contains('mac-window');
 const player = $('stage'),
   nativeAudio = $('sound'),
   voice = $('voiceTrack'),
@@ -125,10 +126,11 @@ function modelOptions() {
 function setModel(key, save = true) {
   if (!Object.hasOwn(flags.separators || {}, key)) return;
   options.separator = key;
-  $('modelChoice').value = key;
+  if ($('modelChoice')) $('modelChoice').value = key;
   if (save) pref.set('karaokeModel', key);
 }
 function modelSetting() {
+  if (window.NaBisLibrary) return window.NaBisLibrary.modelSetting();
   if (!flags.separators) return '';
   return `<label class="separatorField"><span>${tr('Подавление вокала')}</span>
     <select name="karaokeModel">${modelOptions()}</select>
@@ -198,7 +200,6 @@ function guard(fn) {
 }
 const click = (k, fn) => ($(k).onclick = guard(fn));
 function modal(title, content) {
-  window.NaBisListen?.close();
   if ($('shade').hidden) popupBack = document.activeElement;
   $('shade').hidden = false;
   $('modalName').textContent = title;
@@ -260,6 +261,55 @@ function setIf(k, html) {
   }
   return false;
 }
+// Only a server-generated summary is copied. Do not copy URLs or UI text.
+function addDiagnostic(parent, line) {
+  if (typeof line !== 'string' || !line.startsWith('NaBis ')) return;
+  function element(tag, style, text) {
+    const node = document.createElement(tag);
+    node.className = style;
+    if (text) node.textContent = text;
+    return node;
+  }
+  const box = element('div', 'music-log');
+  const copy = element('button', 'sub', tr('Скопировать лог'));
+  copy.type = 'button';
+  const details = element('details', 'music-log-view');
+  const field = element('textarea', 'music-log-text');
+  field.readOnly = true;
+  field.rows = 5;
+  field.setAttribute('aria-label', tr('Диагностика YouTube Music'));
+  field.value = line;
+  details.append(element('summary', '', tr('Показать лог')), field);
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(line);
+      copy.textContent = tr('Лог скопирован');
+    } catch (_) {
+      details.open = true;
+      field.focus();
+      field.select();
+      copy.textContent = tr('Скопируй выделенный текст');
+    }
+  });
+  box.append(copy, details);
+  parent.append(box);
+}
+
+function preparationMessage(job) {
+  let msg = job.msg;
+  if (window.NaBisLibrary && job.state!=='error') {
+    for (const label of Object.values(flags.separators || {})) {
+      if (msg.includes(label)) return tr('Отделяю голос');
+    }
+  }
+  return i18n.message(msg);
+}
+function jobMessage(j) {
+  if (window.NaBisLibrary && j.state==='error' && !j.cancel) return window.NaBisLibrary.failure(j);
+  return `<p class="${j.state === 'error' ? 'error' : ''}">${esc(preparationMessage(j))}</p>` +
+    (j.state==='error' && !j.cancel && j.youtube ? `<button class="sub" data-videos="${j.id}">${tr('Другие ролики')}</button>` : '') +
+    (j.state==='error' && !j.cancel && flags.host && (j.youtube||j.music) ? `<button class="sub" data-act="recover" data-id="${j.id}">${tr('Выбрать свой файл')}</button>` : '');
+}
 function render() {
   byId = Object.fromEntries(data.tracks.map((t) => [t.id, t]));
   if (song && byId[song.id]) {
@@ -269,21 +319,34 @@ function render() {
   const saved = data.tracks;
   $('size').textContent = saved.length;
   $('qlen').textContent = data.queue.length;
-  $('startQueue').hidden = !data.queue.length;
-  $('working').hidden = !data.jobs.length;
+  $('startQueue').hidden = !data.queue.some(id=>byId[id]);
+  const visibleJobs = window.NaBisLibrary ? data.jobs.filter(j=>j.state!=='done'||j.saveError) : data.jobs;
+  $('working').hidden = !visibleJobs.length;
+  const expanded = new Map();
+  if (window.NaBisLibrary && visibleJobs.some(j=>j.state==='error')) {
+    for (const details of $('jobs').querySelectorAll('details[data-failure][open]'))
+      expanded.set(details.dataset.failure,!!details.querySelector('.music-log-view[open]'));
+  }
   const jobsChanged = setIf(
     'jobs',
-    data.jobs
+    visibleJobs
       .map(
         (j) =>
-          `<div class="row"><div class="stretch"><strong>${esc(j.title)} · ${esc(j.artist)}</strong><p class="${j.state === 'error' ? 'error' : ''}">${esc(i18n.message(j.msg))}</p>${j.state === 'done' ? keepButton(byId[j.id]) : ''}${j.state === 'error' && j.youtube ? `<button class="sub" data-videos="${j.id}">${tr('Другие ролики')}</button>` : ''}${j.state === 'error' && flags.host && (j.youtube || j.music) ? `<button class="sub" data-act="recover" data-id="${j.id}">${tr('Выбрать свой файл')}</button>` : ''}${['pending', 'working'].includes(j.state) ? `<div class="jobbar"><span style="width:${j.progress}%"></span></div>` : ''}</div>${j.state === 'done' ? `<button class="accent" data-act="play" data-id="${j.id}">${icon('play')}${tr('Спеть')}</button>` : j.state === 'working' ? j.progress + '%' : ''}${round('close', 'dismiss', tr('Отменить или скрыть'), j.id)}</div>`,
+          `<div class="row"><div class="stretch"><strong>${esc(j.title)} · ${esc(j.artist)}</strong>${jobMessage(j)}${j.state === 'done' ? keepButton(byId[j.id]) : ''}${['pending', 'working'].includes(j.state) ? `<div class="jobbar"><span style="width:${j.progress}%"></span></div>` : ''}</div>${j.state === 'done' ? `<button class="accent" data-act="play" data-id="${j.id}">${icon('play')}${tr('Спеть')}</button>` : j.state === 'working' ? j.progress + '%' : ''}${round('close', 'dismiss', tr('Отменить или скрыть'), j.id)}</div>`,
       )
       .join(''),
   );
-  if (jobsChanged && flags.host && window.NaBisListen) {
-    data.jobs.forEach((job, index) => {
-      if (job.state === 'error' && job.diagnostic)
-        window.NaBisListen.addDiagnostic($('jobs').children[index].querySelector('.stretch'), job.diagnostic);
+  if (jobsChanged) {
+    visibleJobs.forEach((job, index) => {
+      if (job.state!=='error') return;
+      const row=$('jobs').children[index].querySelector('.stretch');
+      const details=row.querySelector('details[data-failure]');
+      if (flags.host && job.diagnostic) addDiagnostic(details || row,job.diagnostic);
+      if (details && expanded.has(job.id)) {
+        details.open=true;
+        const log=details.querySelector('.music-log-view');
+        if (log && expanded.get(job.id)) log.open=true;
+      }
     });
   }
   setIf(
@@ -291,7 +354,7 @@ function render() {
     window.NaBisDesk?.libraryRows(saved) || saved
       .map(
         (s) =>
-          `<div class="row track"><button class="disc" data-act="play" data-id="${s.id}" aria-label="${tr('Спеть')} ${esc(s.title)}">${icon('play')}</button>${name(s, [backingLabel(s), s.clip ? tr('Клип') : tr('Фон'), s.text ? '' : tr('Без текста')].filter(Boolean).join(' · '), s.temporary ? `<div class="retention">${tr('До закрытия')} ${keepButton(s)}</div>` : '')}<time>${time(s.duration)}</time>${round('add', 'add', tr('В очередь'), s.id)}${round('dots', 'info', tr('Подробнее'), s.id)}</div>`,
+          `<div class="row track"><button class="disc" data-act="play" data-id="${s.id}" aria-label="${tr('Спеть')} ${esc(s.title)}">${icon('play')}</button>${name(s, [backingLabel(s), s.clip ? tr('Клип') : tr('Фон'), s.text ? '' : tr('Без текста')].filter(Boolean).join(' · '), s.temporary ? `<div class="retention">${tr('Не сохранена')} ${keepButton(s)}</div>` : '')}<time>${time(s.duration)}</time>${round('add', 'add', tr('В очередь'), s.id)}${round('dots', 'info', tr('Подробнее'), s.id)}</div>`,
       )
       .join('') ||
       empty(
@@ -302,27 +365,30 @@ function render() {
   );
   setIf(
     'queue',
-    data.queue
+    (window.NaBisLibrary?.queueRows() ?? data.queue
       .map((id, i) => {
-        const track = byId[id];
+        const track = byId[id] || data.jobs.find(j=>j.id===id);
         const description = track
           ? (window.NaBisDesk?.tiles(track) || '') + name(track, backingLabel(track))
           : `<div class="stretch">${tr('Запись недоступна')}</div>`;
         return `<div class="row"><span class="number">${i + 1}</span>${description}${round('close', 'remove', tr('Убрать из очереди'), id, i)}</div>`;
       })
-      .join('') ||
+      .join('')) ||
       empty('list', tr('Очередь пуста'), tr('Нажми «+» у готовой песни, чтобы она прозвучала следующей.')),
   );
   window.NaBisDesk?.sync();
+  window.NaBisSidebar?.sync();
   const status = $('connectState');
   status.className = '';
   if (window.NaBisDesk) {
     status.textContent = '';
     $('network').classList.toggle('connected', Boolean(data.network));
-    $('network').title = data.network ? tr('Доступ в домашней сети включён') : tr('Подключить устройство');
+    $('network').title = window.NaBisLibrary ? tr('Устройства') : data.network ? tr('Доступ в домашней сети включён') : tr('Подключить устройство');
   } else {
     status.textContent = data.network ? tr('Доступ в домашней сети включён') : tr('Локальное караоке');
   }
+  window.NaBisLibrary?.sync();
+  window.NaBisFinder?.sync();
   $('remote').hidden = !(data.tv && !display);
   if (!$('remote').hidden) {
     const cur = byId[data.tv.id];
@@ -355,21 +421,25 @@ async function control(op, id = '', value = null, extra = {}) {
 // Only the client that pressed Sing can auto-start a job. Background preparation
 // never changes what is already playing, and an old result cannot steal the stage.
 let preparation = null;
+function returnFromPreparation() {
+  if (!window.NaBisLibrary) return;
+  minimize();
+  window.NaBisLibrary.restoreOrigin();
+}
 function openPreparation(id, track, fadeSound) {
-  window.NaBisMusicSite?.close();
-  window.NaBisListen?.close();
   if (!window.Encore) return;
   const item = {id, display, tv: Boolean(data.tv)};
   const leave = () => { if (preparation === item) preparation = null; };
   preparation = item;
   item.scene = window.Encore.begin({
     title: track.title, artist: track.artist, origin: track.origin, fadeSound,
-    model: track.ready ? tr('Готовый минус') : flags.separators?.[options.separator],
+    model: window.NaBisSidebar ? '' : track.ready ? tr('Готовый минус') : flags.separators?.[options.separator],
     onMinimize() {
       leave();
+      returnFromPreparation();
       notify(tr('Подготовка продолжится в фоне. Когда песня будет готова, нажми «Спеть».'));
     },
-    onCancel: guard(async () => { leave(); await control('dismiss', id); }),
+    onCancel: guard(async () => { leave(); returnFromPreparation(); await control('dismiss', id); }),
   });
 }
 async function followPreparation() {
@@ -381,20 +451,38 @@ async function followPreparation() {
     if (!item.seen) return;
     preparation = null;
     window.Encore.close(item.scene);
+    returnFromPreparation();
     return;
   }
   item.seen = true;
   if (job.state === 'error' || job.cancel) {
     preparation = null;
+    if (!job.cancel && window.NaBisLibrary && window.Encore.fail(item.scene,job,returnFromPreparation,async () => {
+      const next=await window.NaBisLibrary.retry(job.id);
+      if (!next) return;
+      // Returning while a large file is being uploaded leaves the retry
+      // in the background. A newer session always owns the player.
+      if (window.Encore.active(item.scene)) {
+        if (!song && item.display===display && item.tv===Boolean(data.tv)) openPreparation(next.id,job);
+        else {
+          window.Encore.close(item.scene);
+          returnFromPreparation();
+        }
+      }
+      await poll();
+    })) return;
     window.Encore.close(item.scene);
-    $('working').scrollIntoView({block:'nearest'});
+    returnFromPreparation();
+    if (window.NaBisSidebar) window.NaBisSidebar.showJobs();
+    else $('working').scrollIntoView({block:'nearest'});
     return;
   }
-  window.Encore.progress(job.progress, i18n.message(job.msg), item.scene);
+  window.Encore.progress(job.progress, preparationMessage(job), item.scene);
   if (job.state !== 'done') return;
   preparation = null;
   if (item.display !== display || item.tv !== Boolean(data.tv)) {
     window.Encore.close(item.scene);
+    returnFromPreparation();
     notify(tr('Песня готова. Выбери экран и нажми «Спеть».'));
     return;
   }
@@ -402,12 +490,14 @@ async function followPreparation() {
     await choose(item.id, item.scene);
   } catch (e) {
     window.Encore.close(item.scene);
+    returnFromPreparation();
     notify(e.message);
   }
 }
-async function singResult(b, background = false, triggerRect = null) {
-  const {id, ready, trackTitle, artist} = b.dataset;
+async function singResult(b, background = false) {
+  const {id, trackTitle, artist} = b.dataset;
   if (b.disabled) return;
+  if (!background && window.NaBisSidebar?.returnToSong(b.dataset)) return;
   b.disabled = true;
   let fadeSound;
   try {
@@ -415,26 +505,29 @@ async function singResult(b, background = false, triggerRect = null) {
     // Start both sounds in the release gesture, before any server or 3D work.
     if (auto) fadeSound = window.EncoreSound?.release();
     // Measure before the request can change layout or replace the search row.
-    const box = auto ? triggerRect || b.getBoundingClientRect() : null;
+    const box = auto ? b.getBoundingClientRect() : null;
     const origin = box?.width && box.height ? {
       x: (box.left + box.width / 2) / window.innerWidth,
       y: (box.top + box.height / 2) / window.innerHeight,
       width: box.width, height: box.height,
     } : null;
-    if (ready === '1' || b.dataset.act === 'play') {
+    if (b.dataset.act === 'play') {
       const transition = {origin, fadeSound};
       fadeSound = null;
       return await choose(id, null, transition);
     }
-    const job = await api('prepare', {...options, id, save: $('keepTrack').checked,
-      queue: auto ? false : background || options.queue});
+    const body = {...options, id, save: $('keepTrack').checked,
+      queue: auto ? false : background || options.queue};
+    const job = await api('prepare', body);
+    window.NaBisLibrary?.trackRequest(job.id,body);
     $('keepTrack').checked = false;
     if (auto) {
-      if (song) stopSong();
+      window.NaBisLibrary?.rememberOrigin();
+      if (song) stopSong(!!window.NaBisLibrary);
       connectDesktopSound();
       openPreparation(job.id, {title:trackTitle, artist, origin}, fadeSound);
       fadeSound = null; // The scene owns the loop until departure or cancellation.
-    } else {
+    } else if (!window.NaBisSidebar?.open()) {
       $('results').hidden = true;
       main.classList.remove('hasResults');
     }
@@ -446,13 +539,15 @@ async function singResult(b, background = false, triggerRect = null) {
   }
 }
 let polling = false;
-async function poll() {
+async function poll(wait = false) {
   if (polling || !live) return;
   polling = true;
   try {
-    data = await api('poll', {
+    const wasDisplay = display;
+    const result = await api('poll', {
       client,
       display,
+      wait: wait === true && display && !flags.host,
       status: {
         id: song?.id || '',
         time: audio.currentTime || 0,
@@ -463,6 +558,9 @@ async function poll() {
         vocal: vocalLevel,
       },
     });
+    // A reply requested before joining or leaving TV belongs to the old role.
+    if (!flags.host && display !== wasDisplay) return;
+    data = result;
     if (display && !data.display) {
       display = false;
       stopSong();
@@ -471,6 +569,7 @@ async function poll() {
     render();
     await followPreparation();
     for (let event of data.events) await receive(event);
+    return result.waited;
   } catch (e) {
     $('connectState').className = 'error';
     $('connectState').textContent = e.message;
@@ -480,17 +579,15 @@ async function poll() {
   }
 }
 function showGate() {
-  window.NaBisMusicSite?.close();
-  window.NaBisListen?.close();
   window.Encore?.close();
   preparation = null;
   live = false;
   $('gate').hidden = false;
   main.hidden = $('controls').hidden = true;
-  if (song || display) {
+  if (song || display || loadingPair) {
     display = false;
     stopSong();
-  }
+  } else ++loadNo; // Invalidate any track metadata still in flight.
   dismiss();
 }
 function updateCardTitle() {
@@ -510,7 +607,7 @@ async function boot() {
   $('source').innerHTML = Object.entries(flags.services)
     .map(([k, n]) => `<option value="${k}">${esc(tr(n))}</option>`)
     .join('');
-  const service = pref.get('service', flags.separators && flags.services.yt ? 'yt' : 'auto');
+  const service = pref.get('service', !window.NaBisFinder && flags.separators && flags.services.yt ? 'yt' : 'auto');
   if (flags.services[service]) $('source').value = service;
   if (flags.separators) {
     if (!pref.get('opts', null)) {
@@ -518,11 +615,14 @@ async function boot() {
       Object.assign(options, {studio:false, minus:false, fallback:false, video:false});
     }
     const choice = $('modelChoice');
-    choice.parentNode.hidden = false;
-    choice.innerHTML = modelOptions();
+    if (window.NaBisSidebar) choice?.parentNode.remove();
+    else {
+      choice.parentNode.hidden = false;
+      choice.innerHTML = modelOptions();
+      choice.onchange = () => setModel(choice.value);
+    }
     const key = pref.get('karaokeModel', flags.defaultSeparator);
     setModel(Object.hasOwn(flags.separators, key) ? key : flags.defaultSeparator, false);
-    choice.onchange = () => setModel(choice.value);
   }
   live = true;
   await poll();
@@ -535,51 +635,15 @@ $('login').onsubmit = guard(async (e) => {
   e.preventDefault();
   await join($('pin').value);
 });
-function musicMode() {
-  // Keep explicit website opt-ins. Retired video modes fall back to audio.
-  const mode = pref.get('listenMode', pref.get('listenOnSite', false) ? 'site' : 'audio');
-  return mode === 'site' ? 'site' : 'audio';
-}
-function musicSiteSetting(firstRun = false) {
-  if (!flags.host || !window.NaBisMusicSite) return '';
-  const mode = musicMode();
-  return `<section class="music-account">
-    ${firstRun ? '' : '<strong>YouTube Music</strong>'}
-    <label><span>${tr('По кнопке «Слушать»')}</span><select name="listenMode">
-      <option value="audio" ${mode === 'audio' ? 'selected' : ''}>${tr('Аудиоплеер «На бис»')}</option>
-      <option value="site" ${mode === 'site' ? 'selected' : ''}>${tr('Сайт YouTube Music')}</option>
-    </select></label>
-    <p>${tr('Вход действует в отдельном окне сайта YouTube Music. Аудиоплеер «На бис» и «Спеть» работают без аккаунта.')}</p>
-    <div class="music-account-buttons">
-      <button type="button" class="accent" id="musicLogin">${tr('Войти в YouTube')}</button>
-      ${firstRun ? `<button type="button" class="dim" id="musicSkip">${tr('Пропустить')}</button>`
-        : `<button type="button" class="dim" id="musicHome">${tr('Открыть сайт')}</button>`}
-    </div>
-    ${firstRun ? `<small>${tr('Войти позже можно в настройках.')}</small>` : ''}
-  </section>`;
-}
-function offerMusicSite() {
-  if (!flags.host || !live || display || song || !$('shade').hidden ||
-      !window.NaBisMusicSite || pref.get('musicIntro', false)) return;
-  modal('YouTube Music', musicSiteSetting(true));
-  pref.set('musicIntro', true);
-  const mode = $('content').querySelector('[name=listenMode]');
-  mode.onchange = () => pref.set('listenMode', mode.value);
-  click('musicSkip', dismiss);
-  click('musicLogin', () => {
-    dismiss();
-    window.NaBisMusicSite.signIn();
-  });
-}
 click('options', function showOptions() {
-  modal(
+  const present = window.NaBisSidebar?.settingsPage || modal;
+  present(
     window.NaBisDesk ? tr('Настройки') : tr('Поиск и подготовка'),
-    `<div class="stack" id="opts">
+    window.NaBisLibrary?.settingsContent() ?? `<div class="stack" id="opts">
  <label><span>${tr('Язык интерфейса')}</span><select name="uiLanguage">
    <option value="ru"${i18n.lang === 'ru' ? ' selected' : ''}>Русский</option>
    <option value="en"${i18n.lang === 'en' ? ' selected' : ''}>English</option>
  </select></label>
- ${musicSiteSetting()}
  ${window.NaBisDesk?.viewSetting() || ''}
  ${modelSetting()}
  ${check('onlineHints', tr('Подсказки из интернета при вводе'), pref.get('onlineHints', true))}
@@ -591,29 +655,22 @@ click('options', function showOptions() {
  ${languagesHTML()}
  <p>${tr('В студийном режиме клип используется только для изображения. Если клип недоступен, появится динамический фон. Отключи студийный режим, чтобы взять звук прямо из выбранного ролика.')}</p></div>`,
   );
-  if (flags.host && window.NaBisMusicSite) {
-    click('musicLogin', () => window.NaBisMusicSite.signIn());
-    click('musicHome', () => {
-      if (song) stopSong();
-      window.NaBisMusicSite.home();
-    });
-  }
   $('opts').onchange = ({target}) => {
     const {name, value, checked} = target;
     switch (name) {
       case 'uiLanguage': {
         if (value === i18n.lang) return;
-        const top = $('popup').scrollTop;
+        const scroll = window.NaBisSidebar ? $('preferences') : $('popup');
+        const top = scroll.scrollTop;
         i18n.set(value);
-        // Rebuild the translated controls while keeping this dialog open.
+        // Keep the active settings view and scroll position across translation.
         showOptions();
-        $('popup').scrollTop = top;
+        scroll.scrollTop = top;
         $('opts').querySelector('[name=uiLanguage]').focus({preventScroll:true});
         return;
       }
       case 'presentation': return window.NaBisDesk?.setPresentation(value);
-      case 'karaokeModel': return setModel(value);
-      case 'listenMode': return pref.set(name, value);
+      case 'karaokeModel': setModel(value); window.NaBisLibrary?.modelHint(); return;
       case 'onlineHints': return pref.set(name, checked);
       case 'lang': options.lang = value; break;
       case 'studio': case 'minus': case 'fallback': case 'video': case 'queue':
@@ -629,7 +686,8 @@ function fileInput(n, label, accept, req = false) {
 }
 function useLocalRecording({artist, title}) {
   if (!flags.host) return;
-  $('upload').click();
+  if (window.NaBisLibrary) uploadRecording(null,true);
+  else $('upload').click();
   const fields = $('files').elements;
   fields.artist.value = artist || '';
   fields.title.value = title || '';
@@ -637,11 +695,12 @@ function useLocalRecording({artist, title}) {
   fields.online.checked = false;
   fields.audio.focus();
 }
-click('upload', () => {
+click('upload', () => uploadRecording());
+function uploadRecording(dropped,recovery=false) {
   const aud = '.wav,.flac,.mp3,.ogg,.m4a,.mp4,.webm,.aac,.aiff,.opus';
   modal(
     tr('Свой трек'),
-    `<form class="stack" id="files">
+    window.NaBisLibrary?.fileForm(aud) ?? `<form class="stack" id="files">
  <div class="split"><label><span>${tr('Исполнитель')}</span><input name="artist" value="${esc($('query').dataset.artist || '')}" maxlength="120"></label><label><span>${tr('Название')}</span><input name="title" value="${esc($('query').dataset.title || '')}" maxlength="140"></label></div>
  ${fileInput('audio', tr('Запись с вокалом · аудио или видео'), aud + ',.m4v,.mkv,.mov,.avi', true)}
  <small>${tr('Если загрузишь ролик, звук пойдёт на разделение, а изображение останется фоном.')}</small>
@@ -655,6 +714,7 @@ click('upload', () => {
  <small>${tr('До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC. Если отключить поиск, модели всё равно могут потребовать разовой загрузки.')}</small>
  <button class="accent">${tr('Подготовить')}</button></form>`,
   );
+  window.NaBisLibrary?.selectFile(dropped,recovery);
   $('files').onsubmit = guard(async (e) => {
     e.preventDefault();
     const form = e.target,
@@ -663,32 +723,45 @@ click('upload', () => {
     b.textContent = tr('Загружаю…');
     try {
       const payload = new FormData(form);
+      window.NaBisLibrary?.fileNames(payload);
       if (options.separator) payload.set('separator', options.separator);
-      const job = await api('upload', payload);
-      dismiss();
-      const automatic = window.Encore && !payload.has('queue') && !song && !display && !data.tv;
+      let job;
+      try {
+        job = await api('upload', payload);
+      } catch (error) {
+        if (!window.NaBisLibrary || !error.sourceMessage || !form.isConnected) throw error;
+        const notice=form.querySelector('.failureInline');
+        notice.hidden=false;
+        notice.innerHTML=window.NaBisLibrary.failure({submission:true,msg:error.sourceMessage},'submit');
+        notice.scrollIntoView({block:'nearest'});
+        return;
+      }
+      window.NaBisLibrary?.trackRequest(job.id,payload);
+      const automatic = window.Encore && form.isConnected && !payload.has('queue') && !song && !display && !data.tv;
+      if (form.isConnected) dismiss();
+      if (automatic) window.NaBisLibrary?.rememberOrigin();
       if (automatic) openPreparation(job.id, {
-        title: payload.get('title') || payload.get('audio')?.name,
-        artist: payload.get('artist') || tr('Свой файл'),
+        title: job.title || payload.get('title') || payload.get('audio')?.name,
+        artist: job.artist || payload.get('artist') || tr('Свой файл'),
         ready: payload.has('ready'),
       });
       await poll();
       if (!automatic) notify(tr('Трек добавлен в обработку'));
     } finally {
       b.disabled = false;
-      b.textContent = tr('Подготовить');
+      b.textContent = form.querySelector('.failureInline:not([hidden])') ? tr('Попробовать ещё раз') : tr('Подготовить');
     }
   });
-});
-click('help', () =>
+}
+click('help', () => window.NaBisGuide ? window.NaBisGuide.start() :
   modal(
     tr('Как петь'),
     `<p>${tr('1. Введи название, имя исполнителя или несколько слов подряд. Для обычного YouTube выбери «YouTube» под поиском или вставь ссылку на один ролик. Выбери подсказку или нажми «Найти». Режим «Все источники» проверяет доступные сервисы. Сверь исполнителя, источник и длительность. Если песня уже есть в «Моих песнях», можно петь сразу.')}</p>
 <p>${tr('В строку поиска можно вставить прямую ссылку на трек из Apple Music или Spotify либо на клип из VK Видео, RUTUBE или YouTube. Для караоке программа отдельно подберёт доступную студийную запись.')}</p>
 <p>${tr('2. Нажми «Спеть» для подготовки и перехода к караоке. Пока программа открыта, песню можно повторять. Чтобы оставить её на следующий раз, отметь «Сохранить после подготовки» или нажми «Сохранить» у готовой песни.')}</p>
-<p>${tr('3. Нажми ▶ у готового трека. В плеере можно сдвигать отдельно текст и видео. Кнопка «+» добавляет трек в очередь.')}</p>
+<p>${window.NaBisSidebar ? tr('3. Нажми на песню, чтобы открыть караоке. Нажми правой кнопкой мыши или на «…», чтобы открыть действия с песней. Кнопка «+» добавляет песню в очередь.') : tr('3. Нажми ▶ у готового трека. В плеере можно сдвигать отдельно текст и видео. Кнопка «+» добавляет трек в очередь.')}</p>
 <p>${tr('4. Для телевизора открой «Подключить устройство» на компьютере. На ТВ открой показанный адрес и нажми «Экран ТВ». Теперь с телефона можно выбирать песни.')}</p>
-<p>${tr('Используй музыку и видео, на обработку которых у тебя есть разрешение. «Слушать» открывает исходную запись в аудиоплеере. «Спеть» запускает отдельную подготовку. Настройки звука и модель можно поменять в параметрах.')}</p>`,
+<p>${tr('Используй музыку и видео, на обработку которых у тебя есть разрешение. В плеере добавь голос ползунком «Вокал» или оставь только минус. Настройки звука и модель можно поменять в параметрах.')}</p>`,
   ),
 );
 
@@ -720,8 +793,8 @@ async function network(action = 'status', ip = '') {
     if (r.ips.length) click('startSharing', () => network('start', $('lanIp').value));
   }
 }
-click('network', () => network());
-async function info(id) {
+click('network', () => window.NaBisLibrary ? window.NaBisLibrary.devices() : network());
+async function info(id, action) {
   const t = await api('track/' + id);
   modal(
     t.title,
@@ -731,7 +804,7 @@ async function info(id) {
  ${t.uploader ? `<p>${tr('Публикация ·')} ` + esc(t.uploader) + '</p>' : ''}
  ${t.vocal ? `<p>${tr('В плеере можно добавить голос ползунком «Вокал». Начальная громкость — 0%.')}</p>` : `<p>${tr('Отдельного вокала нет. Для его регулировки подготовь песню заново из записи с голосом.')}</p>`}
  ${t.temporary ? `<p>${tr('Песня доступна до закрытия программы.')}</p><button class="accent" id="saveInInfo">${tr('Сохранить песню')}</button>` : ''}
- ${t.notes.map((n) => `<p>${esc(i18n.message(n))}</p>`).join('')}
+ ${t.notes.map((n) => `<p>${esc(i18n.message(window.NaBisSidebar ? n.replace(' Задержку видео можно настроить в плеере.', '') : n))}</p>`).join('')}
  ${t.lines.length ? `<a class="btn" href="/media/${id}/words.lrc" download>${tr('Сохранить текст LRC')}</a>` : ''}
  ${flags.host && t.vocal && t.lines.length ? `<button id="syncWords">${tr('Сверить с вокалом')}</button>` : ''}
  ${flags.host ? `<button id="editText">${tr('Изменить текст и время')}</button><button class="danger" id="delete">${tr('Удалить песню')}</button>` : ''}`,
@@ -742,7 +815,7 @@ async function info(id) {
       dismiss();
     });
   if (!flags.host) return;
-  function editWords(text, preview = false) {
+  function editWords(text, preview = null) {
     modal(
       preview ? tr('Сверка с вокалом') : tr('Текст и время'),
       `<p>${preview ? tr('Метки уточнены по отдельной дорожке голоса. Нажми «Сохранить», чтобы применить их, или закрой окно, чтобы оставить прежние.') : tr('В квадратных скобках — начало строки, в угловых — границы слов. Можно вставить свой LRC целиком.')}</p>
@@ -751,7 +824,13 @@ async function info(id) {
     );
     $('words').value = text;
     click('saveWords', async () => {
-      const revised = await api('lyrics', { id, text: $('words').value });
+      const value = $('words').value;
+      const payload = {id, text: value};
+      if (preview?.sync_base && value === text) {
+        payload.sync_base = preview.sync_base;
+        payload.syllables = preview.syllables;
+      }
+      const revised = await api('lyrics', payload);
       if (song?.id === id) {
         song = revised;
         lineIndex = -1;
@@ -773,7 +852,7 @@ async function info(id) {
     try {
       const result = await api('lyrics-sync', { id });
       if (!button.isConnected) return;
-      if (result.changed) editWords(result.text, true);
+      if (result.changed) editWords(result.text, result);
       else notify(tr('Уверенных поправок нет. Метки остались прежними.'));
     } finally {
       button.disabled = false;
@@ -791,42 +870,39 @@ async function info(id) {
       dismiss();
     });
   });
+  if (['syncWords','editText','delete','saveInInfo'].includes(action)) $(action)?.click();
 }
-main.addEventListener(
-  'click',
-  guard(async (e) => {
+main.addEventListener('click', guard(handleTrackAction));
+async function handleTrackAction(e) {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const { act, id, i } = b.dataset;
+    if (window.NaBisFinder && b.closest('#matches') && ['prepare','enqueue','add','remove'].includes(act))
+      return window.NaBisFinder.action(b);
     if (act === 'save') return saveTrack(id);
-    if (act === 'play') return window.Encore && b.matches('.accent, .coverPlay') ? singResult(b) : choose(id);
-    if (act === 'info') return info(id);
+    if (act === 'play') {
+      if (window.Encore && b.matches('.accent, .coverPlay')) return singResult(b);
+      if (!window.NaBisSidebar?.returnToSong(b.dataset)) return choose(id);
+      return;
+    }
+    if (act === 'info') return window.NaBisLibrary ? window.NaBisLibrary.menu(id,b,e) : info(id);
+    if (act === 'front') return window.NaBisLibrary.move(+i,0);
+    if (act === 'retry' && window.NaBisLibrary) {
+      b.disabled=true;
+      try {
+        if (await window.NaBisLibrary.retry(id)) await poll();
+      } finally { b.disabled=false; }
+      return;
+    }
     if (act === 'recover') {
       const job = data.jobs.find((x) => x.id === id);
       if (job) useLocalRecording(job);
       return;
     }
-    if (act === 'listen') {
-      if (song) stopSong();
-      const mode = flags.host && window.NaBisMusicSite ? musicMode() : 'audio';
-      if (mode === 'site') {
-        window.NaBisListen.close();
-        return window.NaBisMusicSite.open(b.dataset.video);
-      }
-      window.NaBisMusicSite?.close();
-      window.NaBisListen.open({
-        videoId: b.dataset.video, title: b.dataset.trackTitle, artist: b.dataset.artist, cover: b.dataset.cover,
-        catalogSeconds: Number(b.dataset.seconds), saved: b.dataset.ready === '1',
-        onSing: guard(rect => singResult(b, false, rect)),
-        onFile: flags.host ? useLocalRecording : null,
-      });
-      return;
-    }
     if (act === 'prepare' || act === 'enqueue') return singResult(b, act === 'enqueue');
     await control(act, id, null, { index: +i });
     if (act === 'add') notify(tr('Добавлено в очередь'));
-  }),
-);
+}
 click('guestTV', () => $('display').click());
 click('startQueue', () => (data.tv && !display ? command('skip') : advance()));
 click('remoteToggle', () => command('toggle'));
@@ -849,11 +925,13 @@ let song = null,
   lyricsShift = 0,
   videoShift = 0,
   visual = false;
+let previousVolume = pref.get('lastVolume', 0.85);
 let hudTimer,
   loadNo = 0,
   clipSync = 0,
   volume = pref.get('volume', 0.9);
 audio.volume = volume;
+if (!volume) $('mute').innerHTML = icon('mute');
 slider($('volume'), volume * 100);
 let vocalLevel = 0, vocalBuffering = false, previousVocal = 1;
 function showVocalButton() {
@@ -869,7 +947,10 @@ function pauseVocal() {
   voice.muted = true;
   voice.pause();
 }
+let mixTimer, streamedLevel=0;
 function clearVocal() {
+  clearTimeout(mixTimer);
+  streamedLevel=0;
   loadingPair?.abort();
   loadingPair = null;
   if (audio.paired) {
@@ -895,12 +976,44 @@ function clearVocal() {
 }
 function vocalError() {
   if (!voice.hasAttribute('src')) return;
+  const audible = vocalLevel > 0;
   clearVocal();
   $('vocalControl').hidden = !song?.vocal;
-  notify(tr('Не получилось включить вокал. Минус продолжает играть.'));
+  if (audible) notify(tr('Не получилось включить вокал. Минус продолжает играть.'));
 }
+// Last resort if a legacy player cannot sustain a paced response or loses
+// its control channel. Coalesce changes before replacing the static mix.
+function requestMix() {
+  clearTimeout(mixTimer);
+  const level = Math.round(vocalLevel * 100);
+  if (level === streamedLevel) return;
+  const ver = loadNo;
+  mixTimer = setTimeout(() => {
+    if (ver !== loadNo || !song || audio !== nativeAudio) return;
+    replaceMix(level, ver);
+  }, 80);
+}
+function replaceMix(level, ver, at=nativeAudio.currentTime, playing=!nativeAudio.paused) {
+  streamedLevel = level;
+  const root = '/media/' + song.id;
+  nativeAudio.src = root + (level ? '/mix/' + level + '.wav' : '/music.mp3');
+  nativeAudio.load();
+  nativeAudio.currentTime = at;
+  if (playing) nativeAudio.play().catch(e => {
+    if (ver === loadNo && e.name !== 'AbortError') $('resume').hidden = false;
+  });
+}
+nativeAudio.addEventListener('error', () => {
+  if (audio !== nativeAudio || !streamedLevel || !song) return;
+  replaceMix(0, loadNo);
+  setVocal(0);
+  notify(tr('Не получилось включить вокал. Минус продолжает играть.'));
+});
+nativeAudio.addEventListener('nabis-buffer-error', () => {
+  if ((audio.rolling || audio.liveMix) && song) $('resume').hidden = false;
+});
 function syncVocal() {
-  if (audio.paired) return;
+  if (audio.paired || !window.NaBisDesktop) return;
   if (!song?.vocal || !vocalLevel || audio.paused || audio.ended || audio.seeking ||
       vocalBuffering || audio.readyState < 2) {
     if (!voice.paused) pauseVocal();
@@ -929,7 +1042,7 @@ function syncVocal() {
   const rate = Math.abs(drift) > .018 ? 1 + clamp(drift * .6, -.035, .035) : 1;
   if (Math.abs(voice.playbackRate - rate) > .001) voice.playbackRate = rate;
   voice.volume = volume * vocalLevel;
-  voice.muted = audio.muted || volume === 0;
+  voice.muted = !vocalLevel || audio.muted || volume === 0;
 }
 function setVocal(value) {
   if (!song?.vocal || !Number.isFinite(value)) return;
@@ -940,6 +1053,7 @@ function setVocal(value) {
   slider($('vocal'), Math.round(vocalLevel * 100));
   $('vocalPercent').textContent = $('vocal').value + '%';
   if (audio.paired) audio.setVocal(vocalLevel);
+  else if (!window.NaBisDesktop) requestMix();
   else if (!vocalLevel) pauseVocal();
   else syncVocal();
   showHUD();
@@ -959,13 +1073,14 @@ function showHUD() {
   clearTimeout(hudTimer);
   if (active() && !audio.paused && $('shade').hidden) {
     hudTimer = setTimeout(() => {
+      if (window.NaBisSidebar?.keepVisible()) return;
       if (!audio.paused && $('shade').hidden) player.classList.add('quiet');
     }, 2700);
   }
 }
 function enterPlayer() {
-  window.NaBisListen?.close();
   player.hidden = false;
+  window.NaBisSidebar?.enter();
   backdropSky.select(song ? loadNo : null);
   resize();
   $('mini').hidden = true;
@@ -987,14 +1102,15 @@ function enterPlayer() {
     $('stop').hidden = true;
   } else $('stop').hidden = false;
 }
-function minimize() {
+function minimize(keepFullscreen = false) {
   if (display) return;
+  window.NaBisSidebar?.leave();
   player.hidden = true;
   $('mini').hidden = !song;
   document.body.classList.remove('playing');
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (keepFullscreen !== true && document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
-function stopSong() {
+function stopSong(keepStage = false) {
   window.Encore?.close();
   preparation = null;
   loadNo++;
@@ -1009,8 +1125,13 @@ function stopSong() {
   $('resume').hidden = true;
   film.hidden = true;
   player.classList.remove('hasClip');
+  window.NaBisLibrary?.markCurrent();
+  if (keepStage === true) return;
   if (display) enterPlayer();
-  else minimize();
+  else {
+    minimize();
+    window.NaBisLibrary?.restoreOrigin();
+  }
 }
 async function advance() {
   const result = await command('next');
@@ -1021,7 +1142,7 @@ async function advance() {
   else notify(tr('В очереди пока нет песен'));
 }
 async function choose(id, scene, transition) {
-  window.NaBisListen?.close();
+  if (!display && !data.tv) window.NaBisLibrary?.rememberOrigin();
   if (data.tv && !display) {
     if (song) stopSong();
     if (scene != null) window.Encore?.close(scene);
@@ -1032,11 +1153,11 @@ async function choose(id, scene, transition) {
   }
   if (scene == null && window.Encore) {
     preparation = null;
-    if (song) stopSong();
+    if (song) stopSong(!!window.NaBisLibrary || window.NaBisSidebar?.playing());
     connectDesktopSound();
     const track = byId[id] || {};
     scene = window.Encore.begin({
-      title: track.title, artist: track.artist, model: tr('Готовый минус'), ready: true,
+      title: track.title, artist: track.artist, model: window.NaBisLibrary ? '' : tr('Готовый минус'), ready: true,
       origin: transition?.origin, fadeSound: transition?.fadeSound,
       onMinimize: () => stopSong(), onCancel: () => stopSong(),
     });
@@ -1049,8 +1170,6 @@ async function choose(id, scene, transition) {
   }
 }
 async function playSong(id, scene) {
-  window.NaBisMusicSite?.close();
-  window.NaBisListen?.close();
   if (scene == null) {
     window.Encore?.close();
     preparation = null;
@@ -1062,14 +1181,51 @@ async function playSong(id, scene) {
   song = null;
   film.hidden = true;
   $('resume').hidden = true;
-  // Set the source while the user's gesture is still active, including on mobile Safari.
   const meta = api('track/' + id);
   connectDesktopSound();
-  const pairOnMac = window.NaBisMusicSite && window.NaBisDesktop?.loadPair && window.Encore;
-  if (!pairOnMac) audio.src = '/media/' + id + '/music.mp3';
-  // The desktop WebView permits delayed start. Other clients still need
-  // play() inside the original gesture to unlock audio.
-  const start = window.Encore ? null : audio.play().then(
+  const pairOnMac = macWindow && window.Encore && window.NaBisDesktop?.loadPair;
+  // Unlock the right backend before awaiting metadata. Instrumental songs
+  // and browsers without Web Audio keep streaming in the original gesture.
+  const browserPair = !window.Encore && !window.NaBisDesktop && window.NaBisPair &&
+    byId[id]?.vocal !== false && window.NaBisPair.browser();
+  const loadPair = pairOnMac || browserPair;
+  if (browserPair && nativeAudio.hasAttribute('src')) {
+    nativeAudio.removeAttribute('src');
+    nativeAudio.load();
+  }
+  function stream(track, local=true) {
+    if (track?.vocal && !window.Encore && !window.NaBisDesktop && window.NaBisPair?.live) {
+      if (local) {
+        const recover = (resume) => {
+          if (ver !== loadNo || audio !== device) return;
+          const at = device.currentTime, playing = resume || !device.paused;
+          device.dispose();
+          audio = nativeAudio;
+          stream(track, false);
+          if (!audio.paired) return replaceMix(Math.round(vocalLevel*100),ver,at,playing);
+          audio.setVocal(vocalLevel);
+          audio.currentTime = at;
+          if (playing) return audio.play().catch(() => {
+            if (ver === loadNo) $('resume').hidden = false;
+          });
+        };
+        const device = window.NaBisPair.device?.(id, track.duration, nativeAudio, recover) ||
+          window.NaBisPair.buffered?.(id, track.duration, nativeAudio, recover);
+        if (device) {audio=device;return;}
+      }
+      const flow = window.NaBisPair.live(id, track.duration, nativeAudio, client+'-'+ver, api, () => {
+        if (ver !== loadNo || audio !== flow) return;
+        const at = flow.currentTime, playing = !flow.paused;
+        flow.dispose();
+        audio = nativeAudio;
+        replaceMix(Math.round(vocalLevel * 100), ver, at, playing);
+      });
+      if (flow) { audio=flow; return; }
+    }
+    audio.src = '/media/' + id + '/music.mp3';
+  }
+  if (!loadPair) stream(window.Encore ? null : byId[id]);
+  const start = window.Encore || browserPair ? null : audio.play().then(
     () => true,
     () => false,
   );
@@ -1082,14 +1238,17 @@ async function playSong(id, scene) {
   }
   if (ver !== loadNo) return;
   if (scene != null && !window.Encore.active(scene)) return stopSong();
-  if (pairOnMac) {
+  if (loadPair) {
     let pair;
     if (track.vocal) {
       const controller = loadingPair = new AbortController();
+      const deadline = browserPair && setTimeout(()=>controller.abort(), 15000);
       try {
-        pair = await window.NaBisDesktop.loadPair(id, track.duration, nativeAudio, controller.signal);
+        pair = await loadPair(id, track.duration, nativeAudio, controller.signal);
       } catch {
-        controller.abort(); // Leave the existing media-element fallback available.
+        controller.abort();
+      } finally {
+        if (deadline) clearTimeout(deadline);
       }
       if (ver !== loadNo || (scene != null && !window.Encore.active(scene))) {
         pair?.dispose();
@@ -1098,21 +1257,27 @@ async function playSong(id, scene) {
       }
       loadingPair = null;
     }
-    if (pair) audio = pair;
-    else audio.src = '/media/' + id + '/music.mp3';
+    if (pair) {
+      audio = pair;
+      if (browserPair) {
+        // Mobile media elements may report volume=1 regardless of the UI.
+        audio.volume = volume;
+        audio.muted = volume === 0;
+      }
+    } else stream(track);
   }
   song = track;
   $('vocalControl').hidden = !song.vocal;
-  if (window.NaBisMusicSite) {
-    $('vocal').setAttribute('aria-label', audio.paired
+  if (macWindow || !window.Encore) {
+    $('vocal').setAttribute('aria-label', audio.paired || (!window.Encore && track.vocal)
       ? tr('Громкость вокала · синхронное воспроизведение') : tr('Громкость вокала'));
   }
   lineIndex = -1;
-  const shifts = (song.temporary ? temporaryShifts.get(id) : pref.get('shifts.' + id, [0, 0])) || [
-    0, 0,
-  ];
-  lyricsShift = shifts[0];
-  videoShift = shifts[1];
+  // Sidebar playback follows the prepared timeline even after an upgrade
+  // from a build which allowed per-song manual offsets.
+  const shifts = window.NaBisSidebar && !display ? null :
+    (song.temporary ? temporaryShifts.get(id) : pref.get('shifts.' + id, [0, 0]));
+  [lyricsShift, videoShift] = shifts || [0, 0];
   visual = false;
   $('now').textContent = song.title;
   $('by').textContent = song.artist;
@@ -1135,7 +1300,14 @@ async function playSong(id, scene) {
     showHUD();
     if (!await audio.play().then(() => true, () => false) && ver === loadNo) $('resume').hidden = false;
     if (ver !== loadNo) return;
-  } else showPlayer();
+  } else {
+    showPlayer();
+    if (browserPair) {
+      try { await audio.play(); }
+      catch { if (ver === loadNo) $('resume').hidden = false; }
+    }
+    if (ver !== loadNo) return;
+  }
   if (
     song.notes.length &&
     song.lines.length &&
@@ -1148,6 +1320,7 @@ async function playSong(id, scene) {
   if (start && !(await start) && ver === loadNo) $('resume').hidden = false;
 }
 function updatePlay() {
+  window.NaBisLibrary?.markCurrent();
   for (let k of ['play', 'miniPlay']) $(k).innerHTML = icon(audio.paused ? 'play' : 'pause');
   if (audio.paused) film.pause();
   showHUD();
@@ -1179,6 +1352,10 @@ function seek(seconds) {
   showHUD();
 }
 function setVolume(value) {
+  if (volume > 0 && value <= 0) {
+    previousVolume = volume;
+    pref.set('lastVolume',volume);
+  }
   volume = clamp(value, 0, 1);
   audio.volume = volume;
   audio.muted = volume === 0;
@@ -1188,7 +1365,7 @@ function setVolume(value) {
   $('mute').innerHTML = icon(volume ? 'sound' : 'mute');
 }
 function changeOffset(which, amount) {
-  if (!song) return;
+  if (!song || (window.NaBisSidebar && !display)) return;
   if (which === 'words')
     lyricsShift = amount === null ? 0 : clamp(Math.round((lyricsShift + amount) * 100) / 100, -60, 60);
   else
@@ -1207,6 +1384,7 @@ function backdrop() {
   clipSync = 0;
 }
 function settings(remote = false) {
+  if (!remote && window.NaBisSidebar) return;
   const adjust = (k, title) =>
     `<div><small>${title}</small><div class="sync"><button data-shift="${k}" data-by="-0.1">${tr('−0,1 с')}</button><strong id="${k}Shift"></strong><button data-shift="${k}" data-by="0.1">${tr('+0,1 с')}</button></div></div>`;
   const hasVideo = remote ? byId[data.tv?.id]?.clip : song?.video.length;
@@ -1219,7 +1397,7 @@ function settings(remote = false) {
  <div class="sync fine"><button data-shift="words" data-by="-0.02">${tr('−20 мс')}</button><small>${tr('Точная настройка')}</small><button data-shift="words" data-by="0.02">${tr('+20 мс')}</button></div>
  ${hasVideo ? adjust('video', tr('Клип')) : ''}
  <p>${tr('«+» покажет текст или кадры раньше. «−» задержит их.')}</p>
- ${!remote && song?.vocal && window.NaBisMusicSite
+ ${!remote && song?.vocal && macWindow
     ? '<small>' + (audio.paired ? tr('Вокал и минус синхронизированы по одним часам.') :
       tr('Вокал и минус воспроизводятся отдельно с коррекцией времени.')) + '</small>' : ''}
  <button id="resetShift">${tr('Сбросить сдвиг')}</button>
@@ -1296,6 +1474,7 @@ click('display', async () => {
   // Unlock audio from the click before receiving remote commands.
   if (audio.paired || loadingPair) stopSong();
   connectDesktopSound();
+  if (!window.NaBisDesktop) window.NaBisPair?.unlock();
   audio.muted = true;
   // One short, silent PCM buffer unlocks playback under the user's gesture.
   const pcm = new Uint8Array(44 + 800);
@@ -1320,7 +1499,9 @@ click('display', async () => {
     audio.muted = false;
     display = true;
     stopSong();
-    await poll();
+    // Replace the browser's idle timer so the first command uses TV cadence.
+    if (!flags.host) await pollLoop();
+    else await poll();
   } finally {
     URL.revokeObjectURL(silent);
     audio.muted = false;
@@ -1366,13 +1547,14 @@ audio.onended = guard(async () => {
 audio.onseeking = () => { clipSync = 0; pauseVocal(); };
 $('seek').oninput = (e) => seek((e.target.value / 1000) * (song?.duration || 0));
 $('volume').oninput = (e) => setVolume(e.target.value / 100);
-click('mute', () => setVolume(volume ? 0 : 0.85));
+click('mute', () => setVolume(volume ? 0 : previousVolume));
 click('repeat', () => seek(0));
 click('full', fullscreen);
 for (let k of ['play', 'miniPlay', 'resume']) click(k, toggle);
 for (let k of ['next', 'miniNext']) click(k, advance);
 for (let k of ['stop', 'miniStop']) click(k, stopSong);
-click('tune', () => settings());
+if (document.body.dataset.sidebar != null) $('tune').remove();
+else click('tune', () => settings());
 click('min', minimize);
 click('restore', enterPlayer);
 player.addEventListener('focusin', showHUD);
@@ -1395,7 +1577,7 @@ function renderLyricRow(element, row = []) {
   element.dir = 'auto';
   row.forEach(([original, , , reading], i) => {
     const word = document.createElement('span');
-    if (reading === undefined) {
+    if (reading == null) {
       word.textContent = word.dataset.word = original;
     } else {
       word.className = 'lyricPair';
@@ -1410,6 +1592,53 @@ function renderLyricRow(element, row = []) {
     element.append(word);
   });
   return Array.from(element.children);
+}
+// Map character boundaries to actual glyph widths once per visible word.
+// A kanji can cover several sounds and a Latin syllable several letters.
+function lyricStops(part, cuts, column) {
+  const chars = Array.from(part.dataset.word);
+  const offsets = [0];
+  for (const c of chars) offsets.push(offsets.at(-1) + c.length);
+  const width = part.getBoundingClientRect().width;
+  const range = width && document.createRange?.();
+  if (range) range.setStart(part.firstChild, 0);
+  function edge(index) {
+    if (!index) return 0;
+    if (index >= chars.length) return 1;
+    if (!range) return index / chars.length;
+    range.setEnd(part.firstChild, offsets[index]);
+    return Math.min(1, range.getBoundingClientRect().width / width);
+  }
+  return [0, ...cuts.map(cut => {
+    const pos = cut[column], left = Math.floor(pos);
+    const start = edge(left);
+    return pos === left ? start : start + (edge(left + 1) - start) * (pos - left);
+  })];
+}
+function paintWord(word, record, time) {
+  const [, start, end, , cuts] = record;
+  const fraction = (a, b) => Math.max(0, Math.min(1, (time - a) / Math.max(.001, b - a)));
+  let f = fraction(start, end);
+  if (word._f === f) return word._progress;
+  word._f = f;
+  if (cuts?.length) {
+    if (!word._stops) {
+      const parts = record[3] == null ? [word] : Array.from(word.children);
+      word._stops = parts.map((part, j) => ({part, edges: lyricStops(part, cuts, j+2)}));
+    }
+    let i = 0;
+    while (i+1 < cuts.length && time >= cuts[i][1]) i++;
+    const step = fraction(cuts[i][0], cuts[i][1]);
+    word._stops.forEach(({part, edges}, j) => {
+      const progress = edges[i] + step * (edges[i+1] - edges[i]);
+      part.style.setProperty('--rest', (100 - 100 * progress) + '%');
+      if (!j) f = progress;
+    });
+  } else {
+    word.style.setProperty('--rest', (100 - f * 100) + '%');
+  }
+  word._progress = f;
+  return f;
 }
 function layoutCue() {
   const current = $('current'), next = $('upcoming');
@@ -1462,7 +1691,7 @@ function drawCue(t) {
     lineIndex = 0;
     return;
   }
-  const rows = song.playback_lines || song.lines;
+  const rows = song.playback_lines || song.timed_lines || song.lines;
   $('cue').classList.toggle('parallel', !!song.playback_lines);
   let now = t + lyricsShift;
   if (!rows.length) {
@@ -1511,12 +1740,9 @@ function drawCue(t) {
   showCounter(end ? null : countIn(rows, idx, now));
   if (end) return;
   let pos = 0;
-  row.forEach(([w, start, end], i) => {
-    let frac = clamp((now - start) / Math.max(0.001, end - start), 0, 1);
-    if (spans[i]._f !== frac) {
-      spans[i].style.setProperty('--rest', 100 - 100 * frac + '%');
-      spans[i]._f = frac;
-    }
+  row.forEach((record, i) => {
+    const [, start, end] = record;
+    const frac = paintWord(spans[i], record, now);
     if (now >= start) {
       pos = widths[i][0] + frac * widths[i][1];
       if (now > end && row[i + 1]) {
@@ -1531,7 +1757,7 @@ function drawCue(t) {
 }
 function syncClip(t, ms) {
   if (!song?.video.length || visual || film.readyState < 1) {
-    film.hidden = true;
+    if (!film.hidden) film.hidden = true;
     player.classList.remove('hasClip');
     return;
   }
@@ -1583,10 +1809,16 @@ function frame(ms) {
 }
 function resize() {
   if (!active()) return;
-  backdropSky.resize(innerWidth, innerHeight);
-  lineIndex = -1;
+  if (window.NaBisSidebar) {
+    // The 16:10 scene is cropped entirely by the compositor. Allocate once
+    // at the existing pixel budget, even on a narrow window or a 1x display.
+    backdropSky.resize(1550, 1550 / 1.6);
+  } else {
+    backdropSky.resize(innerWidth, innerHeight);
+    lineIndex = -1;
+  }
 }
-window.addEventListener('resize', resize);
+if (document.body.dataset.sidebar == null) window.addEventListener('resize', resize);
 document.fonts?.ready.then(() => {
   lineIndex = -1;
 });
@@ -1601,7 +1833,8 @@ window.addEventListener('pagehide', () => {
 });
 window.addEventListener('keydown', (e) => {
   const k = e.key;
-  if (window.NaBisListen?.active() || document.body.classList.contains('encoreOpen')) return;
+  if (window.NaBisGuide?.active()) return;
+  if (document.body.classList.contains('encoreOpen')) return;
   if (!$('shade').hidden) {
     if (k === 'Escape') {
       e.preventDefault();
@@ -1621,6 +1854,7 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
+  if (window.NaBisSidebar?.key(e)) return;
   if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range') return;
   if (e.target === $('vocal') && k.startsWith('Arrow')) return;
   if (active()) showHUD();
@@ -1675,15 +1909,16 @@ async function init() {
     document.getElementById('startupCover')?.remove();
     window.NaBisDesk?.revealDesk();
   }
-  if (window.NaBisMusicSite) offerMusicSite();
-  async function loop() {
-    await poll();
-    setTimeout(
-      loop,
-      preparation ? 390 : display ? 420 : data.tv ? 780 : data.jobs.some((x) => x.state === 'working') ? 1000 : 1850,
-    );
-  }
-  loop();
+  pollLoop();
+}
+let pollTimer;
+async function pollLoop() {
+  const waited = await poll(true);
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = setTimeout(
+    pollLoop,
+    preparation ? 390 : display ? (waited ? 0 : 420) : data.tv ? 780 : data.jobs.some((x) => x.state === 'working') ? 1000 : 1850,
+  );
 }
 // Bind the static controls once, including all cloned desktop captions.
 // Dynamic rows are translated by their renderers.

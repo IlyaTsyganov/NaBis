@@ -83,4 +83,20 @@ still.select(null);
 still.paint(12,'light');
 assert.ok(fallback.hidden);
 assert.equal(Object.keys(fallback.colors).length,3);
+// The Mac live resize margin must not become part of the drawing buffer.
+for (const sidebar of [true,false]) {
+  const handlers={}, sizes=[];
+  const env={document:{body:{dataset:sidebar?{sidebar:''}:{}}},
+    window:{NaBisSidebar:sidebar, addEventListener:(name,fn)=>handlers[name]=fn},
+    backdropSky:{resize:(...args)=>sizes.push(args)}, active:()=>true,
+    innerWidth:1180,innerHeight:755,lineIndex:0};
+  vm.runInNewContext(main.slice(main.indexOf('function resize()'),main.indexOf('document.fonts?.ready',main.indexOf('function resize()'))),env);
+  env.resize();
+  for (const width of [776,1070,960,680,1180]) {
+    env.innerWidth=width; handlers.resize?.();
+  }
+  assert.equal(sizes.length,sidebar?1:6);
+  if(sidebar) assert.equal(sizes[0][0]/sizes[0][1],1.6);
+  else assert.deepEqual(sizes.at(-1),[1180,755]);
+}
 console.log('Stage palettes, simulated 120 Hz, pause, clip, reduced motion and WebGL fallback OK');

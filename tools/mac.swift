@@ -1,169 +1,14 @@
 import AppKit
 import WebKit
 
+private let sidebar = Bundle.main.bundleIdentifier == "io.github.ilyatsyganov.nabis.sidebar"
+private let product = sidebar ? "NaBis Sidebar" : "NaBis"
+private let port = sidebar ? 8766 : 8765
+
 // Mirror the web preference so the startup screen and menus are localized
 // before the local page has loaded.
 private func localized(_ ru: String, _ en: String) -> String {
     UserDefaults.standard.string(forKey: "uiLanguage") == "en" ? en : ru
-}
-
-// The official site owns its session. It has no access to the local UI bridge.
-enum MusicRoute {
-    static let home = URL(string: "https://music.youtube.com/")!
-    static let login = URL(string: "https://accounts.google.com/ServiceLogin?service=youtube&hl=ru&continue=https%3A%2F%2Fmusic.youtube.com%2F")!
-    static let hosts: Set<String> = [
-        "music.youtube.com", "www.youtube.com", "youtube.com", "accounts.youtube.com",
-        "accounts.google.com", "myaccount.google.com", "consent.youtube.com", "consent.google.com"
-    ]
-
-    static func destination(_ command: String) -> URL? {
-        if command == "music:login" { return login }
-        if command == "music:home" { return home }
-        let prefix = "music:track:"
-        guard command.hasPrefix(prefix) else { return nil }
-        let id = String(command.dropFirst(prefix.count))
-        guard id.utf8.count == 11, id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
-            else { return nil }
-        return URL(string: "https://music.youtube.com/watch?v=" + id)
-    }
-
-    static func allows(_ url: URL?) -> Bool {
-        guard let url, url.scheme == "https", url.user == nil, url.password == nil,
-              url.port == nil || url.port == 443, let host = url.host else { return false }
-        return hosts.contains(host.lowercased())
-    }
-}
-
-@MainActor
-final class MusicSite: NSObject, WKNavigationDelegate, NSWindowDelegate {
-    private lazy var store = WKWebsiteDataStore(forIdentifier: UUID(uuidString:"4165862C-7BC0-42D1-928F-21F0C67929DC")!)
-    private var window: NSWindow?
-    private var browser: WKWebView?
-    private weak var toolbar: NSStackView?
-
-    func updateLanguage() {
-        for case let button as NSButton in toolbar?.arrangedSubviews ?? [] {
-            switch button.action {
-            case #selector(back): button.title = localized("Назад", "Back")
-            case #selector(reload): button.title = localized("Обновить", "Reload")
-            case #selector(login): button.title = localized("Войти в YouTube", "Sign in to YouTube")
-            default: break
-            }
-        }
-    }
-
-    private var destination = MusicRoute.home
-
-    func open(_ url: URL) {
-        guard MusicRoute.allows(url) else { return }
-        if window == nil { createWindow() }
-        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
-        window?.makeKeyAndOrderFront(nil)
-        destination = url
-        pause()
-        window?.title = localized("YouTube Music · Загрузка…", "YouTube Music · Loading…")
-        browser?.load(URLRequest(url: url))
-    }
-
-    private func createWindow() {
-        let w = NSWindow(contentRect: NSRect(x:0, y:0, width:1020, height:680),
-            styleMask:[.titled,.closable,.resizable,.miniaturizable], backing:.buffered, defer:false)
-        w.minSize = NSSize(width:680, height:460)
-        w.isReleasedWhenClosed = false
-        w.delegate = self
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = store
-        config.mediaTypesRequiringUserActionForPlayback = .all
-        config.preferences.isElementFullscreenEnabled = true
-        let view = WKWebView(frame:.zero, configuration:config)
-        view.navigationDelegate = self
-        let bar = NSStackView(views:[
-            NSButton(title:localized("Назад", "Back"), target:self, action:#selector(back)),
-            NSButton(title:localized("Обновить", "Reload"), target:self, action:#selector(reload)),
-            NSButton(title:"YouTube Music", target:self, action:#selector(home)),
-            NSButton(title:localized("Войти в YouTube", "Sign in to YouTube"), target:self, action:#selector(login))
-        ])
-        toolbar = bar
-        let root = w.contentView!
-        for item in [bar, view] as [NSView] {
-            item.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(item)
-        }
-        NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo:root.leadingAnchor, constant:12),
-            bar.topAnchor.constraint(equalTo:root.topAnchor, constant:8),
-            view.topAnchor.constraint(equalTo:bar.bottomAnchor, constant:8),
-            view.leadingAnchor.constraint(equalTo:root.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo:root.trailingAnchor),
-            view.bottomAnchor.constraint(equalTo:root.bottomAnchor)
-        ])
-        w.center()
-        window = w
-        browser = view
-    }
-
-    @objc private func home() { open(MusicRoute.home) }
-    @objc private func login() { open(MusicRoute.login) }
-    @objc private func back() { if browser?.canGoBack == true { browser?.goBack() } }
-    @objc private func reload() {
-        if browser?.url == nil { open(destination) } else { browser?.reload() }
-    }
-    func pause() { browser?.pauseAllMediaPlayback() }
-    func close() { window?.close() }
-    func windowDidMiniaturize(_ note: Notification) { pause() }
-    func windowWillClose(_ note: Notification) {
-        pause()
-        browser?.stopLoading()
-        browser?.navigationDelegate = nil
-        browser?.removeFromSuperview()
-        browser = nil
-        window = nil
-        destination = MusicRoute.home
-    }
-
-    func webView(_ view:WKWebView, decidePolicyFor action:WKNavigationAction,
-                 decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
-        guard let url = action.request.url, !action.shouldPerformDownload else {
-            decisionHandler(.cancel)
-            return
-        }
-        if action.targetFrame?.isMainFrame == false {
-            decisionHandler(url.scheme == "https" || url.absoluteString == "about:blank" ? .allow : .cancel)
-            return
-        }
-        guard MusicRoute.allows(url) else {
-            decisionHandler(.cancel)
-            if action.navigationType == .linkActivated { window?.title = localized("Ссылка вне YouTube и Google", "Link outside YouTube and Google") }
-            return
-        }
-        if action.targetFrame == nil {
-            decisionHandler(.cancel)
-            if action.navigationType == .linkActivated { view.load(action.request) }
-            return
-        }
-        decisionHandler(.allow)
-    }
-    func webView(_ view:WKWebView, decidePolicyFor response:WKNavigationResponse,
-                 decisionHandler:@escaping(WKNavigationResponsePolicy)->Void) {
-        let allowed = !response.isForMainFrame || MusicRoute.allows(response.response.url)
-        decisionHandler(allowed && response.canShowMIMEType ? .allow : .cancel)
-    }
-    func webView(_ view:WKWebView, didCommit navigation:WKNavigation!) {
-        window?.title = "YouTube Music · " + (view.url?.host ?? "")
-    }
-    private func failed(_ error: Error) {
-        if (error as NSError).code == NSURLErrorCancelled { return }
-        window?.title = localized("Нет соединения с YouTube или Google · Нажми «Обновить»", "Can’t connect to YouTube or Google · Click Reload")
-    }
-    func webView(_ view:WKWebView, didFailProvisionalNavigation navigation:WKNavigation!, withError error:Error) {
-        failed(error)
-    }
-    func webView(_ view:WKWebView, didFail navigation:WKNavigation!, withError error:Error) {
-        failed(error)
-    }
-    func webViewWebContentProcessDidTerminate(_ view:WKWebView) {
-        window?.title = localized("Страница закрылась · Нажми «Обновить»", "Page closed · Click Reload")
-    }
 }
 
 // Some input sources deliver the whole drag back to the view, without the
@@ -232,6 +77,25 @@ final class CaptionDragArea: NSView {
 // WebKit reapplies the system background during layout and live resize.
 // Keep the backing layer in sync even before the next page frame arrives.
 final class StageWebView: WKWebView {
+    // Keep a strip of already painted page outside the native clip while
+    // dragging. AppKit can expose it before the next WebKit frame arrives.
+    // Let the page lay out its controls inside the visible rectangle.
+    // WebKit's obscuredContentInsets would also crop the extra artwork.
+    private(set) var hasResizeMargin = false
+    func resizeMargin(_ value: CGFloat) {
+        guard let host = superview, hasResizeMargin != (value > 0) else { return }
+        hasResizeMargin = value > 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frame = NSRect(x:0, y:host.isFlipped ? 0 : -value,
+                       width:host.bounds.width + value, height:host.bounds.height + value)
+        CATransaction.commit()
+        evaluateJavaScript("""
+            document.documentElement.style.setProperty('--resize-margin','\(value)px');
+            document.documentElement.classList.toggle('liveResize',\(value > 0 ? "true" : "false"))
+            """)
+    }
+
     var paper: NSColor? {
         didSet {
             underPageBackgroundColor = paper
@@ -259,24 +123,25 @@ final class StageWebView: WKWebView {
 }
 
 final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, WKScriptMessageHandler {
-    private let musicSite = MusicSite()
     let task = Process(), input = Pipe(), output = Pipe()
     var window: NSWindow!
     var web: StageWebView!
     var ending = false, started = false, loaded = false, installing = false
+    private var sidebarVisible = false
+    private var escapeMonitor: Any?
     let installStatus = NSTextField(labelWithString: "")
     let indicator = NSProgressIndicator()
     let launchTime = ProcessInfo.processInfo.systemUptime
     var serverMS = 0, pageMS = 0
     var elapsedMS: Int { Int((ProcessInfo.processInfo.systemUptime - launchTime) * 1000) }
     let test = CommandLine.arguments.contains("--self-test")
-    let address = URL(string: "http://127.0.0.1:8765/")!
+    let address = URL(string: "http://127.0.0.1:\(port)/")!
 
     func applicationDidFinishLaunching(_ note: Notification) {
         installMenu()
         window = NSWindow(contentRect: NSRect(x:0,y:0,width:1180,height:755),
             styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
-        window.title = localized("На бис", "NaBis")
+        window.title = sidebar ? product : localized("На бис", "NaBis")
         window.minSize = NSSize(width:680,height:540)
         window.isMovable = true
         window.delegate = self
@@ -292,12 +157,29 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         if test { config.websiteDataStore = .nonPersistent() }
         config.preferences.isElementFullscreenEnabled = true
         web = StageWebView(frame:window.contentView!.bounds,configuration:config)
+        if sidebar {
+            // In element fullscreen WebKit consumes Esc before the page sees it.
+            // Only take the unmodified key while the stage has an open panel.
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard event.keyCode == 53,
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                      let self, self.sidebarVisible, self.localPage(self.web.url),
+                      self.web.fullscreenState != .notInFullscreen || self.window.styleMask.contains(.fullScreen),
+                      self.window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
+                if !event.isARepeat { self.web.evaluateJavaScript("window.NaBisSidebar?.nativeEscape()") }
+                return nil
+            }
+        }
         web.uiDelegate = self
         web.navigationDelegate = self
         web.paper = window.backgroundColor
         web.autoresizingMask = [.width, .height]
         let content = window.contentView!
         content.wantsLayer = true
+        if sidebar {
+            content.clipsToBounds = true
+            window.preservesContentDuringLiveResize = false
+        }
         content.layer?.backgroundColor = window.backgroundColor.cgColor
         content.addSubview(web)
         let strip = CaptionDragArea()
@@ -332,6 +214,16 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         task.currentDirectoryURL = root.appendingPathComponent("app")
         task.arguments = ["-E","-s","-B","-X","utf8","server.py","--desktop","--no-browser"]
         var env = ProcessInfo.processInfo.environment
+        if sidebar {
+            // Keep the preview independent even when launched next to the normal app.
+            let folder = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support").appendingPathComponent(product)
+            let home = test ? (env["NABIS_HOME"] ?? folder.path) : folder.path
+            env["NABIS_HOME"] = home
+            env["NABIS_MODELS"] = home + "/models"
+            env["NABIS_SIDEBAR"] = "1"
+            task.arguments?.append(contentsOf: ["--port", String(port)])
+        }
         let setup = root.appendingPathComponent("setup/tools/mac_setup.py")
         if FileManager.default.fileExists(atPath: setup.path) {
             installing = true
@@ -406,13 +298,16 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
             let language = String(command.suffix(2))
             if language != UserDefaults.standard.string(forKey: "uiLanguage") {
                 UserDefaults.standard.set(language, forKey: "uiLanguage")
-                window.title = localized("На бис", "NaBis")
+                window.title = sidebar ? product : localized("На бис", "NaBis")
                 installMenu()
-                musicSite.updateLanguage()
             }
             return
         }
         if command == "state" { syncWindow(); return }
+        if sidebar && (command == "sidebar:open" || command == "sidebar:closed") {
+            sidebarVisible = command == "sidebar:open"
+            return
+        }
         if command == "theme:light" || command == "theme:dark" {
             let light = command == "theme:light"
             let paper = light ? NSColor(srgbRed:249/255,green:246/255,blue:240/255,alpha:1)
@@ -425,12 +320,15 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
             CATransaction.commit()
             return
         }
-        guard !ending, !test else { return }
-        if command == "music:close" { musicSite.close() }
-        else if let url = MusicRoute.destination(command) { musicSite.open(url) }
     }
-    func windowWillClose(_ note: Notification) { musicSite.close() }
-    func applicationDidHide(_ note: Notification) { musicSite.pause() }
+    func windowWillStartLiveResize(_ note: Notification) {
+        if sidebar, web.fullscreenState == .notInFullscreen, !window.styleMask.contains(.fullScreen) {
+            web.resizeMargin(96)
+        }
+    }
+    func windowDidEndLiveResize(_ note: Notification) {
+        if sidebar { web.resizeMargin(0) }
+    }
     func windowDidEnterFullScreen(_ note: Notification) { syncWindow() }
     func windowDidExitFullScreen(_ note: Notification) { syncWindow() }
     func syncWindow() {
@@ -489,8 +387,17 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
             (root.classList.contains('native-fullscreen') || one('#windowBar').offsetHeight===\(Int(CaptionDragArea.height))) &&
             !one('main footer .shortcuts').getClientRects().length &&
             document.scrollingElement.scrollWidth<=innerWidth+1 &&
-            window.NaBisDesktop && window.NaBisListen && window.NaBisSky && one('#deskNav') && one('#themePicker') &&
-            one('#source option') && one('#modelChoice option[value=kim]') &&
+            typeof window.NaBisDesktop?.loadPair==='function' && window.NaBisSky && one('#deskNav') && one('#themePicker') &&
+            (!\(sidebar ? "true" : "false") || (window.NaBisSidebar && window.NaBisLibrary && !window.NaBisSidebar.open() &&
+              window.NaBisFinder && one('#onlineHeading #source') && one('#savedHits') && one('#tempHits') &&
+              one('#songActions') && one('#emptyQueue') && one('#sideFilter') && one('#display')?.hidden &&
+              one('header #deskNav [data-view=mine]') && one('header #deskTasks') &&
+              one('main #preferences')?.hidden && !one('#prefsBack') && one('#compactTip')?.hidden &&
+              window.NaBisGuide && !window.NaBisGuide.active() && one('#guideFlight #guideLine') &&
+              typeof createGuideEffect==='function' && one('#guideFX')?.hidden && one('#guideGreeting')?.hidden &&
+              !one('#sideSwitch') && !one('#tune') && one('#sideJobs #working') && !one('main #working'))) &&
+            one('#source option') && (\(sidebar ? "true" : "false") ?
+              !one('#modelChoice') : one('#modelChoice option[value=kim]')) &&
             one('#countArc') && one('#songProgress') && !one('#wordLine') &&
             document.scrollingElement.scrollHeight<=innerHeight+1 &&
             getComputedStyle(one('#library')).overflowY==='auto' &&
@@ -508,7 +415,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
                 if !self.test {
                     // Local warmup measurements only. Never record titles, URLs or library data.
                     if let root = FileManager.default.urls(for:.applicationSupportDirectory, in:.userDomainMask).first {
-                        let folder = root.appendingPathComponent("NaBis", isDirectory:true)
+                        let folder = root.appendingPathComponent(product, isDirectory:true)
                         try? FileManager.default.createDirectory(at:folder, withIntermediateDirectories:true)
                         try? Data(report.utf8).write(to:folder.appendingPathComponent("startup.json"), options:.atomic)
                     }
@@ -539,10 +446,84 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         }
         NSApp.terminate(nil)
     }
+    // Both the red close button and Cmd-Q must go through the same gate,
+    // while the window and the worker are still alive.
+    private var checkingQuit = false
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sidebar, started, !test, !ending, task.isRunning else { return true }
+        if !checkingQuit { NSApp.terminate(self) }
+        return false
+    }
+
+    private struct Session: Decodable { let ids: [String]; let busy: Bool }
+    private func session(_ saving: [String]? = nil) async throws -> Session {
+        var request = URLRequest(url:address.appendingPathComponent("api/control"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = saving == nil ? 6 : 180
+        request.setValue("1", forHTTPHeaderField:"X-Nabis")
+        request.setValue("application/json", forHTTPHeaderField:"Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject:[
+            "op":saving == nil ? "session" : "save_session", "ids":saving ?? []
+        ] as [String:Any])
+        let (data, response) = try await URLSession.shared.data(for:request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        return try JSONDecoder().decode(Session.self, from:data)
+    }
+    @MainActor private func confirmQuit() async -> Bool {
+        do {
+            var state = try await session()
+            while !state.ids.isEmpty || state.busy {
+                let canSave = !state.ids.isEmpty
+                let alert = NSAlert()
+                alert.messageText = canSave
+                    ? localized("Несохранённых песен — ", "Unsaved songs — ") + String(state.ids.count)
+                    : localized("Подготовка ещё идёт", "Preparation is still running")
+                alert.informativeText = [
+                    canSave ? localized("При выходе временные песни будут удалены.", "Temporary songs will be deleted when you quit.") : "",
+                    state.busy ? localized("Незавершённые задания будут прерваны.", "Unfinished jobs will stop.") : ""
+                ].joined(separator:" ").trimmingCharacters(in:.whitespaces)
+                if canSave {
+                    alert.addButton(withTitle:localized("Сохранить все", "Save all"))
+                }
+                let cancel = alert.addButton(withTitle:localized("Отмена", "Cancel"))
+                if canSave { cancel.keyEquivalent = "\u{1b}" }
+                let quit = alert.addButton(withTitle:canSave
+                    ? localized("Выйти без сохранения", "Quit without saving")
+                    : localized("Прервать и выйти", "Stop and quit"))
+                quit.hasDestructiveAction = true
+                let result = alert.runModal()
+                if result == (canSave ? .alertThirdButtonReturn : .alertSecondButtonReturn) { return true }
+                guard canSave, result == .alertFirstButtonReturn else { return false }
+                state = try await session(state.ids)
+            }
+            return true
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = localized("Не удалось проверить сохранение песен", "Couldn’t verify saved songs")
+            alert.informativeText = localized("При выходе временные песни могут быть потеряны. Проверь «Мои песни» и свободное место.", "Unsaved songs may be lost. Check My songs and available storage.")
+            alert.addButton(withTitle:localized("Остаться", "Stay"))
+            alert.addButton(withTitle:localized("Выйти без сохранения", "Quit without saving")).hasDestructiveAction = true
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard sidebar, !ending, started, task.isRunning, !test else { return .terminateNow }
+        if !checkingQuit {
+            checkingQuit = true
+            Task { @MainActor in
+                let allowed = await self.confirmQuit()
+                self.checkingQuit = false
+                sender.reply(toApplicationShouldTerminate:allowed)
+            }
+        }
+        return .terminateLater
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ note: Notification) {
         ending = true
-        musicSite.close()
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
         web.configuration.userContentController.removeScriptMessageHandler(forName:"nabisWindow")
         input.fileHandleForWriting.closeFile()
         if installing && task.isRunning { task.terminate() }

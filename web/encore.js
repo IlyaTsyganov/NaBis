@@ -168,7 +168,7 @@ window.Encore = (() => {
   let session = null, serial = 0;
   function progress(percent, message, id) {
     const s = session;
-    if (!s || (id != null && id !== s.id) || s.releasing) return;
+    if (!s || (id != null && id !== s.id) || s.releasing || s.failed) return;
     const value = Math.min(100, Math.max(0, Math.round(Number(percent) || 0)));
     if (s.value !== value) {
       s.value = value;
@@ -222,6 +222,7 @@ window.Encore = (() => {
     get('small').textContent = model || '';
     progress(0, tr('Готовим сцену'));
     const leave = callback => {
+      if (s.failed) return s.back();
       if (s !== session || (s.releasing && !s.compact) || !callback) return;
       close(s.id);
       callback();
@@ -444,7 +445,7 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     s.clock=EncoreTurn.createClock();
     s.fadeSound=info.fadeSound ?? window.EncoreSound?.ambience();
     const tick=()=>{
-      if(s!==session)return;
+      if(s!==session || s.failed)return;
       update(s,s.clock.step(time()));
       if(s===session && !reduced.matches)s.raf=requestAnimationFrame(tick);
     };
@@ -456,6 +457,56 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     return s;
   }
   function begin(info={}){return create(info).id}
+  // Keep the open dialog, its backdrop and focus boundary. Freeze the
+  // expensive scene immediately, even when the error arrives mid-flight.
+  function fail(id,job,onReturn,onRetry) {
+    const s=session;
+    if (!s || s.id!==id || s.releasing || s.failed) return false;
+    s.failed=true;
+    cancelAnimationFrame(s.raf);
+    s.fadeSound?.(0,.22);
+    s.fadeSound=null;
+    s.sheet.inert=true;
+    s.sheet.style.clipPath='';
+    s.bg.style.opacity='1';
+    const card=document.createElement('section');
+    card.className='failureCard';
+    card.innerHTML='<small></small>'+window.NaBisLibrary.failure(job,'stage')+
+      '<p class="retryError" role="status" hidden></p>';
+    card.querySelector('small').textContent=[job.title,job.artist].filter(Boolean).join(' · ');
+    if (flags.host && job.diagnostic) addDiagnostic(card.querySelector('.failureDetails'),job.diagnostic);
+    const retry=card.querySelector('[data-act=retry]'), back=card.querySelector('.failureReturn');
+    s.layer.append(card);
+    s.layer.classList.add('prepFailed');
+    s.layer.setAttribute('aria-label',card.querySelector('h2').textContent);
+    s.back=async () => {
+      if (s!==session || s.returning) return;
+      s.returning=true;
+      if (!reduced.matches && s.layer.animate && !document.hidden)
+        await s.layer.animate([{opacity:1},{opacity:0}],{duration:170,fill:'forwards'}).finished.catch(()=>{});
+      if (s!==session) return;
+      close(s.id);
+      onReturn();
+    };
+    back.onclick=s.back;
+    if (retry) retry.onclick=async () => {
+      if (s!==session || s.returning || retry.disabled) return;
+      const error=card.querySelector('.retryError');
+      error.hidden=true;
+      retry.disabled=true;
+      retry.textContent=tr('Подготовка…');
+      try { await onRetry(); }
+      catch (e) {
+        error.hidden=false;
+        error.textContent=e.message;
+      } finally {
+        retry.textContent=tr('Попробовать ещё раз');
+        retry.disabled=false;
+      }
+    };
+    (retry || back).focus({preventScroll:true});
+    return true;
+  }
   function reveal(id,onCovered){
     if(id!=null&&session?.id!==id)return Promise.resolve(false);
     if(!session){onCovered?.();return Promise.resolve(true)}
@@ -490,5 +541,5 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     warmup.fonts=faces.length;
     Object.assign(warmup,status);return warmup;
   });
-  return {begin,progress,reveal,close,ready,warmup,active:id=>session?.id===id};
+  return {begin,progress,reveal,close,fail,ready,warmup,active:id=>session?.id===id && !session?.returning};
 })();

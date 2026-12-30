@@ -28,7 +28,9 @@ class AudioContext {
 const env = {window:{},document:{getElementById(){},documentElement:{classList:{add(){}}}},
   AudioContext, AudioWorkletNode:Node, Event,
   fetch:async url => { reads.push(url); return {ok:true,arrayBuffer:async()=>url}; }};
-vm.runInNewContext(fs.readFileSync(require.resolve('../web/desktop.js'),'utf8'), env);
+vm.createContext(env);
+for (const name of ['pair','desktop'])
+  vm.runInContext(fs.readFileSync(require.resolve('../web/'+name+'.js'),'utf8'), env);
 const desktop = env.window.NaBisDesktop;
 const native = Object.assign(new Node(),{volume:.8, muted:false, dispatchEvent:e=>events.push(e.type)});
 (async()=>{
@@ -116,3 +118,195 @@ const native = Object.assign(new Node(),{volume:.8, muted:false, dispatchEvent:e
   assert.equal(await desktop.loadPair('oversize',721,native,{}),null);
   console.log('Mac paired stems: common starts, voice changes, mute, seek, resume, end, cancellation and memory limit OK');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+// In an HTTP client there is no desktop audio graph or worklet. Exercise
+// the browser clock, including output latency, jitter and a backward seek.
+async function browserClock() {
+  let ms=1000, issued=0, ctx, latency=.028;
+  const browserEnv = {
+    window:{}, navigator:{maxTouchPoints:5}, performance:{now:()=>ms},
+    setTimeout,clearTimeout,Event, fetch:async()=>{++issued;return {ok:true,arrayBuffer:async()=>null};},
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../web/pair.js'),'utf8'),browserEnv);
+  const api=browserEnv.window.NaBisPair;
+  assert.equal(api.browser(),null);
+  const nodes=[];
+  browserEnv.window.AudioContext=class extends AudioContext {
+    constructor(){super();ctx=this;}
+    createBufferSource(){const node=new Node();nodes.push(node);return node;}
+    getOutputTimestamp(){return {performanceTime:ms-3,contextTime:this.currentTime-latency-.003};}
+  };
+  const loader=api.browser();
+  assert.equal(await loader('long',720,native,{}),null);
+  assert.equal(issued,0,'a handheld must not download a pair beyond its decoded memory budget');
+  const el={volume:1,muted:false,dispatchEvent(){}};
+  const pair=await loader('track',220,el,{});
+  await pair.play();
+  assert.equal(issued,2);
+  assert.deepEqual(nodes[0].started,nodes[1].started);
+  assert.equal(pair.currentTime,0);
+  const origin=nodes[0].started[0];
+  let prev=0;
+  for(let i=1;i<=240;i++){
+    ms+=1000/120;
+    ctx.currentTime=origin+latency+i/120;
+    if(i===40)pair.setVocal(1);
+    if(i===125)pair.setVocal(0);
+    const current=pair.currentTime;
+    assert.ok(current>prev && Math.abs(current-i/120)<1e-8);
+    prev=current;
+  }
+  assert.equal(nodes.length,2);
+  latency+=.015;
+  assert.equal(pair.currentTime,prev,'a late device stamp must not reverse the lyric fill');
+  pair.currentTime=.5;
+  assert.equal(pair.currentTime,.5);
+  assert.deepEqual(nodes[2].started,nodes[3].started);
+  ctx.currentTime=nodes[2].started[0]+1;
+  pair.pause();
+  assert.equal(pair.currentTime,1.5);
+  ctx.currentTime+=.25;
+  assert.equal(pair.currentTime,1.5);
+  ctx.getOutputTimestamp=undefined;
+  await pair.play();
+  ctx.currentTime=nodes[4].started[0]+1;
+  assert.equal(pair.currentTime,2.5);
+  pair.dispose();
+  assert(nodes[4].stopped && nodes[5].stopped);
+  console.log('LAN pair: timestamp, simulated 120 Hz, jitter, transport and mobile memory guard OK');
+}
+browserClock().catch(e=>{console.error(e);process.exitCode=1;});
+
+// A constrained browser receives a single buffer with four channels. Delay
+// the second request beyond the end of the first, seek while loading, and
+// check that stale blocks cannot move the lyrics or play over the new song.
+async function windowClock(){
+  const nodes=[], requests=[], events=[];
+  let ctx, unblock;
+  const env = {
+    window:{AudioContext:class extends AudioContext {
+      constructor(){super();ctx=this;}
+      createChannelSplitter(){return new Node();}
+      createChannelMerger(){return new Node();}
+      createBufferSource(){const node=new Node();nodes.push(node);return node;}
+      createBuffer(count,size,rate){
+        assert.equal(count,4);
+        assert.equal(rate,44100);
+        const channels=Array.from({length:count},()=>new Float32Array(size));
+        return {channels,getChannelData:i=>channels[i]};
+      }
+    }},
+    AbortController, Event, setTimeout, clearTimeout, navigator:{deviceMemory:1},
+    fetch:async (url,{signal})=>{
+      const index=Number(url.split('/').pop());
+      requests.push({index,signal});
+      if (index===1) await new Promise(resolve=>{unblock=resolve;});
+      const n = Math.round(Math.min(3,14.25-index*3)*44100);
+      const data = new Int16Array(4*n);
+      for(let ch=0;ch<4;ch++)data[ch*n]=(ch+1)*1024;
+      return {ok:true,arrayBuffer:async()=>data.buffer};
+    },
+  };
+  const drain=()=>new Promise(resolve=>setImmediate(resolve));
+  vm.runInNewContext(fs.readFileSync(require.resolve('../web/pair.js'),'utf8'),env);
+  const api=env.window.NaBisPair;
+  const player=await api.browser()('x',14.25,{volume:1,muted:false,dispatchEvent:e=>events.push(e.type)},new AbortController().signal);
+  assert(player.rolling);
+  await player.play();
+  assert.equal(nodes.length,1);
+  assert.deepEqual(nodes[0].buffer.channels.map(x=>x[0]),[1/32,2/32,3/32,4/32]);
+  player.setVocal(.65);
+  ctx.currentTime += 5;
+  nodes[0].onended();
+  assert.equal(player.currentTime,3,'no audio, no lyric progress');
+  unblock();
+  await drain();
+  assert.equal(player.currentTime,3);
+  assert.deepEqual(requests.map(r=>r.index),[0,1,2,3]);
+  assert.equal(nodes[2].started[0],nodes[1].started[0]+3);
+  ctx.currentTime=nodes[1].started[0]+.5;
+  assert.equal(player.currentTime,3.5);
+  player.currentTime=0;
+  const aborted=requests.at(-1);
+  player.currentTime=12.5;
+  assert(aborted.signal.aborted);
+  await drain();
+  assert.equal(nodes.at(-1).started[1],.5);
+  assert.equal(nodes.length,5);
+  ctx.currentTime=nodes.at(-1).started[0]+.25;
+  player.pause();
+  assert.equal(player.currentTime,12.75);
+  await player.play();
+  assert.equal(nodes.at(-1).started[1],.75);
+  nodes.at(-1).onended();
+  assert(player.ended && player.paused && player.currentTime===14.25);
+  assert.equal(events.at(-1),'ended');
+  player.dispose();
+  console.log('Small buffer: four channels, bounded prefetch, starvation, cancellation, pause and end OK');
+}
+windowClock().catch(error=>{console.error(error);process.exitCode=1;});
+
+// A legacy HTML audio decoder must stay open across live gain changes.
+async function liveClock(){
+  let ms=0, timer=0, failed=0;
+  const timers = new Map(), posts=[], loads=[];
+  const env = {
+    window:{}, performance:{now:()=>ms},
+    setTimeout(fn){timers.set(++timer,fn);return timer;},
+    clearTimeout(id){timers.delete(id);},
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../web/pair.js'),'utf8'),env);
+  const el=Object.assign(new EventTarget(), {
+    volume:.8, currentTime:0, paused:true, readyState:4,
+    load(){loads.push(this.src);this.paused=true;this.currentTime=0;},
+    async play(){this.paused=false;this.dispatchEvent(new Event('playing'));},
+    pause(){this.paused=true;this.dispatchEvent(new Event('pause'));},
+    removeAttribute(){this.src='';},
+  });
+  const api=async(key,payload)=>{posts.push([key,payload]);return {active:true};};
+  const player=env.window.NaBisPair.live('track',100,el,'test',api,()=>{++failed;});
+  await player.play();
+  assert.equal(timers.size,1,'observe initial decoder progress');
+  el.currentTime+=.06;
+  const [probe,check]=timers.entries().next().value;
+  timers.delete(probe);
+  check();
+  assert.equal(timers.size,0);
+  assert.equal(posts.at(-1)[1].position,el.currentTime);
+  ms=1200;
+  assert(Math.abs(player.currentTime-.06)<1e-8);
+  el.currentTime+=1.14;
+  const startURL=el.src;
+  player.setVocal(.4);
+  player.setVocal(.5);
+  player.setVocal(.85);
+  assert.equal(timers.size,1);
+  ms+=40;
+  [...timers.values()][0]();
+  assert.equal(posts.at(-1)[1].level,85);
+  assert.equal(el.src,startURL);
+  assert(Math.abs(player.currentTime-1.2)<1e-8);
+  assert.equal(loads.length,1);
+  el.dispatchEvent(new Event('waiting'));
+  assert.equal(posts.at(-1)[1].stalls,1);
+  player.currentTime=20;
+  assert.equal(player.currentTime,20);
+  assert.equal(loads.length,2);
+  assert(!player.paused);
+  assert.match(el.src,/base=882000&preroll=50715&level=85$/);
+  player.pause();
+  player.setVocal(0);
+  assert(player.paused);
+  assert.equal(loads.length,2);
+  await player.play();
+  assert.match(el.src,/base=882000&preroll=50715&level=0$/);
+  player.setVocal(.5);
+  player.dispose();
+  const count=posts.length;
+  el.dispatchEvent(new Event('playing'));
+  assert.equal(posts.length,count);
+  assert.equal(timers.size,0);
+  assert.equal(failed,0);
+  console.log('Live stereo: continuous slider, final value, seek, paused gain change and release OK');
+}
+liveClock().catch(error=>{console.error(error);process.exitCode=1;});

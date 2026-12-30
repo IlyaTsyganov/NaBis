@@ -13,6 +13,7 @@ import discovery
 import identify
 import lyrics
 import prepare
+from tests.fixtures import demo
 import server
 import videos
 
@@ -125,7 +126,7 @@ class Studio(unittest.TestCase):
                              "-i", mp3, "-af", "adelay=2000:all=1", "-c:v", "libx264",
                              "-c:a", "aac", movie])
             text = root / "lyrics.lrc"
-            text.write_text(lyrics.lrc(prepare.demo()["lines"]), encoding="utf-8")
+            text.write_text(lyrics.lrc(demo()["lines"]), encoding="utf-8")
             with (patch("catalog.lyric_candidates", side_effect=AssertionError("network")),
                   patch("catalog.download", side_effect=[mp3, mp3]),
                   patch("prepare.video_for", return_value=movie),

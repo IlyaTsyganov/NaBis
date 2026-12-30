@@ -164,7 +164,7 @@ def _korea(words):
     return [Romanizer(w).romanize() for w in words]
 
 
-def display_lines(lines, language="auto"):
+def display_lines(lines, language="auto", syllables=None):
     """Build display-only [original, start, end, reading] records for the two slots."""
     if not lines:
         return None
@@ -192,4 +192,110 @@ def display_lines(lines, language="auto"):
             readings = [""] * len(row)
         has_reading |= any(r and r != w for r, w in zip(readings, words))
         result.append([[*w, reading] for w, reading in zip(row, readings)])
+    if has_reading and syllables:
+        for i, record in enumerate(w for row in result for w in row):
+            bounds = syllables.get(str(i))
+            if bounds and record[3]:
+                parts = sung_units(record[0], record[3], lang)
+                if len(parts) == len(bounds):
+                    record.append([[a, b, x, y] for (a, b), (_, x, y) in zip(bounds, parts)])
     return result if has_reading else None
+
+
+@lru_cache(maxsize=2048)
+def sung_units(original, reading, lang):
+    """(Latin sound, end in source glyphs, end in reading glyphs), in context.
+
+    A sung Japanese kanji can span several vowels. Keep the dictionary reading
+    of the whole line, including particles and gemination across word marks.
+    """
+    single = [(reading, len(original), len(reading))]
+    if not reading or reading == original or len(original) > 80:
+        return single
+    word = normalize("NFKC", original)
+    if len(word) != len(original):
+        return single
+    if lang == "zh" and all(HAN.fullmatch(c) for c in word):
+        parts = re.findall(r"\S+\s*", reading)
+    elif lang == "ko" and all(HANGUL.fullmatch(c) for c in word):
+        parts = _korea(list(word))
+    elif lang == "ja" and re.fullmatch("[a-z]+", reading):
+        # A small kana joins the preceding kana. Attach closing nasal /n/
+        # and a trailing geminate to the preceding vowel.
+        chunks = re.findall(r".[ぁぃぅぇぉゃゅょァィゥェォャュョっッんンー]*", word)
+        units = []
+        left = cut = 0
+        for chunk in chunks:
+            right = left + len(chunk)
+            stop = len(reading) if right == len(word) else _reading_cut(word, reading, right)
+            if stop <= cut:
+                return single
+            sounds = re.findall(r"[^aeiou]*[aeiou]n?(?=[^aeiouy]|$)|[^aeiou]*[aeiou]", reading[cut:stop])
+            if not sounds:
+                return single
+            sounds[-1] += reading[cut + sum(map(len, sounds)):stop]
+            for j, sound in enumerate(sounds, 1):
+                cut += len(sound)
+                units.append((sound, left + len(chunk)*j/len(sounds), cut))
+            left = right
+        return units if "".join(s for s, _, _ in units) == reading else single
+    else:
+        return single
+    if len(parts) != len(word) or "".join(parts) != reading:
+        return single
+    units = []
+    end = 0
+    for i, part in enumerate(parts, 1):
+        end += len(part)
+        units.append((part.strip(), i, end))
+    return units
+
+
+@lru_cache(maxsize=4096)
+def latin_parts(original):
+    """Matchable vowel groups with end offsets in the untouched display string.
+
+    Adjacent vowels share a nucleus. Keep punctuation and combining marks
+    on screen, even though they have no acoustic label in the CTC alphabet.
+    """
+    if len(original) > 80:
+        return [("", len(original))]
+    letters = []
+    for pos, char in enumerate(original):
+        base = normalize("NFD", char.lower())[0]
+        if "a" <= base <= "z":
+            letters.append((base, pos))
+        elif char.isalpha():
+            return [("", len(original))]
+    text = "".join(c for c, _ in letters)
+    vowels = list(re.finditer("[aeiou]+", text))
+    if len(vowels) < 2:
+        return [(text, len(original))]
+    starts = [0]
+    for left, right in zip(vowels, vowels[1:]):
+        # A cluster may be a single onset. Repeated consonants straddle
+        # the boundary. The aligner must still confirm each candidate.
+        cluster = text[left.end():right.start()]
+        onset = re.search(r"s?[bcdfgkptv][lr]$|s[bcdfgklmnpqrtv]$|[cgps]h$|[cg]l$|gn$|.$", cluster)
+        starts.append(left.end() + onset.start())
+    return [(text[a:b], letters[b][1] if b < len(text) else len(original))
+            for a, b in zip(starts, starts[1:]+[len(text)])]
+
+
+def timed_lines(lines, syllables):
+    """Single-script playback records. Do not enable the four-line layout."""
+    result = []
+    i = 0
+    for row in lines:
+        current = []
+        for word in row:
+            bounds = syllables.get(str(i))
+            record = word
+            if bounds:
+                parts = latin_parts(word[0])
+                if len(parts) == len(bounds):
+                    record = [*word, None, [[a, b, pos] for (a, b), (_, pos) in zip(bounds, parts)]]
+            current.append(record)
+            i += 1
+        result.append(current)
+    return result

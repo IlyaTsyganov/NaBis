@@ -14,24 +14,21 @@ from music_stream import PLAYABILITY, StreamError
 REASONS = set(PLAYABILITY) | {
     "INVALID_RESPONSE", "PLAYABILITY_UNKNOWN", "SESSION_MISSING", "NETWORK_ERROR", "TIMEOUT",
     "WRONG_RECORDING", "NO_AAC", "INVALID_LENGTH", "INVALID_RANGE", "AUDIO_CHANGED", "EXPIRED",
-    "DURATION_MISMATCH",
 }
 
 
-def describe(error: StreamError, action: str) -> str:
+def describe(error: StreamError) -> str:
     fields = error.facts
-    stage = fields["stage"] if fields["stage"] in ("session", "source", "delivery", "timing") else "unknown"
+    stage = fields["stage"] if fields["stage"] in ("session", "source", "delivery") else "unknown"
     reason = fields["reason"]
     if reason not in REASONS and not re.fullmatch(r"HTTP_[0-9]{3}", reason):
         reason = "UNKNOWN"
-    if action not in ("listen", "sing"):
-        action = "unknown"
     system = {"darwin": "macOS", "win32": "windows", "linux": "linux"}.get(sys.platform, "other")
     arch = platform.machine().lower()
     if arch not in ("arm64", "aarch64", "x86_64", "amd64", "x86", "i386"):
         arch = "other"
     parts = ["NaBis 1.6.0", f"{system} {arch}", f"stage={stage}", f"reason={reason}",
-             f"action={action}", "session=guest"]
+             "action=sing", "session=guest"]
     if stage == "delivery":
         parts.append("source=OK")
     hint = fields.get("hint")
@@ -39,8 +36,7 @@ def describe(error: StreamError, action: str) -> str:
         parts.append(f"hint={hint}")
     if re.fullmatch(r"[0-9]{1,19}-[0-9]{1,19}", fields.get("range", "")):
         parts.append("range=" + fields["range"])
-    for key in ("received", "itag", "ttl_s", "redirects", "initial_wait_ms", "retries", "retry_wait_ms",
-                "media_s", "catalog_s", "audio_s", "track_s", "shown_s"):
+    for key in ("received", "itag", "ttl_s", "redirects", "initial_wait_ms", "retries", "retry_wait_ms"):
         if type(fields.get(key)) is int:
             parts.append(f"{key}={fields[key]}")
     if fields.get("renewal") in ("EXPIRED", "HTTP_410", "HTTP_403"):
@@ -55,8 +51,8 @@ class PlaybackLog:
         self._recent = deque(maxlen=20)
         self._lock = threading.Lock()
 
-    def record(self, error: StreamError, action: str) -> str:
-        line = describe(error, action)
+    def record(self, error: StreamError) -> str:
+        line = describe(error)
         if self.path is None:
             return line
         with self._lock:

@@ -7,13 +7,13 @@
     panel = $('hintPanel'),
     list = $('suggestions');
   const submit = $('find');
-  let refreshResults;
+  let refreshResults, restoredResults = false;
   function showSubmit() {
     submit.querySelector('span').textContent = submit.disabled ? tr('Ищу…') : tr('Найти');
   }
   i18n.onChange(() => {
     showSubmit();
-    refreshResults?.();
+    refreshResults?.(restoredResults);
   });
   let highlighted = -1,
     hints = [],
@@ -64,11 +64,37 @@
 
   function clearResults() {
     refreshResults = null;
+    restoredResults = false;
     $('results').hidden = true;
     main.classList.remove('hasResults');
     $('matches').replaceChildren();
   }
 
+  // Save an in-memory result snapshot when the user enters karaoke.
+  // Restoring it should not run an online search or rewrite search history.
+  window.NaBisSearchSnapshot = () => {
+    const value = input.value, attrs = {...input.dataset}, chosen = selected;
+    const results = refreshResults, keep = $('keepTrack').checked, svc = service();
+    const hidden = $('results').hidden;
+    return () => {
+      if (value === input.value && results === refreshResults && service()===svc) return;
+      stop(); closePanel(); clearResults();
+      input.value = value;
+      delete input.dataset.artist; delete input.dataset.title;
+      Object.assign(input.dataset,attrs);
+      selected = chosen;
+      $('source').value=svc;
+      $('emptyQuery').hidden = !value;
+      if (!hidden && results) {
+        $('results').hidden = false;
+        main.classList.add('hasResults');
+        $('keepTrack').checked = keep;
+        refreshResults = results;
+        restoredResults = true;
+        refreshResults(true);
+      }
+    };
+  };
   function mark(index) {
     highlighted = index;
     [...list.children].forEach((el, i) => el.setAttribute('aria-selected', String(index === i)));
@@ -127,7 +153,7 @@
       .map((t) => ({
         ...t,
         ready: true,
-        source: t.temporary ? 'До закрытия' : 'Мои песни',
+        source: t.temporary ? 'Не сохранённые' : 'Мои песни',
       }));
     let remote = !online
       ? []
@@ -230,21 +256,22 @@
     if (r.videoId && /^[\w-]{11}$/.test(r.videoId)) {
       if (!r.ready && r.service !== 'yt' && options.studio !== false)
         explanation += `<small class="release-origin">${tr('Звук подберём из студийной записи')}</small>`;
-      if (!window.NaBisListen) explanation += `<a class="watch-video" href="https://www.youtube.com/watch?v=${r.videoId}" target="_blank" rel="noreferrer noopener">${tr('Проверить ролик ↗')}</a>`;
+      if (!window.NaBisDesktop) explanation += `<a class="watch-video" href="https://www.youtube.com/watch?v=${r.videoId}" target="_blank" rel="noreferrer noopener">${tr('Проверить ролик ↗')}</a>`;
     }
     if (r.reference)
       explanation += `<small class="release-origin">${tr('Для караоке подберём отдельную студийную запись')}</small>`;
     if (r.externalUrl && /^https:\/\/(?:music\.apple\.com|open\.spotify\.com|vkvideo\.ru|rutube\.ru)\//.test(r.externalUrl))
       explanation += `<a class="watch-video" href="${esc(r.externalUrl)}" target="_blank" rel="noreferrer noopener">${tr('Открыть на сайте ↗')}</a>`;
-    const metadata = `data-id="${esc(r.id)}" data-track-title="${esc(r.title)}" data-artist="${esc(r.artist)}" data-ready="${r.ready ? 1 : 0}"`;
-    const listen = window.NaBisListen && /^[\w-]{11}$/.test(r.videoId || '')
-      ? `<button data-act="listen" title="${tr('Слушать')}" ${metadata} data-cover="${esc(r.cover || '')}" data-video="${r.videoId}" data-seconds="${r.service === 'yt' ? Number(r.duration) || 0 : 0}" aria-label="${tr('Слушать')} ${esc(r.title)}">${icon('play')}${tr('Слушать')}</button>` : '';
+    const source = window.NaBisSidebar && !r.ready
+      ? ` data-service="${esc(r.service)}" data-recording="${esc(r.recording)}" data-video-id="${esc(r.videoId)}" data-external-url="${esc(r.externalUrl)}"` : '';
+    const metadata = `data-id="${esc(r.id)}" data-track-title="${esc(r.title)}" data-artist="${esc(r.artist)}"${source}`;
+    const details = window.NaBisSidebar && r.ready ? round('dots','info',tr('Действия с песней'),r.id) : '';
     const action = r.ready
-      ? `${round('add', 'add', tr('В очередь'), r.id)}${listen}<button class="accent" data-act="play" ${metadata}>${tr('Спеть')}</button>`
-      : `${window.Encore ? round('add','enqueue',tr('Подготовить и добавить в очередь'),r.id) : ''}${listen}<button data-act="prepare" ${metadata} class="accent">${window.Encore ? tr('Спеть') : tr('Подготовить')}</button>`;
+      ? `${round('add', 'add', tr('В очередь'), r.id)}<button class="accent" data-act="play" ${metadata}>${tr('Спеть')}</button>`
+      : `${window.Encore ? round('add','enqueue',tr('Подготовить и добавить в очередь'),r.id) : ''}<button data-act="prepare" ${metadata} class="accent">${window.Encore ? tr('Спеть') : tr('Подготовить')}</button>`;
     return `<div class="row track">${window.NaBisDesk?.tiles(r) || ''}<div class="stretch">
        <strong title="${esc(r.title)}">${esc(r.title)}</strong><small title="${esc(meta.join(' · '))}">${esc(meta.join(' · '))}</small>${origin ? `<small class="release-origin" title="${esc(origin)}">${esc(origin)}</small>` : ''}${explanation}
-       </div>${window.NaBisDesk?.favoriteButton(r) || ''}${action}</div>`;
+       </div>${window.NaBisDesk?.favoriteButton(r) || ''}${action}${details}</div>`;
   }
 
   async function find(pick = null) {
@@ -259,6 +286,7 @@
     const from = link ? 'auto' : service();
     stop();
     closePanel();
+    if (pick && window.NaBisSidebar?.returnToSong(pick)) return;
     const gen = queryGeneration;
     const signal = (controller = new AbortController()).signal;
     if (pick) {
@@ -277,14 +305,14 @@
       rows = [],
       pending = !pick?.ready,
       error = '';
-    const renderRows = () => {
-      if (gen !== queryGeneration || signal.aborted) return;
+    const renderRows = (restored=false) => {
+      if (!restored && (gen !== queryGeneration || signal.aborted)) return;
       $('matchTitle').textContent = pick?.ready || (link && rows[0]?.ready)
         ? tr('Можно петь')
         : pick
           ? tr('Выбери запись')
           : tr('Результаты поиска');
-      const waiting = pending
+      const waiting = pending && !restored
         ? `<p class="looking">${from === 'auto' ? tr('Проверяю доступные записи') : tr('Ищу в ') + esc(tr(flags.services[from]))}…</p>`
         : '';
       let extra = error ? `<p class="muted">${esc(i18n.message(error))}</p>` : waiting;
@@ -299,6 +327,7 @@
       );
       $('keepChoice').hidden = !visible.some((r) => !r.unavailable && !r.ready);
       $('matches').innerHTML = ready.map(resultRow).join('') + visible.map(resultRow).join('') + extra;
+      window.NaBisLibrary?.markCurrent();
       const retry = $('matches').querySelector('[data-retry]');
       const missing = visible.find((r) => r.unavailable);
       if (retry && missing)
@@ -311,8 +340,9 @@
             await searchVideos(missing);
           }
         });
-      $('matches').setAttribute('aria-busy', String(pending));
+      $('matches').setAttribute('aria-busy', String(pending && !restored));
     };
+    restoredResults = false;
     refreshResults = renderRows;
     if (pick?.ready) {
       ready = [pick];
@@ -367,6 +397,7 @@
   }
 
   async function searchVideos(track) {
+    window.NaBisSidebar?.revealSearch();
     $('source').value = 'youtube';
     input.value = track.artist + ' — ' + track.title;
     await find({ artist: track.artist, title: track.title });
@@ -409,6 +440,7 @@
   });
   input.addEventListener('keydown', (e) => {
     if (composing || e.isComposing) return;
+    if (e.key === 'Escape' && panel.hidden && window.NaBisSidebar?.open()) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();

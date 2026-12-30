@@ -3,7 +3,7 @@
 (() => {
   // Allow the read-only log to be copied if the clipboard is unavailable.
   document.addEventListener('selectstart', event => {
-    if (!event.target.closest?.('#query, .music-log-text[readonly]')) event.preventDefault();
+    if (!event.target.closest?.('#query, #sideFilter, .music-log-text[readonly]')) event.preventDefault();
   });
   const bridge = window.NaBisNative && window.chrome?.webview;
   const mac = window.webkit?.messageHandlers?.nabisWindow;
@@ -29,17 +29,6 @@
   // The Mac title bar, controls, zoom, drag and resize belong to AppKit.
   // Reserve the same strip in the page, including during WebGL warmup.
   if (mac) {
-    // The local UI sends only actions and video IDs. WebKit owns sign-in.
-    window.NaBisMusicSite = Object.freeze({
-      signIn: () => mac.postMessage('music:login'),
-      home: () => mac.postMessage('music:home'),
-      open(id) {
-        if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(id))
-          throw new Error(tr('Некорректный идентификатор YouTube Music.'));
-        mac.postMessage('music:track:' + id);
-      },
-      close: () => mac.postMessage('music:close'),
-    });
     document.documentElement.classList.add('mac-window');
     const strip = document.createElement('div');
     strip.id = 'windowBar';

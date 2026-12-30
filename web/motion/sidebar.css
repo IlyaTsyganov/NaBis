@@ -1,0 +1,587 @@
+/* Opt-in desktop layout. The native caption strip and its drag area stay free. */
+@property --drawer-progress {
+  syntax:"<number>";
+  inherits:false;
+  initial-value:0;
+}
+body[data-layout] {
+  --side-width: clamp(304px, 38vw, 490px);
+  --side-height: calc(61px + 16 * var(--room));
+  --side-top: var(--caption-height, 0px);
+  --side-motion: 290ms cubic-bezier(.22,.75,.18,1);
+}
+body.sideStage #sideDesk:not([data-side]) {visibility:hidden;position:fixed;inset:0 0 auto auto;height:100%}
+/* Interpolate opening, never the measured width. A live window resize must
+   update the drawer and its adjoining stage edge in the very same frame. */
+body.sideStage #stage {
+  z-index:12;--drawer-progress:0;
+  right:calc(var(--drawer-progress) * var(--side-width));
+  transition:--drawer-progress var(--side-motion);
+}
+body.sideOpen #stage,body.sideStage:has(#sideJobs:not([hidden])) #stage {--drawer-progress:1}
+body.sideStage.encoreOpen #stage {transition:none}
+#stage {container:karaoke / size}
+/* Keep the same grid, fold animations, controls and hit areas in both modes. */
+body[data-layout] > header {--spacing:clamp(0px,(100cqi - 720px) / 1100,1px)}
+/* A drag can skip the entire caption animation between two frames. Keep
+   the grid bounded even before ResizeObserver has run for the new size. */
+#deskNav {grid-auto-columns:minmax(36px,max-content)}
+#deskNav button {min-width:36px;padding-inline:8px;grid-template-columns:20px minmax(0,1fr)}
+#deskNav .captionSlot {max-width:100%}
+#controls .captionSlot {max-width:max(0px,(100cqi - 1160px) / 3)}
+body.sideStage > header {
+  position:fixed;top:var(--side-top);left:0;right:0;z-index:13;
+  transition:opacity .32s ease, transform .32s ease;
+}
+body[data-layout] #deskTasks {
+  position:relative;display:grid;grid-template-columns:20px auto;align-items:center;
+  gap:0;height:36px;padding:0 8px;border-radius:11px;background:var(--tone);
+  color:var(--soft);font-size:13px;
+}
+#deskTasks svg {width:20px;height:20px}
+body[data-layout] #deskTasks:is(:hover,[aria-expanded=true]) {color:var(--mark);background:var(--selected)}
+#deskTasks b {
+  position:absolute;right:-5px;top:-5px;border-radius:8px;
+  min-width:16px;padding:0 4px;font-size:10px;line-height:16px;
+  background:var(--mark);color:#21191b;font-variant-numeric:tabular-nums;
+}
+#deskTasks b:empty {display:none}
+#deskTasks.failed b {background:var(--danger,#f26969)}
+#deskTasks:has(b:not(:empty)) svg {
+  background:conic-gradient(var(--mark) var(--done),var(--rule) 0);
+  mask:radial-gradient(closest-side,transparent 65%,black 70%);border-radius:50%;
+}
+#sideTitle button, #sideJobs .heading button, #sideLookup button {
+  padding:0;width:34px;height:34px;border-radius:11px;background:none;color:var(--soft);
+}
+#sideTitle button svg,#sideLookup svg,#sideJobs .heading svg {width:18px;height:18px}
+#sideTitle button:hover,#sideJobs .heading button:hover,#sideLookup button:hover {
+  background:var(--tone);color:var(--ink)
+}
+#library .track,#matches .track:has([data-act=play]) {cursor:pointer}
+#stage #sky,#stage #film {object-fit:cover;object-position:center}
+/* AppKit clips the extra paint. Keep the viewport, fonts, and buttons at
+   their real size. Continue only background pixels, never the controls. */
+.mac-window.liveResize body[data-sidebar] {
+  position:absolute;inset:0 var(--resize-margin) var(--resize-margin) 0;
+  height:auto;contain:layout;overflow:visible;
+  --room:clamp(0px,(100dvh - var(--resize-margin) - 540px) / 240,1px);
+  --side-width:clamp(304px,(100vw - var(--resize-margin)) * .38,490px);
+}
+.mac-window.liveResize #guide {
+  width:calc(100vw - var(--resize-margin));height:calc(100dvh - var(--resize-margin));
+}
+.mac-window.liveResize #sideJobs {max-height:calc(100dvh - var(--resize-margin) - var(--side-top) - 92px)}
+.mac-window.liveResize #compactTip {display:none}
+.mac-window.liveResize #windowBar {right:calc(-1 * var(--resize-margin))}
+.mac-window body[data-sidebar] > header::after {
+  content:"";position:absolute;left:100%;top:0;bottom:-1px;
+  width:var(--resize-margin,0px);background:var(--paper);border-bottom:1px solid var(--rule);
+}
+.mac-window body[data-sidebar]:not(.sideStage) > header {position:relative}
+#stageArt {position:absolute;inset:0;pointer-events:none}
+.mac-window.liveResize body.sideStage #stage {
+  overflow:visible;
+  clip-path:inset(0 calc(-1 * var(--resize-margin)) calc(-1 * var(--resize-margin)) 0);
+}
+.mac-window.liveResize body.sideStage:has(#sideDesk[data-side]) #stage,
+.mac-window.liveResize body.sideStage:has(#sideJobs:not([hidden])) #stage {
+  clip-path:inset(0 0 calc(-1 * var(--resize-margin)) 0);
+}
+.mac-window.liveResize #stageArt { -webkit-box-reflect:below }
+.mac-window.liveResize #stageArt > * { -webkit-box-reflect:right }
+.mac-window.liveResize #sideDesk[data-side] {box-shadow:var(--resize-margin) 0 var(--paper),0 var(--resize-margin) var(--paper),var(--resize-margin) var(--resize-margin) var(--paper)}
+#sideJobs {
+  position:fixed;inset:calc(var(--side-top) + var(--side-height) + 5px) 3.6vw auto auto;
+  display:flex;flex-direction:column;z-index:15;
+  width:min(420px,90vw);max-height:calc(100dvh - var(--side-top) - 92px);
+  border-radius:19px;box-shadow:0 15px 54px #04030b45;background:var(--surface);
+  color:var(--ink);padding:14px 12px 10px 18px;border:1px solid var(--rule);
+  animation:taskEnter .17s ease-out;
+}
+@keyframes taskEnter {from{opacity:0;transform:translateY(-6px)}}
+.sideStage #sideJobs {
+  right:8px;width:calc(var(--side-width) - 16px);
+}
+#sideJobs .heading {flex:none;margin:0}
+#sideJobs .heading h2 {font-size:18px}
+#sideJobs .heading button {margin-left:auto}
+#sideJobs #working {display:flex;flex-direction:column;min-height:0;max-height:none;margin:0}
+#sideJobs #jobs {overflow:auto;overscroll-behavior:contain;min-height:0}
+#sideJobs #jobs .row {gap:6px;padding:13px 0;flex-wrap:wrap;font-size:13px}
+#sideJobs .row .stretch {flex:1 1 150px;min-width:0;overflow-wrap:anywhere}
+#sideJobs .row .stretch strong {white-space:normal}
+#sideJobs #jobs button {font-size:12px;padding:7px 9px}
+#sideJobs #jobs .round {width:28px;height:28px;padding:4px}
+#sideJobs #jobs .row p,#noTasks {font-size:13px}
+#noTasks {color:var(--soft);margin:12px 0 15px}
+body.sideStage:not(.sideOpen):has(#stage.quiet) > header:not(:has(:focus-visible)) {
+  opacity:0;transform:translateY(-10px);pointer-events:none;
+}
+
+/* The existing search, queue and library remain the sole owners of their state. */
+body[data-layout] #sideDesk[data-side].frame:not([hidden]) {
+  position:fixed;z-index:11;inset:calc(var(--side-top) + var(--side-height)) 0 0 auto;
+  width:var(--side-width);max-width:none;margin:0;padding:15px clamp(13px,1.7vw,23px) 10px;
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;
+  background:var(--paper);border-left:1px solid var(--rule);
+  animation:drawerEnter var(--side-motion);
+}
+@keyframes drawerEnter {from {transform:translateX(100%)}}
+#sideDesk[data-side] :is(#remote,#viewPicker,footer,#searchTitle),
+#sideDesk[data-side]:not([data-side=history]) #collection > .heading,
+#sideDesk[data-side] #collection .heading :is(h2,#size),
+#sideDesk[data-side] #lineup .heading h2,
+#sideDesk[data-side]:not([data-side=search]) :is(.hero,#results),
+#sideDesk[data-side=search] .lower {display:none}
+#sideDesk[data-side]:not([data-side=search]) .lower {
+  display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden;
+}
+#sideDesk[data-side] .lower > section {flex:1;min-height:0;overflow:hidden;width:100%}
+#sideDesk[data-side]:is([data-side=mine],[data-side=history],[data-side=favorites]) #collection,
+#sideDesk[data-side=queue] #lineup {display:flex;flex-direction:column}
+#sideDesk[data-side] #lineup {background:transparent;padding:0;border-radius:0}
+#sideDesk[data-side] #lineup .heading {margin-bottom:2px}
+#sideDesk[data-side] #lineup .count {display:none}
+#sideDesk[data-side] #lineup .heading:has(#emptyQueue[hidden]) {display:none}
+#sideDesk[data-side] #lineup .row {gap:8px}
+#sideTitle {
+  flex:none;display:flex;align-items:center;gap:2px;margin-bottom:12px;
+}
+#sideTitle h2 {font-size:22px;margin:0 auto 0 0;letter-spacing:-.045em}
+#sideTitle #sideHide {margin-left:3px;background:var(--tone)}
+#sideLookup {
+  flex:none;display:flex;align-items:center;gap:8px;height:44px;
+  background:var(--surface);border:1px solid var(--rule);border-radius:14px;
+  color:var(--soft);padding:0 6px 0 13px;margin-bottom:10px;
+}
+#sideLookup:focus-within {border-color:var(--mark)}
+#sideFilter {
+  flex:1;min-width:0;width:100%;padding:0;border:0;outline:none;background:transparent;
+  color:var(--ink);font-size:14px;box-shadow:none;-webkit-user-select:text;user-select:text;
+}
+#sideFilter::placeholder {color:var(--soft)}
+#sideNone {color:var(--soft);font-size:14px}
+#sideOnline {background:none;color:var(--mark);padding:12px 2px 6px;font-size:13px;
+  border-top:1px solid var(--rule);border-radius:0;justify-content:flex-start}
+#sideOnline svg {width:16px;height:16px}
+#sideDesk[data-side] :is(#library,#matches,#queue) {
+  overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;flex:1 1 0;min-height:0;
+  padding:0 3px 6px 0;margin:0;
+}
+#sideDesk[data-side] #library .track {gap:3px;padding:10px 0;min-height:64px}
+#sideDesk[data-side] .track .stretch {min-width:0;margin:0 4px 0 7px}
+#sideDesk[data-side] #library .row strong {font-size:15px;line-height:1.32;letter-spacing:-.02em}
+#sideDesk[data-side] .row small {font-size:13px}
+#sideDesk[data-side] .row time {font-size:11px;margin:0 5px 0 0}
+#sideDesk[data-side] .row .round {width:30px;height:30px;flex:none;padding:0}
+#sideDesk[data-side] .row .round svg {width:17px}
+#sideDesk[data-side] .row [data-act=add],#sideDesk[data-side] .row [data-act=enqueue] {background:var(--tone);color:var(--ink)}
+#sideDesk[data-side] .row [data-act=add]:hover,#sideDesk[data-side] .row [data-act=enqueue]:hover {background:var(--selected);color:var(--mark)}
+#sideDesk[data-side] .row .coverPlay,#sideDesk[data-side] .row>.artwork {width:42px;height:42px;border-radius:10px}
+#sideDesk[data-side] .row .retention {display:flex;flex-wrap:wrap;gap:3px;font-size:11px;white-space:normal}
+#sideDesk[data-side] .retention button {font-size:11px;padding:0}
+#sideDesk[data-side] #historyTabs {margin:0}
+#sideDesk[data-side] #historyTabs button {padding:5px 9px}
+#sideDesk[data-side] .empty {min-height:0;padding:25px 10px}
+#sideDesk[data-side] .empty>i {width:50px;height:50px;margin-bottom:9px}
+#sideDesk[data-side] .empty h3 {font-size:17px}
+#sideDesk[data-side] .empty p {font-size:13px}
+#sideDesk[data-side] .hero {margin:0 0 11px;z-index:2}
+#sideDesk[data-side] #search {margin:0}
+/* Same pill, inset, height, icon, hover and focus as the desktop search.
+   Only the caption is omitted in the drawer. */
+#sideDesk[data-side] #find {min-width:48px;width:48px;flex-basis:48px}
+#sideDesk[data-side] #find span {display:none}
+#sideDesk[data-side] .queryHints {--focus:0;right:4px}
+#sideDesk[data-side] #search .tools {gap:5px;width:100%;display:flex}
+#sideDesk[data-side] #search .source {flex:1;min-width:0;padding:5px 7px;min-height:34px}
+#sideDesk[data-side] .source select {width:100%;max-width:none;min-width:0;padding-right:16px}
+#sideDesk[data-side] .source i {right:7px}
+#sideDesk[data-side] .source>svg {display:none}
+#sideDesk[data-side] #upload {padding-inline:9px;min-height:34px;gap:6px}
+#sideDesk[data-side] #hintPanel {max-height:min(46vh,420px);padding:4px}
+#sideDesk[data-side] .hint {gap:7px;padding:8px 6px;min-height:50px;font-size:13px}
+#sideDesk[data-side] .hint .pickArrow {display:none}
+#sideDesk[data-side] .hint-label {font-size:11px}
+#sideDesk[data-side=search] #results:not([hidden]) {display:flex;flex-direction:column;min-height:0;flex:1;margin:0}
+#sideDesk[data-side] #results .heading {margin:0;min-height:33px}
+#sideDesk[data-side] #results h2 {font-size:16px}
+#sideDesk[data-side] #keepChoice {margin:5px 0}
+#sideDesk[data-side] #keepChoice .check {font-size:12px}
+#sideDesk[data-side] #keepChoice small {display:none}
+#sideDesk[data-side] #matches .track {gap:2px;padding:12px 0}
+#sideDesk[data-side] #matches .track .accent {min-width:0;padding:9px 11px;font-size:12px}
+#sideDesk[data-side] #matches .release-origin {font-size:11px}
+@container (max-width:365px) {
+  #sideDesk[data-side] #library time,#sideDesk[data-side] #matches .favorite {display:none}
+  #sideDesk[data-side] #matches .track .stretch {margin:0 3px}
+  #sideDesk[data-side] .row .coverPlay,#sideDesk[data-side] .row>.artwork {width:35px;height:35px}
+  #sideDesk[data-side] #library .row {gap:1px}
+}
+
+/* Leave both lyric pairs in the same two slots while the scene resizes. */
+body[data-layout] #browse #searchTitle,body[data-layout] #browse #searchTitle:lang(en) {
+  font-size:42px;line-height:1.16;height:calc(1.16em * var(--headline,1))
+}
+#waiting h2 {font-size:42px}
+#waiting p {font-size:19px}
+body[data-layout] .encoreBrand {font-size:25px}
+body[data-layout] .encoreInfo h2 {font-size:32px}
+body[data-layout] .encoreInfo p {font-size:18px}
+body[data-layout] .encoreNumber {font-size:31px}
+body[data-layout] .encoreMessage {font-size:15px}
+#stage #counter {font-size:16px}
+#stage #counter.counting {font-size:20px}
+#stage #counter.counting.threeDigits {font-size:15px}
+#stage #cue {--cue-size:48px;padding-inline:3cqw}
+#stage #cue.parallel {--cue-size:38px}
+#stage #cue .movingInk::after {content:none}
+#stage #cue .inkMask, #stage #cue .inkMask > span {
+  position:absolute;inset:0;pointer-events:none;text-shadow:none;
+  color:var(--stage-fill);-webkit-text-fill-color:var(--stage-fill);
+  will-change:transform;
+}
+#stage #cue .inkMask {overflow:hidden}
+#stage #cue .inkMask > span::before {content:attr(data-ink)}
+#stage #cue > :is(#current,#upcoming) {
+  position:relative;font-size:var(--cue-size);max-width:94cqw;text-align:start;overflow:hidden;
+}
+#stage #cue .moreLeft {--left-edge:transparent}
+#stage #cue .moreRight {--right-edge:transparent}
+#stage #cue :is(.moreLeft,.moreRight) {
+  mask-image:linear-gradient(to right,var(--left-edge,black),black 24px,black calc(100% - 24px),var(--right-edge,black));
+}
+.sideStage #stage #cue :is(#current,#upcoming):not(:has(span)) {overflow:hidden;text-overflow:ellipsis}
+body.sideStage #stage .hud {left:3.2cqw;right:3.2cqw}
+body.sideStage #stage .hud.top {top:calc(var(--side-height) + 2.5cqh);gap:10px}
+body.sideStage #stage .hud.bottom {bottom:3.2cqh;gap:10px}
+body.sideStage #stage .hud .vocalControl {position:static}
+body.sideStage #stage .vocalControl input {width:clamp(72px,12cqw,145px)}
+body.sideStage #stage .transport>div {min-width:0;gap:clamp(2px,2cqw - 6px,8px)}
+body.sideStage #stage .transport>div:nth-child(2) {flex:none;gap:clamp(4px,2cqw - 4px,12px)}
+body.sideStage #stage #volume {width:clamp(40px,12cqw,97px)}
+body.sideStage #stage .hud .stretch strong,body.sideStage #stage .hud .stretch small {
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;
+}
+body.sideStage #stage #cue {top:49%;transform:translateY(-50%)}
+body.sideStage #stage #counter {height:8cqh;margin-bottom:1cqh}
+body.sideStage #stage #upcoming {margin-top:2cqh}
+body.sideStage #stage .transport .round:not(.big) {
+  --diameter:clamp(30px,2cqw + 22px,40px);width:var(--diameter);height:var(--diameter);padding:0
+}
+body.sideStage #stage .transport .big {
+  --diameter:min(clamp(43px,3cqw + 30px,60px),10cqh);
+  width:var(--diameter);height:var(--diameter)
+}
+body.sideStage #stage .transport .round:not(.big) svg {width:clamp(17px,1cqw + 13px,22px)}
+body.sideStage #toast {top:calc(var(--side-top) + var(--side-height) + 10px);bottom:auto;pointer-events:none;
+  max-width:var(--side-width);font-size:13px;padding:10px 14px;border-radius:14px}
+body.sideOpen #toast {left:auto;right:18px;transform:none}
+@container karaoke (max-width:700px) {
+  body.sideStage #stage .hud.top {gap:7px;top:calc(var(--side-height) + 12px)}
+  body.sideStage #stage .hud.top .round {width:34px;height:34px}
+  body.sideStage #stage .vocalControl {gap:4px;padding:4px 7px}
+  body.sideStage #stage #toggleVocal {padding:5px 7px}
+}
+@container karaoke (max-width:580px) {
+  body.sideStage #stage .hud .vocalControl {position:absolute;right:0;top:calc(100% + 5px)}
+  body.sideStage #stage .vocalControl input {width:94px}
+  body.sideStage #stage .hud.bottom {gap:7px;bottom:12px}
+  body.sideStage #stage.hasClip .hud.bottom {padding:6px}
+  body.sideStage #stage #cue {top:52%}
+  body.sideStage #stage #counter {height:6.5cqh}
+}
+@container karaoke (max-height:560px) {
+  body.sideStage #stage #counter {height:6cqh}
+  body.sideStage #stage .hud.bottom {gap:6px;bottom:12px}
+}
+@media (prefers-reduced-motion:reduce) {
+  body.sideStage > header,body.sideStage #stage,body.sideStage #stage .hud {transition:none}
+  #sideJobs,body[data-layout] #sideDesk[data-side].frame:not([hidden]) {animation:none}
+}
+
+/* A full page, with the same header and mini player as the library. Only
+   the centered column scrolls. Leave equal room on both sides for its bar. */
+body[data-layout] #sideDesk.settingsView > :not(#preferences) {display:none}
+body[data-layout] #deskNav #desktopSettings[aria-current] {color:var(--mark)}
+#preferences {
+  min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;
+  scrollbar-gutter:stable both-edges;
+}
+.prefsColumn {width:min(100% - 32px,660px);margin-inline:auto;padding:6px 0 32px}
+#preferences .heading {margin:0 0 12px;gap:14px}
+#preferences h2 {font-size:30px;letter-spacing:-.05em}
+#prefsTitle:focus {outline:none}
+#preferences #opts {gap:0}
+#preferences h3 {margin:18px 0 5px;color:var(--mark);font-size:14px;letter-spacing:-.01em}
+#preferences label {
+  display:grid;grid-template-columns:minmax(0,1fr) min(44%,255px);align-items:center;
+  gap:8px 22px;padding:11px 0;border-bottom:1px solid var(--rule);
+  color:var(--ink);font-weight:620;font-size:15px;line-height:1.45;
+}
+#preferences select {
+  color:var(--ink);background:var(--surface);border:1px solid var(--rule);
+  appearance:auto;padding:8px 11px;font-size:14px;height:39px;border-radius:11px;
+}
+#preferences select:focus-visible {border-color:var(--mark);outline:2px solid var(--selected)}
+#preferences :is(small,p) {
+  grid-column:1/-1;white-space:normal;margin:0;color:var(--soft);
+  font-size:13px;font-weight:510;line-height:1.55;
+}
+#preferences p {margin-top:16px}
+#preferences .check {grid-template-columns:minmax(0,1fr) auto;cursor:pointer}
+#preferences .check input {
+  grid-column:2;grid-row:1;appearance:none;width:39px;height:23px;border:0;
+  background:color-mix(in srgb,var(--soft) 50%,transparent);
+  border-radius:15px;transition:background .18s;position:relative;
+}
+#preferences .check input::after {
+  content:"";position:absolute;inset:3px auto auto 3px;width:17px;height:17px;
+  border-radius:50%;background:white;box-shadow:0 1px 3px #0003;transition:transform .18s;
+}
+#preferences .check input:checked {background:var(--mark)}
+#preferences .check input:checked::after {transform:translateX(16px)}
+@media (prefers-reduced-motion:reduce) {
+  #preferences .check input,#preferences .check input::after {transition:none}
+}
+
+/* Keep the live player mounted behind the desktop steps. For a silent
+   preview expose only its controls, with no stale artwork or lyrics. */
+body.guideDesk #stage {visibility:hidden}
+/* Leave the focus ring clear of the scrollport even when a long local
+   result list pushes the source selector below the fold. */
+body.guideDesk :is(#matches,#preferences,#library) {scroll-padding-block:16px}
+body.guidePreview #stage[hidden] {
+  display:block!important;
+  background:radial-gradient(ellipse at center,var(--selected),var(--paper) 72%);
+}
+body.guidePreview #stage::after {
+  content:attr(data-preview-label);position:absolute;inset:0;display:grid;place-items:center;
+  font-size:42px;font-weight:850;letter-spacing:-.06em;color:var(--mark);pointer-events:none;
+}
+@media (max-width:900px) {
+  body.guidePreview #stage::after {display:none}
+}
+body.guidePreview #stage > :not(.hud),
+body.guidePreview #stage :is(#now,#by,#savePlaying,#waitingFull,#endTV),
+body.guidePreview #mini {display:none!important}
+body.guidePreview #stage .hud.bottom,
+body.guidePreview:has(#mini[hidden]) #stage #vocalControl {display:flex!important}
+body.guidePreview #stage #min {display:inline-flex!important}
+body:has(#guide[open]) #stage {transition:none}
+
+/* The guide uses the geometry of the actual control. Native dialog focus
+   containment prevents actions on the highlighted surface during a tour. */
+#guide {
+  position:fixed;inset:0;margin:0;padding:0;border:0;overflow:hidden;
+  width:100vw;height:100dvh;max-width:none;max-height:none;
+  color:var(--ink);background:transparent;
+}
+#guide::backdrop {background:transparent}
+#guideSpot,#guideOrigin {
+  position:absolute;border-radius:14px;
+  box-shadow:inset 0 0 0 1px var(--mark),0 0 0 1px var(--mark),
+             0 0 0 5px var(--selected),0 0 0 150vmax #06060db3;
+  pointer-events:none;
+}
+#guide.tracing :is(#guideOrigin,#guideSpot),#guide[data-effect] #guideSpot {box-shadow:0 0 0 150vmax #06060db3}
+#guideFX {
+  position:absolute;inset:0;width:100%;height:100%;pointer-events:none;
+}
+#guideGreeting {
+  position:absolute;left:0;right:0;top:50%;text-align:center;pointer-events:none;
+  color:#f7f6fc;font-size:52px;font-weight:800;letter-spacing:-.045em;line-height:66px;
+}
+#guideGreeting span {color:#ffa387}
+#guideGreeting p {
+  margin-top:7px;color:#ffb294;font-size:24px;font-weight:650;line-height:32px;letter-spacing:-.025em;
+}
+#guide[data-effect="still"] #guideGreeting {transform:translateY(-50%)}
+#guide[data-effect="still"] #guideCard {visibility:hidden}
+#guide[data-effect="still"] #guideSpot {background:#080812;opacity:.97;box-shadow:0 0 0 150vmax #080812}
+#guideFlight {
+  display:none;position:absolute;inset:0;width:100%;height:100%;pointer-events:none;
+  fill:none;stroke:var(--mark);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;
+}
+#guide.tracing #guideFlight {display:block}
+#guideLead {stroke:color-mix(in srgb,var(--mark) 74%,white);stroke-width:3.3}
+#guideHead {fill:color-mix(in srgb,var(--mark) 50%,white);stroke:none;filter:drop-shadow(0 0 5px var(--mark))}
+#guideCard,.guideCard {
+  position:absolute;width:min(363px,100% - 32px);max-height:calc(100% - 64px);
+  background:var(--surface);border:1px solid var(--rule);border-radius:20px;
+  padding:18px 20px;box-shadow:0 12px 46px #06061247;
+}
+#guide .guideTop,#guide .guideActions {display:flex;align-items:center;gap:9px}
+#guideStep,.guideStep {font-size:13px;color:var(--mark);font-weight:750;font-variant-numeric:tabular-nums}
+#guideTrack,.guideTrack {height:4px;flex:1;border-radius:8px;background:var(--rule);overflow:hidden}
+#guide :is(#guideTrack,.guideTrack) i {display:block;height:100%;border-radius:inherit;background:var(--mark)}
+#guideTitle,.guideTitle {font-size:21px;letter-spacing:-.035em;margin:10px 0 6px;line-height:1.23}
+#guideCopy,.guideCopy {font-size:14px;line-height:1.46;color:var(--soft);font-weight:520}
+#guide .guideActions {margin-top:16px}
+#guide button {font-size:13px;padding:9px 13px;border-radius:11px;min-height:36px}
+#guide button:focus-visible {outline-color:var(--mark)}
+#guide :is(#guideSkip,.guideSkip) {background:transparent;color:var(--soft);margin-right:auto;padding-inline:0}
+#guideSkip:hover {color:var(--ink)}
+#guidePrev,.guidePrev {background:var(--tone);color:var(--ink)}
+#guideNext,.guideNext {background:var(--mark);color:var(--paper)}
+#guideNext:hover {filter:brightness(1.06)}
+
+#compactTip {
+  position:fixed;z-index:99;inset:auto;pointer-events:none;
+  width:max-content;max-width:min(360px,100vw - 16px);padding:6px 10px;
+  color:var(--ink);background:var(--surface);border:1px solid var(--rule);
+  box-shadow:0 3px 14px #0003;border-radius:9px;
+  font-size:13px;font-weight:600;line-height:1.45;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;
+}
+@media (prefers-reduced-motion:no-preference) {
+  #compactTip {animation:tipIn .12s ease-out}
+  @keyframes tipIn {from {opacity:0;transform:translateY(2px)}}
+}
+
+/* Keep the vacant slot so task updates never shift a neighbouring control. */
+body[data-sidebar] #deskTasks.noTasks {visibility:hidden;pointer-events:none}
+body[data-sidebar] #controls #display {display:none}
+body[data-sidebar] .encoreSummary small:empty {display:none}
+body[data-sidebar] #sideDesk:not([data-side]) #sideLookup {
+  width:min(100%,660px);align-self:center;border-radius:28px;padding-left:17px;margin-bottom:16px;
+}
+#library .retentionGroup {
+  grid-column:1/-1;color:var(--soft);font-size:14px;font-weight:650;margin:10px 0 5px;
+}
+#library .retentionGroup:first-child {margin-top:0}
+#library .retentionGroup[data-temp="1"] {color:var(--mark)}
+#sideDesk[data-side] #library .retentionGroup {margin-bottom:0}
+#sideDesk:not([data-side]) #sideNone {text-align:center}
+#library .coverPlay {position:relative}
+#library .nowPlaying .coverPlay {outline:2px solid var(--mark);outline-offset:-2px}
+#library .nowPlaying strong,#matches .nowPlaying strong {color:var(--mark)}
+#library .nowPlaying .coverPlay::after {
+  content:"";position:absolute;bottom:5px;left:5px;z-index:3;pointer-events:none;
+  width:22px;height:20px;border-radius:6px;box-shadow:0 1px 5px #17101e38;
+  background:linear-gradient(var(--paper),var(--paper)) 5px 8px/2px 7px,
+    linear-gradient(var(--paper),var(--paper)) 10px 4px/2px 12px,
+    linear-gradient(var(--paper),var(--paper)) 15px 6px/2px 8px,var(--mark);
+  background-repeat:no-repeat;
+}
+#library.songPaused .nowPlaying .coverPlay::after {
+  background:linear-gradient(var(--paper),var(--paper)) 7px 5px/3px 10px no-repeat,
+    linear-gradient(var(--paper),var(--paper)) 13px 5px/3px 10px no-repeat,var(--mark);
+}
+#songActions {
+  position:fixed;inset:auto;margin:0;padding:6px;min-width:216px;max-width:calc(100vw - 20px);
+  max-height:calc(100dvh - var(--caption-height,0px) - 24px);overflow:auto;
+  border:1px solid var(--rule);border-radius:16px;color:var(--ink);background:var(--surface);
+  box-shadow:0 14px 52px #0f081338;overscroll-behavior:contain;
+}
+#songActions button {
+  width:100%;display:flex;align-items:center;justify-content:flex-start;background:none;
+  padding:10px 13px;font-size:14px;gap:12px;color:var(--ink);border-radius:10px;
+}
+#songActions button:last-child {color:var(--danger,#dc4c4c)}
+#songActions button:hover,#songActions button:focus-visible {background:var(--selected)}
+#songActions svg {width:18px;height:18px}
+#moreSettings {margin-top:15px}
+#moreSettings summary {font-weight:650;color:var(--mark);padding:10px 0;cursor:pointer}
+#preferences .separatorField small+small {margin-top:-6px}
+#files #dropSong {display:flex;align-items:center;gap:12px;padding:14px;border:1px dashed var(--mark);border-radius:15px}
+#dropSong label {flex:1;min-width:0}
+#dropSong svg {flex:none;color:var(--mark);width:25px;height:25px}
+#dropSong input {max-width:100%;margin-top:6px}
+#files details .stack {margin-top:14px}
+.devices button {justify-content:flex-start}
+.devices small {color:var(--soft);margin-top:-7px}
+#sideDesk #lineup .heading:has(#emptyQueue:not([hidden])) {display:flex;flex-wrap:wrap}
+#lineup #emptyQueue {margin-left:auto;color:var(--soft);font-size:13px;padding:6px}
+#lineup .heading #emptyQueue:not([hidden])+#startQueue {margin-left:8px}
+#queue .queueItem {cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+#queue .queueItem.moving {cursor:grabbing}
+#queue .queueItem.moving {opacity:.5}
+#queue .queueItem.dropBefore {box-shadow:inset 0 2px var(--mark)}
+#queue .queueItem.dropAfter {box-shadow:inset 0 -2px var(--mark)}
+#queue .queueItem img {-webkit-user-drag:none}
+#queue .queueItem .stretch {min-width:0}
+#queue .queueItem [data-act=front] {color:var(--mark)}
+#sideDesk[data-side] #queue .queueItem .artwork {width:34px;height:34px}
+#sideDesk[data-side] #queue .queueItem {gap:4px}
+
+/* Search shares the same controls and scroll container in both layouts. */
+#sideDesk.hasResults[data-view=search] .lower,
+#sideDesk.hasResults #search .tools,
+#sideDesk #search .fields #upload span {display:none}
+#sideDesk #search .fields #upload {
+  flex:none;display:grid;place-items:center;min-height:0;width:36px;height:36px;
+  padding:0;background:transparent;color:var(--soft);border-radius:50%;
+}
+#sideDesk #search .fields #upload:hover {background:var(--tone);color:var(--ink)}
+#sideDesk #search .fields #upload svg {width:19px;height:19px}
+#sideDesk:not([data-side]) #results {width:min(100%,870px);margin-inline:auto}
+#sideDesk #matches {padding-inline:6px 10px;overflow-anchor:none}
+#matches section:not([hidden]) ~ section:not([hidden]) {margin-top:17px}
+#matches section h3 {margin:0;padding:4px 0 6px;font-size:18px;line-height:1.28;letter-spacing:-.04em}
+#onlineHeading {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#sideDesk #onlineHeading .source {
+  min-width:0;max-width:100%;padding:0;gap:0;position:relative;
+  border:1px solid var(--rule);border-radius:12px;background:var(--surface);color:var(--ink);
+}
+#sideDesk #onlineHeading .source:focus-within {border-color:var(--mark)}
+#sideDesk #onlineHeading .source>svg {
+  position:absolute;display:block;left:10px;width:16px;height:16px;color:var(--soft);pointer-events:none
+}
+#sideDesk #onlineHeading .source i {right:10px;color:var(--soft)}
+#sideDesk #source {
+  padding:6px 30px 6px 33px;font-size:13px;font-weight:650;color:var(--ink);
+  height:34px;border-radius:11px;width:auto;max-width:100%;cursor:pointer;
+}
+#sideDesk #source option {background:var(--surface);color:var(--ink)}
+#sideDesk #onlineGroup #keepChoice {margin:5px 0;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#sideDesk #onlineGroup #keepChoice small {display:none}
+#sideDesk #onlineGroup .check {font-size:13px;font-weight:550;min-height:25px}
+#onlineGroup .check input {accent-color:var(--mark)}
+#onlineStatus:not(:empty),#libraryWarning {color:var(--soft);padding:10px 0;font-size:14px;line-height:1.45}
+#onlineStatus .sub {padding:5px 8px;color:var(--mark)}
+#sideDesk #matches .track {
+  padding:10px 0;gap:12px;flex-wrap:nowrap;min-width:0;
+  border:0;border-bottom:1px solid var(--rule)
+}
+#sideDesk #matches .track:last-child {border-bottom:0}
+#sideDesk #matches .track::before {inset:2px 0}
+#sideDesk #matches .track .stretch {min-width:0;margin:0;flex:1}
+#sideDesk #matches .track strong {font-size:15px;line-height:1.35;letter-spacing:-.02em}
+#sideDesk #matches .track small {display:block;margin-top:3px;font-size:13px;line-height:1.4}
+#sideDesk #matches .track .release-origin {font-size:12px;white-space:normal}
+#sideDesk #matches .track .artwork {height:46px;width:46px;border-radius:11px}
+#matches .hitActions {display:flex;align-items:center;justify-content:flex-end;gap:5px}
+#sideDesk #matches .hitActions .round {height:34px;width:34px;padding:0;background:transparent}
+#sideDesk #matches .hitActions .round svg {width:18px;height:18px}
+#sideDesk #matches .hitActions .round:hover {background:var(--tone);color:var(--ink)}
+#sideDesk #matches .hitActions .queueToggle[aria-pressed=true] {background:var(--selected);color:var(--mark)}
+#sideDesk #matches .hitActions .keep-song {color:var(--mark);font-size:13px;padding:6px 5px}
+#sideDesk #matches .hitActions :is(.accent,.prepareTrack) {
+  padding:0 15px;min-height:36px;min-width:0;font-size:14px;font-weight:680;
+  border-radius:24px;box-shadow:none;background:var(--mark);color:var(--paper)
+}
+#sideDesk #matches .hitActions .prepareTrack {background:var(--tone);color:var(--ink)}
+#sideDesk #matches .hitActions .prepareTrack:hover {background:var(--selected)}
+#sideDesk #matches .hitActions .prepareTrack:disabled {color:var(--soft)}
+#sideDesk #matches .hitActions .accent:hover {filter:brightness(1.05)}
+#sideDesk #matches .hitActions .accent.singHeld {transform:scale(.97)}
+#sideDesk[data-side] #matches {padding-inline:1px 5px}
+#sideDesk[data-side] #matches .track {
+  display:grid;grid-template-columns:40px minmax(0,1fr);gap:7px 10px;padding-block:11px
+}
+#sideDesk[data-side] #matches .track .artwork {width:40px;height:40px}
+#sideDesk[data-side] #matches .track .stretch>[title] {
+  display:-webkit-box;white-space:normal;overflow-wrap:anywhere;-webkit-line-clamp:2;-webkit-box-orient:vertical
+}
+#sideDesk[data-side] #matches .hitActions {grid-column:1/-1;flex-wrap:wrap;gap:3px}
+#sideDesk[data-side] #matches .hitActions .favorite {display:inline-flex;margin-right:auto}
+#sideDesk[data-side] #matches .hitActions .round {width:30px;height:32px}
+#sideDesk[data-side] #matches .hitActions :is(.accent,.prepareTrack) {padding-inline:12px}
+#sideDesk[data-side] #matches section h3 {font-size:17px}
+#sideDesk[data-side] #onlineHeading .source {max-width:calc(100% - 75px)}
+#sideDesk[data-side] #onlineHeading .source select {padding-inline:28px 24px}
+#sideDesk[data-side] #onlineHeading .source>svg {left:8px}
+#sideDesk[data-side] #onlineHeading .source i {right:6px}
+

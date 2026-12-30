@@ -54,6 +54,7 @@ window.NaBisDesktop = (() => {
   document.documentElement.classList.add('winPlayer');
   let source, rows = [], visible = [-1, -1];
   function measure() {
+    if (window.NaBisSidebar) return;
     // Use the actual Manrope glyphs, spacing and viewport. Both slots share
     // a size for the whole song so a newly previewed line never moves its peer.
     const element = elements[0];
@@ -72,23 +73,136 @@ window.NaBisDesktop = (() => {
     const measured = ruler.getBoundingClientRect().width;
     const natural = parseFloat(getComputedStyle(element).fontSize);
     ruler.remove();
-    const size = Math.min(natural, innerWidth * .89 * 100 / Math.max(1, measured));
+    const width = element.parentNode.clientWidth || innerWidth;
+    const size = Math.min(natural, width * .89 * 100 / Math.max(1, measured));
     element.style.fontSize = elements[1].style.fontSize = size + 'px';
   }
+  // Keep the text at its design size. Cache glyph positions once per row.
+  // Scrolling the shared word container also keeps its reading in lockstep.
+  const lines = new WeakMap();
+  let slotObserver;
+  function prepareLine(element) {
+    if (!slotObserver && typeof ResizeObserver !== 'undefined') {
+      slotObserver = new ResizeObserver(entries => {
+        for (const {target, contentRect} of entries) {
+          const line = lines.get(target);
+          if (line) line.available = Math.round(contentRect.width);
+        }
+      });
+      elements.forEach(el=>slotObserver.observe(el));
+    }
+    const rtl = getComputedStyle(element).direction === 'rtl';
+    const words = Array.from(element.children, word => {
+      const width = word.offsetWidth;
+      return {x:rtl ? element.clientWidth - word.offsetLeft - width : word.offsetLeft, width};
+    });
+    const last = words.at(-1);
+    lines.set(element,{words,rtl,width:last ? last.x + last.width : 0,available:element.clientWidth,offset:0});
+    element.scrollLeft = 0;
+  }
+  function followLine(element, row, time) {
+    const line = lines.get(element);
+    const {available} = line;
+    if (!available) return;
+    let offset = 0;
+    if (line.width > available) {
+      let i = 0;
+      while (i+1 < row.length && time >= row[i+1][1]) i++;
+      const word = line.words[i];
+      const head = word.x + word.width * (element.children[i]._progress || 0);
+      offset = Math.round(Math.max(0, Math.min(line.width - available, head - available * .42)));
+    }
+    const leading = offset > 1, trailing = offset + available < line.width - 1;
+    if (line.leading !== leading || line.trailing !== trailing) {
+      element.classList.toggle('moreLeft',line.rtl ? trailing : leading);
+      element.classList.toggle('moreRight',line.rtl ? leading : trailing);
+      line.leading = leading;
+      line.trailing = trailing;
+    }
+    if (line.offset === offset) return;
+    element.scrollLeft = line.rtl ? -offset : offset;
+    line.offset = offset;
+  }
+  // Pasting into the drawer can stall WebKit before the input event even
+  // reaches us. Let the compositor carry the mask through that interval.
+  // Equal and opposite translations keep the glyphs fixed. Both layers
+  // follow the same measured syllable edges as the normal per-frame mask.
+  function sweepFrames(start, end, cuts, edges, direction) {
+    const frames = [];
+    function point(t, fraction) {
+      const offset = Math.min(1, Math.max(0, (t-start)/(end-start)));
+      const transform = `translateX(${direction*(1-fraction)*100}%)`;
+      const last = frames.at(-1);
+      if (last && last.offset === offset && last.transform === transform) return;
+      frames.push({offset,transform});
+    }
+    point(start,0);
+    if (cuts) cuts.forEach(([a,b],i)=>{
+      point(a,edges[i]);
+      point(b,edges[i+1]);
+    });
+    point(end,1);
+    return frames;
+  }
+  function sweepWord(word, record, time, clock) {
+    const [,start,end,reading,cuts] = record;
+    const moving = clock != null && time >= start-.15 && time < end && end > start;
+    const origin = clock - 1000*(time-start);
+    if (word._sweep) {
+      if (moving && Math.abs(word._sweep.origin-origin)<20) return;
+      for (const {part,mask,animations} of word._sweep.layers) {
+        animations.forEach(a=>a.cancel());
+        mask.remove();
+        part.classList.remove('movingInk');
+      }
+      word._sweep = null;
+    }
+    if (!moving || word._staticInk) return;
+    const layers = [];
+    const parts = word._stops || (reading == null ? [{part:word}] : Array.from(word.children,part=>({part})));
+    try {
+      for (const {part,edges} of parts) {
+        const mask = document.createElement('span'), ink = document.createElement('span');
+        const animations = [];
+        layers.push({part,mask,animations});
+        mask.className = 'inkMask';
+        mask.setAttribute('aria-hidden','true');
+        ink.dataset.ink = part.dataset.word;
+        mask.append(ink);
+        part.append(mask);
+        part.classList.add('movingInk');
+        for (const [node,sign] of [[mask,-1],[ink,1]]) {
+          const animation = node.animate(sweepFrames(start,end,cuts,edges,sign),
+            {duration:1000*(end-start),fill:'both'});
+          animations.push(animation);
+          animation.startTime = origin;
+        }
+      }
+      word._sweep = {origin,layers};
+    } catch {
+      // Unsupported animation timing or malformed cuts use the original mask.
+      word._staticInk = true;
+      word._sweep = {origin,layers};
+      sweepWord(word,record,time,null);
+    }
+  }
   function draw(song, time, invalid, showCounter) {
-    const display = song.playback_lines || song.lines;
+    const display = song.playback_lines || song.timed_lines || song.lines;
     const changed = display !== source;
     if (changed) {
       source = display;
       elements[0].parentNode.classList.toggle('parallel', !!song.playback_lines);
       rows = splitRests(source);
+    }
+    if (changed || invalid) {
+      measure();
       visible = [-2, -2];
     }
-    if (changed || invalid) measure();
     if (!rows.length) {
       if (changed || invalid) {
         elements.forEach((element, index) => {
           element.classList.remove('preview');
+          element.classList.remove('moreLeft','moreRight');
           element.textContent = index ? song.artist : song.title;
         });
         showCounter(null, tr('ИНСТРУМЕНТАЛ'));
@@ -103,17 +217,18 @@ window.NaBisDesktop = (() => {
       if (visible[index] !== next) {
         visible[index] = next;
         renderLyricRow(element, row);
+        if (window.NaBisSidebar && row) prepareLine(element);
       }
       if (!row) return;
       element.classList.toggle('preview', index !== active);
-      row.forEach(([, start, end], i) => {
+      const clock = window.NaBisSidebar?.open?.() && audio.paired && !audio.paused &&
+        !lines.get(element)?.rtl ? document.timeline?.currentTime : null;
+      row.forEach((record, i) => {
         const word = element.children[i];
-        const f = Math.max(0, Math.min(1, (time - start) / Math.max(.001, end - start)));
-        if (word._f !== f) {
-          word._f = f;
-          word.style.setProperty('--rest', (100 - f * 100) + '%');
-        }
+        paintWord(word, record, time);
+        if (clock != null || word._sweep) sweepWord(word,record,time,clock);
       });
+      if (window.NaBisSidebar) followLine(element,row,time);
     });
   }
   // Connect the two existing local media elements once. During worklet
@@ -140,128 +255,19 @@ window.NaBisDesktop = (() => {
   // Two native media clocks can drift apart after a seek or mid-phrase
   // vocal toggle. For local stems, schedule both from one audio clock once.
   let activeBacking;
-  // audio_engine.encode writes stereo 44.1 kHz MP3s up to 12 minutes long.
-  // Keep the *decoded* pair at source rate even on 96/192 kHz outputs.
-  // Two 12-minute stereo float buffers take ~485 MiB at that rate.
-  const STEM_RATE = 44100, MAX_PAIR_BYTES = 512 * 1024 * 1024;
   async function loadPair(id, duration, element, signal) {
-    const ctx = audioContext();
-    if (!output || !Number.isFinite(duration) || duration <= 0 || duration > 12 * 60) return null;
-    const decoder = ctx.sampleRate === STEM_RATE || typeof OfflineAudioContext === 'undefined'
-      ? ctx : new OfflineAudioContext(2, 1, STEM_RATE);
-    const estimate = duration * decoder.sampleRate * 4 * Float32Array.BYTES_PER_ELEMENT;
-    if (estimate > MAX_PAIR_BYTES) return null;
-    function checkActive() {
-      if (signal.aborted) throw new Error('Cancelled');
-    }
-    async function read(name) {
-      checkActive();
-      const response = await fetch('/media/' + id + '/' + name + '.mp3', {signal});
-      if (!response.ok) throw new Error('Missing local stem');
-      const bytes = await response.arrayBuffer();
-      checkActive();
-      const buffer = await decoder.decodeAudioData(bytes);
-      checkActive();
-      return buffer;
-    }
-    // Avoid overlapping two large decoder scratch allocations. Playback
-    // still uses the same live context and a single scheduled start time.
-    const buffers = estimate > 256 * 1024 * 1024
-      ? [await read('music'), await read('vocal')]
-      : await Promise.all([read('music'), read('vocal')]);
-    if (buffers.some(b => Math.abs(b.duration - duration) > .15) ||
-        Math.abs(buffers[0].length - buffers[1].length) > 1 ||
-        buffers.some(b => b.sampleRate !== decoder.sampleRate || b.numberOfChannels > 2) ||
-        buffers.reduce((sum,b) => sum + b.length * b.numberOfChannels * 4, 0) > MAX_PAIR_BYTES) return null;
-    const gains = [ctx.createGain(), ctx.createGain()];
-    activeBacking = gains[0];
-    gains[0].connect(effect || output);
-    gains[1].connect(output);
-    let volume = element.volume, muted = element.muted, level = 0;
-    let offset = 0, start = 0, sources, ended = false, pending = 0, disposed = false;
-    gains[0].gain.value = muted ? 0 : volume;
-    gains[1].gain.value = 0;
-    function mix() {
-      const master = muted ? 0 : volume;
-      gains[0].gain.setTargetAtTime(master, ctx.currentTime, .008);
-      gains[1].gain.setTargetAtTime(master * level, ctx.currentTime, .008);
-    }
-    function position() {
-      return sources ? Math.min(duration, offset + Math.max(0, ctx.currentTime - start)) : offset;
-    }
-    function emit(name) { element.dispatchEvent(new Event(name)); }
-    function halt() {
-      if (!sources) return;
-      offset = position();
-      for (const source of sources) {
-        source.onended = null;
-        source.stop();
-        source.disconnect();
-      }
-      sources = null;
-    }
-    function run() {
-      ended = false;
-      const pair = buffers.map((buffer, index) => {
-        const source = ctx.createBufferSource();
-        source.buffer = buffer;
-        source.connect(gains[index]);
-        return source;
-      });
-      sources = pair;
-      pair[0].onended = () => {
-        if (sources !== pair) return;
-        halt();
-        ended = true;
-        offset = duration;
-        emit('pause');
-        emit('ended');
-      };
-      start = ctx.currentTime + .025;
-      for (const source of pair) source.start(start, offset);
-    }
-    return {
-      paired:true, duration, seeking:false,
-      get volume() { return volume; },
-      set volume(v) { volume = v; mix(); },
-      get muted() { return muted; },
-      set muted(m) { muted = m; mix(); },
-      setVocal(v) { level = v; mix(); },
-      get paused() { return !sources; },
-      get ended() { return ended; },
-      get currentTime() { return position(); },
-      set currentTime(t) {
-        const playing = Boolean(sources);
-        halt();
-        offset = Math.max(0, Math.min(t, duration));
-        ended = false;
-        if (playing) run();
+    if (!output) return null;
+    return window.NaBisPair.load(id, duration, element, signal, {
+      ctx:audioContext(),
+      connect(backing, vocal) {
+        activeBacking = backing;
+        backing.connect(effect || output);
+        vocal.connect(output);
       },
-      async play() {
-        if (sources || disposed) return;
-        const ticket = ++pending;
-        if (ctx.state !== 'running') await ctx.resume();
-        if (ticket !== pending || disposed) return;
-        if (ended || offset >= duration) offset = 0;
-        run();
-        emit('play');
-        emit('playing');
+      release(backing) {
+        if (activeBacking === backing) activeBacking = null;
       },
-      pause() {
-        ++pending;
-        if (!sources) return;
-        halt();
-        emit('pause');
-      },
-      dispose() {
-        disposed = true;
-        ++pending;
-        halt();
-        buffers.length = 0;
-        for (const node of gains) node.disconnect();
-        if (activeBacking === gains[0]) activeBacking = null;
-      },
-    };
+    });
   }
 
   function balance(level) {

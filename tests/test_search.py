@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import catalog
 import discovery
-import prepare
+from tests.fixtures import demo
 import requests
 import server
 from audio_engine import UserError
@@ -73,13 +73,13 @@ class Search(unittest.TestCase):
 
     def test_local_words_and_line_breaks(self):
         for query in ["пускай этот до", "ДОЖДЬ ПОДОЖДЕТ! Нам сцена", "весь голос слышишь"]:
-            hit = discovery.local_search(query, [prepare.demo()])[0]
+            hit = discovery.local_search(query, [demo()])[0]
             self.assertEqual((hit["id"], hit["why"], hit["ready"]), ("demo", "words", True))
             self.assertNotIn("lines", hit)
-        self.assertEqual(discovery.local_search("нет такой строки", [prepare.demo()]), [])
+        self.assertEqual(discovery.local_search("нет такой строки", [demo()]), [])
 
     def test_titles_precede_local_lyric_hits(self):
-        rows = [prepare.demo(), dict(prepare.demo(), id="new", title="Пой со мной")]
+        rows = [demo(), dict(demo(), id="new", title="Пой со мной")]
         hits = discovery.local_search("пой со мной", rows)
         self.assertEqual([x["id"] for x in hits], ["new", "demo"])
 

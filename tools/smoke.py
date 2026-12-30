@@ -27,7 +27,7 @@ sys.path.insert(0, str(root))
 import catalog
 
 for cmd in ([catalog.ffmpeg(), "-version"], [catalog.node_path(), "--version"],
-            [sys.executable, "-m", "yt_dlp", "--version"]):
+            [sys.executable, "-B", "-m", "yt_dlp", "--version"]):
     print(subprocess.check_output(cmd, timeout=30).splitlines()[0])
 
 with socket.socket() as sock:
@@ -54,18 +54,19 @@ with tempfile.TemporaryDirectory() as home:
             else:
                 raise TimeoutError("server not ready")
             assert status["host"] and set(status["services"]) == {"auto", "youtube", "yt", "sc"}
-            for path in ("/", "/main.js", "/i18n.js", "/sky.js", "/search.js", "/style.css", "/Manrope.ttf"):
+            for path in ("/", "/main.js", "/i18n.js", "/sky.js", "/pair.js", "/mix-worker.js", "/mix-buffer.js", "/search.js", "/style.css", "/Manrope.ttf"):
                 assert opener.open(url + path, timeout=4).read()
             if sys.platform in ("win32", "darwin"):
                 assert status["defaultSeparator"] == "kim"
                 assert set(status["separators"]) == {"kim", "mel", "fast"}
-                assert not (root / "web/demo.mp3").exists()
+                for asset in ("demo.mp3", "listen.js", "listen.css"):
+                    assert not (root / "web" / asset).exists()
                 assert (root / "separate.py").is_file()
                 assert len(list((root / "weights").glob("*.onnx"))) == 3
                 page = opener.open(url + "/", timeout=4).read()
                 assert b'wordLine' not in page and b'songProgress' in page
                 assert b'/desktop.js' in page and b'modelChoice' in page and b'id="demo"' not in page
-                for path in ("/desktop.js", "/window.js", "/window.css", "/bass.js", "/limiter.js", "/listen.css", "/listen.js",
+                for path in ("/desktop.js", "/window.js", "/window.css", "/bass.js", "/limiter.js",
                              "/encore.js", "/motion/three.min.js", "/motion/stage.css",
                              "/motion/turn.js", "/motion/scores.js", "/motion/phrases.js",
                              "/motion/dj.js", "/motion/studio.js"):

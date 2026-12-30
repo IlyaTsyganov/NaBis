@@ -187,7 +187,7 @@ console.log('Desktop views, recent searches, favorites and missing recordings OK
   console.log('Search titles, complete cycles, navigation and relaunch OK');
 }
 // Exercise the real resize observer with a deterministic animation clock.
-function layoutHarness() {
+function layoutHarness(sidebar=false) {
   const elements = {};
   const $ = id => elements[id] ||= new Element();
   const header = $('header'), main = $('main'), body = $('body');
@@ -211,7 +211,7 @@ function layoutHarness() {
     },
   }));
   const ctx = {
-    $, main, window:new Element(), innerWidth:0,
+    $, main, sidebar, window:new Element(), innerWidth:0,
     document:{body,querySelectorAll:s=>s.includes('#deskNav button > svg') ? icons : []},
     reduced:Object.assign(new Element(), {matches:false}), presentation:'table',
     performance:{now:()=>now}, requestAnimationFrame:fn=>frames.push(fn),
@@ -332,7 +332,14 @@ v.animations.forEach(job=>job.onfinish());
     querySelector:()=>art[i],
   });
   const children=[card(0),card(1)];
-  const grid={clientWidth:630,clientHeight:400,scrollTop:0,firstElementChild:children[0],children};
+  // Group headings and filtered songs can both precede the first visible cover.
+  const heading={classList:{contains:()=>false}}, filtered={...card(0),hidden:true};
+  const grid={clientWidth:630,clientHeight:400,scrollTop:0,firstElementChild:heading,
+    children:[heading,filtered,...children],
+    querySelector(selector) {
+      assert.equal(selector,'.track:not([hidden])');
+      return this.children.find(el=>!el.hidden&&el.classList.contains('track'));
+    }};
   ctx.getComputedStyle=()=>({gridTemplateColumns:grid.columns});
   const resize=ctx.observeCovers(grid);
   grid.columns='200px 200px 200px';
@@ -496,6 +503,30 @@ dock.size(1400,800);
 dock.advance(700);
 assert.equal(prop(dock.header,'labels'),1);
 assert.equal(prop(dock.header,'devices'),1);
+// The same grid remains in place when karaoke opens. Only the space for
+// the library/queue changes, even when the drawer is narrower than 400px.
+{
+  const preview=layoutHarness(true);
+  const folded=()=>['labels','devices'].map(k=>prop(preview.header,k));
+  preview.size(1470,830);
+  assert.deepEqual(folded(),[1,1]);
+  preview.size(1180,755);
+  preview.advance(700);
+  assert.deepEqual(folded(),[1,0]);
+  preview.size(680,540);
+  assert.deepEqual(folded(),[0,0],'reserve space for both icon groups immediately');
+  preview.advance(700);
+  preview.size(1180,755);
+  preview.advance(110);
+  assert(folded()[0]>0 && folded()[0]<1,'labels animate on their way back');
+  preview.size(680,540);
+  preview.advance(700);
+  assert.deepEqual(folded(),[0,0]);
+  preview.size(1470,830);
+  preview.advance(700);
+  assert.deepEqual(folded(),[1,1]);
+  assert.equal(preview.pending(),0);
+}
 const fast=layoutHarness();
 fast.size(1400,760);
 let lastWidths=[1,1];

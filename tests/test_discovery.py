@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import catalog
 import discovery
 import identify
-import prepare
+from tests.fixtures import demo
 import server
 from audio_engine import UserError
 
@@ -127,10 +127,10 @@ class Discovery(unittest.TestCase):
 
     def test_local_phrase_with_single_typo(self):
         self.assertEqual(
-            discovery.local_search("Пускай этот дожть подождет", [prepare.demo()])[0]["why"],
+            discovery.local_search("Пускай этот дожть подождет", [demo()])[0]["why"],
             "words",
         )
-        self.assertFalse(discovery.local_search("Пускай любой снег подождёт", [prepare.demo()]))
+        self.assertFalse(discovery.local_search("Пускай любой снег подождёт", [demo()]))
 
     def test_reject_wrong_lyrics_and_check_next_match(self):
         self.ref.side_effect = lambda q, s: ()

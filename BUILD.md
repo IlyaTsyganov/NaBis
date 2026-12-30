@@ -2,6 +2,14 @@
 
 Пользовательские файлы, ключи и скачанные модели не входят в исходники. Готовые установочные файлы находятся в [релизах](https://github.com/IlyaTsyganov/NaBis/releases).
 
+## Послоговая сверка
+
+Для китайского, японского, корейского и песен с текстом латиницей можно отдельно установить [MMS-300M Forced Aligner INT8](https://huggingface.co/stxpan/mms-300m-fa-onnx-int8) от Meta AI в конвертации stxpan. Веса распространяются по [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) для некоммерческого использования. В сборки веса не входят.
+
+Сохрани [mms_300m_fa_int8.onnx](https://huggingface.co/stxpan/mms-300m-fa-onnx-int8/resolve/0aab547834730318b4bcb41fad26df5ac07d7dc1/mms_300m_fa_int8.onnx) (364 МБ) в `~/.nabis/models` на Mac или `%USERPROFILE%\.nabis\models` на Windows. Если задана `NABIS_MODELS` или используется локальная папка `models` у исходников, положи файл туда. Программа сверяет SHA-256 `207154a4ba7f05e825c23455ea8df3fe3c98975773f9eddc41c421f1c003ff66` перед загрузкой через ONNX Runtime на CPU.
+
+Для текста латиницей модель сначала проверяет несколько фрагментов длинной песни. Уже обработанные фрагменты используются повторно при полном проходе. Без файла остаётся прежняя сверка по вокалу. Сохранённые интервалы воспроизводятся без повторного анализа. Для автономной проверки служат `python -m unittest discover -s tests -p test_syllable_timing.py` и `node tests/parallel.cjs`.
+
 ## Windows x64
 
 Для сборки нужен 64-разрядный CPython 3.11 или 3.12, компилятор C# из .NET Framework 4 и пакет Microsoft.Web.WebView2 версии 1.0.4314.35. По умолчанию сборщик ищет пакет в профиле NuGet. Через `WEBVIEW2_SDK` можно указать другую папку распакованного пакета с этим SDK.
@@ -21,7 +29,7 @@ py -3.11 -m venv .venv
 
 Сборщик проверяет комплектный Python, FFmpeg, Node.js и запуск сервера с временной библиотекой. ZIP появится в `dist`. Для проверки окна распакуй архив и запусти `NaBis.exe --self-test` с отдельной временной папкой в `NABIS_HOME`. Останови другие копии «На бис» до самопроверки.
 
-Кнопка «Слушать» использует встроенный аудиоплеер и модуль `music_stream.py`, а не видеоплеер YouTube. Этот же источник AAC применяется при подготовке записи из YouTube Music. Нативный маршрут следует подходу NabyTune: гостевые метаданные проигрывателя, прямой AAC-поток и чтение по диапазонам байтов. Для проверки транспорта без сети и музыки служат `tests/test_music_stream.py` и `node tests/listen.cjs`.
+Для подготовки караоке из YouTube Music модуль `music_stream.py` получает метаданные гостевого сеанса и читает AAC по диапазонам байтов. Транспорт проверяется без сети в `tests/test_music_stream.py`. Тест `node tests/ready.cjs` проверяет выбор звукового режима на каждой платформе. Тест `node tests/paired.cjs` проверяет общий запуск, паузы и перемотку обеих дорожек на Mac.
 
 Kim Vocal 2 и Mel-RoFormer используют DirectML в отдельном процессе. Если DirectML недоступен при создании сессии, сохраняется запуск на CPU. Веса, точность, размеры окон и перекрытия при этом не меняются. Верхняя панель использует перетаскиваемые области WebView2 и ограниченный канал команд управления окном; самопроверка также проверяет панель и правила выделения текста.
 
@@ -66,7 +74,6 @@ node tests/turn.cjs
 node tests/startup.cjs
 node tests/ready.cjs
 node tests/window.cjs
-node tests/listen.cjs
 node tests/paired.cjs
 node tests/limiter.cjs
 javac -encoding UTF-8 -d build/classes android/src/Timeline.java android/TestTimeline.java

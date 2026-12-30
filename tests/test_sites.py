@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import catalog
 import external
 import prepare
+from tests.fixtures import demo
 import server
 import videos
 from audio_engine import UserError
@@ -110,7 +111,7 @@ class Sites(unittest.TestCase):
                 get.assert_not_called()
 
     def test_prepared_track_opens_by_link_without_contacting_service(self):
-        server.songs["one"] = dict(prepare.demo(), id="one", external_url=external.url(*external.link(APPLE)))
+        server.songs["one"] = dict(demo(), id="one", external_url=external.url(*external.link(APPLE)))
         with patch("external.resolve") as lookup:
             item = server.search(dict(query=APPLE))[0]
             self.assertTrue(item["ready"])

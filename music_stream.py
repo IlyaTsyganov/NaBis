@@ -1,4 +1,4 @@
-"""Native YouTube Music audio, independent of the embedded video player.
+"""YouTube Music AAC download for karaoke preparation.
 
 Like NabyTune, ask the player for a plain AAC rendition and keep its identity
 while reading bounded byte ranges. Account cookies and cipher solvers are not
@@ -30,7 +30,7 @@ MAX_INITIAL_WAIT = 2
 MAX_RETRY_WAIT = 5
 MAX_TOTAL_WAIT = 15
 PLAYABILITY = {
-    "LOGIN_REQUIRED": "YouTube Music требует входа. Встроенный аудиоплеер NaBis работает в гостевом режиме.",
+    "LOGIN_REQUIRED": "YouTube Music требует входа. NaBis готовит караоке без аккаунта.",
     "AGE_CHECK_REQUIRED": "YouTube Music требует подтверждения возраста для этой записи.",
     "CONTENT_CHECK_REQUIRED": "YouTube Music требует подтверждения для этой записи.",
     "RESTRICTED": "YouTube Music ограничил доступ к этой записи.",
@@ -69,13 +69,10 @@ class Stream:
     video_id: str
     url: str
     size: int
-    duration: float
     itag: int
     modified: str
     expires: float
-    mime: str = "audio/mp4"
     expires_at: float = 0
-    track_seconds: int = 0
 
     def seconds_left(self):
         # A laptop may sleep between requests. The URL's absolute deadline
@@ -299,7 +296,7 @@ class MusicClient:
                 message = PLAYABILITY.get(reason, "YouTube Music не предоставил аудиопоток. Повтори попытку.")
                 if hint == "HUMAN_CHECK":
                     message = ("YouTube просит подтвердить, что запрос отправил человек. "
-                               "Этот запрос отправлен без аккаунта. Вход на сайте на него не влияет.")
+                               "Выбери другую запись или свой файл.")
                 elif hint == "PRIVATE":
                     message = "YouTube пометил запись как частную. Нужен аккаунт с доступом к ней."
                 elif hint == "AGE_CHECK_REQUIRED":
@@ -323,11 +320,9 @@ class MusicClient:
             absolute = _number(parse_qs(urlsplit(url).query).get("expire", [None])[0])
             if absolute:
                 lifetime = min(lifetime, max(0, absolute - time.time()))
-            track_seconds = _number(details.get("lengthSeconds"))
             stream = Stream(video_id, url, size,
-                _number(chosen.get("approxDurationMs")) / 1000 or track_seconds,
                 chosen["itag"], str(chosen.get("lastModified") or ""),
-                started + lifetime, expires_at=absolute, track_seconds=track_seconds)
+                started + lifetime, expires_at=absolute)
             self._cache[video_id] = stream
             self._cache.move_to_end(video_id)
             while len(self._cache) > 24:
@@ -403,7 +398,7 @@ class MusicClient:
         if current is None:
             current = self.resolve(previous.video_id, _budget=budget)
         if not previous.same_audio(current):
-            raise StreamError("Аудиопоток YouTube Music изменился. Открой запись заново.", reason="AUDIO_CHANGED")
+            raise StreamError("Аудиопоток YouTube Music изменился. Повтори подготовку.", reason="AUDIO_CHANGED")
         if current.seconds_left() <= REFRESH_MARGIN:
             raise StreamError("Срок действия ссылки YouTube Music истёк.", reason="EXPIRED")
         return current

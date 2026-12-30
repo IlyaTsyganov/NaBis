@@ -16,7 +16,16 @@ mkdir -p dist .work
 tmp="$(mktemp -d "$PWD/.work/mac.XXXXXXXX")"
 trap 'if [[ -d "$tmp/mounted" ]]; then hdiutil detach "$tmp/mounted" || exit 1; fi; rm -rf "$tmp"' EXIT
 volume="$tmp/volume"
-app="$volume/NaBis.app"
+product=NaBis
+display="На бис"
+identifier=io.github.ilyatsyganov.nabis
+if [[ "${NABIS_SIDEBAR:-0}" == 1 ]]; then
+  [[ "$mode" == --offline-app ]] || { echo 'Use --offline-app for the sidebar preview' >&2; exit 2; }
+  product="NaBis Sidebar"
+  display="На бис · Панель"
+  identifier="$identifier.sidebar"
+fi
+app="$volume/$product.app"
 res="$app/Contents/Resources"
 runtime="$res/runtime"
 mkdir -p "$res/app" "$app/Contents/MacOS" "$tmp/icon.iconset"
@@ -76,9 +85,9 @@ fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>NaBis</string>
-<key>CFBundleDisplayName</key><string>На бис</string>
-<key>CFBundleIdentifier</key><string>io.github.ilyatsyganov.nabis</string>
+<key>CFBundleName</key><string>$product</string>
+<key>CFBundleDisplayName</key><string>$display</string>
+<key>CFBundleIdentifier</key><string>$identifier</string>
 <key>CFBundleExecutable</key><string>NaBis</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>NaBis</string>
@@ -115,10 +124,10 @@ if [[ "$mode" == --dmg ]]; then
   mv "$dmg" dist/
   shasum -a 256 "dist/$(basename "$dmg")"
 else
-  if [[ -e dist/NaBis.app ]]; then
-    mv dist/NaBis.app "dist/NaBis-previous-$(date +%Y%m%d-%H%M%S).app"
+  if [[ -e "dist/$product.app" ]]; then
+    mv "dist/$product.app" "dist/$product-previous-$(date +%Y%m%d-%H%M%S).app"
   fi
   mv "$app" dist/
-  codesign --verify --strict dist/NaBis.app
-  echo "$PWD/dist/NaBis.app"
+  codesign --verify --strict "dist/$product.app"
+  echo "$PWD/dist/$product.app"
 fi

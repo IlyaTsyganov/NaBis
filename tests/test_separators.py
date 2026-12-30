@@ -10,6 +10,7 @@ import numpy as np
 import audio_engine as audio
 import lyrics
 import prepare
+from tests.fixtures import demo
 import server
 import word_timing
 
@@ -131,7 +132,7 @@ class Separators(unittest.TestCase):
 
     def test_legacy_mixes_reopen_without_reprocessing(self):
         for label in ("URKTV Fast V2", "MDX-Net", "Kim Vocal 2"):
-            track = dict(prepare.demo(), youtube_id="abcdefghijk", studio=True, id="old",
+            track = dict(demo(), youtube_id="abcdefghijk", studio=True, id="old",
                          audio="Минус · " + label, separator=label)
             with (self.subTest(label=label), patch.object(server, "songs", {"old": track}),
                   patch.object(server, "DESKTOP_PLAYER", True),
