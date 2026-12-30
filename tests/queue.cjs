@@ -5,11 +5,11 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const source=file=>fs.readFileSync(require.resolve('../web/'+file+'.js'),'utf8');
-const main=source('main'), library=source('motion/library');
+const main=source('main'), library=source('motion/library'), finder=source('motion/finder');
 const part=(src,start,end)=>src.slice(src.indexOf(start),src.indexOf(end,src.indexOf(start)));
 
-function page(order,sidebar=true) {
-  const events={}, calls=[], frames=new Set();
+function page(order,sidebar=true,guest=false) {
+  const events={}, calls=[], frames=new Set(), registered=[];
   const listen=(type,fn)=>{events[type]=fn;};
   const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
   let scroll=0, now=0;
@@ -35,7 +35,7 @@ function page(order,sidebar=true) {
   const ctx=vm.createContext({
     window:{addEventListener:listen},
     document:{elementFromPoint:(x,y)=>queue.children[Math.floor((scroll+y)/40)]},
-    data:{jobs:[]}, $:()=>queue, desk:{tiles:()=>''},guard:fn=>fn,click(){},clamp,
+    data:{jobs:[]}, $:()=>queue, desk:{tiles:()=>''},guest,guard:fn=>fn,click:id=>registered.push(id),clamp,
     empty:()=>'',tr:String,icon:String,name:t=>t.id,backingLabel:()=>'',
     requestAnimationFrame(fn){frames.add(fn);return fn;},
     cancelAnimationFrame(fn){frames.delete(fn);},
@@ -55,7 +55,7 @@ function page(order,sidebar=true) {
   }
   render(order);
   return {
-    queue,render,calls,frames,
+    queue,render,calls,frames,registered,move:ctx.window.NaBisLibrary?.move,
     button:(index,act)=>queue.children[index].buttons.find(b=>b.dataset.act===act),
     click:button=>ctx.handleTrackAction({target:{closest:()=>button}}),
     pointer:(type,y=60)=>events[type]({clientY:y,isPrimary:true,button:0,pointerId:1,
@@ -69,9 +69,30 @@ function page(order,sidebar=true) {
   };
 }
 
+function searchReservation(){
+  const item={id:'result',title:'Song',artist:'Artist',service:'yt'};
+  const ctx=vm.createContext({
+    desk:{guest:true,tiles:()=>'',favoriteButton:()=>''},data:{queue:[]},
+    jobs:new Map(),submitting:new Set(),active:{},keyOf:s=>s.id,
+    tr:String,icon:String,esc:String,round:()=>'',options:{},
+  });
+  vm.runInContext(part(finder,'function card(row)', 'const template='),ctx);
+  assert.match(ctx.card(item),/data-act="enqueue"/);
+  ctx.jobs.set(item.id,'job');
+  ctx.data.queue=['job'];
+  assert.match(ctx.card(item),/data-act="remove" data-id="job"/);
+  ctx.data.queue=[];
+  assert.doesNotMatch(ctx.card(item),/queueToggle/,'a guest cannot re-add a pending job');
+  assert.match(ctx.card({...item,id:'job',ready:true}),/data-act="add" data-id="job"/);
+  ctx.desk.guest=false;
+  assert.match(ctx.card(item),/data-act="add" data-id="job"/,'the host may re-add a pending job');
+}
+
 async function test(){
+  searchReservation();
   const old=['a','b','c','b'], updated=old.slice(1);
   const p=page(old);
+  assert(p.registered.includes('emptyQueue'));
   const arrow=p.button(1,'front');
   p.pointer('pointerdown');
   p.render(updated);
@@ -89,6 +110,17 @@ async function test(){
   const guest=page(old,false);
   await guest.click(guest.button(3,'remove'));
   assert.deepEqual(guest.calls,[['remove','b',3,undefined,old]]);
+  const lan=page(old,true,true);
+  assert(!lan.registered.includes('emptyQueue'));
+  assert.equal(lan.button(1,'front'),undefined,'a guest cannot put a track first');
+  lan.pointer('pointerdown');
+  lan.pointer('pointermove',159);
+  await lan.pointer('pointerup',159);
+  assert.equal(lan.frames.size,0,'guest gestures leave the queue free to scroll');
+  await lan.move('b',1,0);
+  assert.deepEqual(lan.calls,[],'no gesture or shortcut may reorder the queue');
+  await lan.click(lan.button(3,'remove'));
+  assert.deepEqual(lan.calls,[['remove','b',3,undefined,old]],'a guest can remove the selected occurrence');
 
   const ids=Array.from({length:24},(_,i)=>'song'+i);
   const {pointer,tick,queue,calls,frames}=page(ids);

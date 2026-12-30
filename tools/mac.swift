@@ -3,7 +3,13 @@ import WebKit
 
 private let sidebar = Bundle.main.bundleIdentifier == "io.github.ilyatsyganov.nabis.sidebar"
 private let product = sidebar ? "NaBis Sidebar" : "NaBis"
-private let port = sidebar ? 8766 : 8765
+private let port: Int = {
+    // A package test should not collide with a karaoke session on this Mac.
+    if sidebar, CommandLine.arguments.contains("--self-test"),
+       let raw = ProcessInfo.processInfo.environment["NABIS_TEST_PORT"],
+       let value = Int(raw), (1024...65535).contains(value) { return value }
+    return sidebar ? 8766 : 8765
+}()
 
 // Read the same bundled dictionaries as the web UI. The older uiLanguage
 // value was written even when the user had never chosen a language.
@@ -168,9 +174,13 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
     var serverMS = 0, pageMS = 0
     var elapsedMS: Int { Int((ProcessInfo.processInfo.systemUptime - launchTime) * 1000) }
     let test = CommandLine.arguments.contains("--self-test")
+    let probe = CommandLine.arguments.contains("--self-test") && CommandLine.arguments.contains("--update-probe")
     let address = URL(string: "http://127.0.0.1:\(port)/")!
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        #if NABIS_UPDATES
+        if sidebar && !test { MacUpdates.shared.launch() }
+        #endif
         installMenu()
         window = NSWindow(contentRect: NSRect(x:0,y:0,width:1180,height:755),
             styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
@@ -249,8 +259,14 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         indicator.centerYAnchor.constraint(equalTo:web.centerYAnchor,constant:-28).isActive = true
         installStatus.topAnchor.constraint(equalTo:indicator.bottomAnchor,constant:20).isActive = true
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps:true)
+        if probe {
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps:true)
+        }
         let root = Bundle.main.resourceURL!
         task.executableURL = root.appendingPathComponent("runtime/bin/python3.12")
         task.currentDirectoryURL = root.appendingPathComponent("app")
@@ -262,7 +278,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
                 .appendingPathComponent("Library/Application Support").appendingPathComponent(product)
             let home = test ? (env["NABIS_HOME"] ?? folder.path) : folder.path
             env["NABIS_HOME"] = home
-            env["NABIS_MODELS"] = home + "/models"
+            env["NABIS_MODELS"] = root.appendingPathComponent("app/models").path
             env["NABIS_SIDEBAR"] = "1"
             task.arguments?.append(contentsOf: ["--port", String(port)])
         }
@@ -418,7 +434,13 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         checkInterface()
     }
     func checkInterface(_ attempts: Int = 400) {
-        guard !ending && attempts > 0 && localPage(web.url) else { return }
+        guard !ending && localPage(web.url) else { return }
+        guard attempts > 0 else {
+            #if NABIS_UPDATES
+            if !test && MacUpdates.shared.startupFailed() { NSApp.terminate(nil) }
+            #endif
+            return
+        }
         let probe = """
         (() => {
           const root=document.documentElement, one=s=>document.querySelector(s);
@@ -452,6 +474,9 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         web.evaluateJavaScript(probe) { result,err in
             if let error = err {
                 if self.test { print(error); self.fail() }
+                #if NABIS_UPDATES
+                if !self.test && MacUpdates.shared.startupFailed() { NSApp.terminate(nil) }
+                #endif
                 return
             }
             if let report = result as? String, !report.isEmpty {
@@ -462,6 +487,9 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
                         try? FileManager.default.createDirectory(at:folder, withIntermediateDirectories:true)
                         try? Data(report.utf8).write(to:folder.appendingPathComponent("startup.json"), options:.atomic)
                     }
+                    #if NABIS_UPDATES
+                    MacUpdates.shared.ready()
+                    #endif
                     return
                 }
                 print("NABIS_STARTUP " + report)
@@ -479,6 +507,12 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
     }
     func fail() {
         if ending { return }
+        #if NABIS_UPDATES
+        if !test && MacUpdates.shared.startupFailed() {
+            NSApp.terminate(nil)
+            return
+        }
+        #endif
         if test { print("NABIS_GUI_FAILED") } else {
             let alert = NSAlert()
             alert.messageText = localized("Не удалось открыть «На бис»", "Couldn’t open NaBis")
@@ -571,6 +605,9 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         input.fileHandleForWriting.closeFile()
         if installing && task.isRunning { task.terminate() }
         if task.isRunning { task.waitUntilExit() }
+        #if NABIS_UPDATES
+        if !test { MacUpdates.shared.stop() }
+        #endif
     }
 }
 
@@ -586,7 +623,7 @@ private final class LocalizedEditItem: NSMenuItem {
 
 let app = NSApplication.shared
 let delegate = Host()
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(delegate.probe ? .prohibited : .regular)
 app.delegate = delegate
 @MainActor private func installMenu() {
     let menu = NSMenu()

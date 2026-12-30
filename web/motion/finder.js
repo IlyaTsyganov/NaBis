@@ -95,6 +95,14 @@ window.NaBisFinder = (() => {
     setIf('onlineStatus','');
     matches.scrollTop=0;
   }
+  function resetGuest() {
+    if (!desk.guest) return;
+    input.value='';
+    composing=false;
+    jobs.clear();
+    awaitingPoll.clear();
+    clear();
+  }
   function newQuery(q) {
     // Refreshing expired result IDs keeps the user's choice for this query.
     const save = active?.q===q && keep.checked;
@@ -261,7 +269,9 @@ window.NaBisFinder = (() => {
     const queueLabel=queued ? tr('Убрать из очереди') :
       ready || job ? tr('В очередь') : tr('Подготовить и добавить в очередь');
     const queueAction=queued ? 'remove' : ready || job ? 'add' : 'enqueue';
-    const queue=`<button class="round queueToggle" data-act="${queueAction}" data-id="${esc(target)}" data-i="${i}"
+    // Guests may reserve a slot during submission or remove an existing
+    // one. Only the host can add an already pending job back to the queue.
+    const queue=desk.guest && job && !queued ? '' : `<button class="round queueToggle" data-act="${queueAction}" data-id="${esc(target)}" data-i="${i}"
       aria-label="${queueLabel}" title="${queueLabel}" aria-pressed="${queued}" ${busy?'disabled':''}>${icon(queued?'check':'add')}</button>`;
     const meta=[artist,row.duration?time(row.duration):'',ready?'':tr(row.source)].filter(Boolean);
     if (row.why==='words') meta.push(tr('По словам'));
@@ -402,6 +412,7 @@ window.NaBisFinder = (() => {
     if (!active || button.disabled || button.isConnected===false) return;
     const {id,act,i}=button.dataset;
     if (act==='add' || act==='remove') {
+      if (desk.guest && act==='add' && !byId[id]) return;
       button.disabled=true;
       const order=data.queue.slice();
       try {
@@ -507,5 +518,5 @@ window.NaBisFinder = (() => {
   function lyricsChanged() {
     if (active?.localStarted && !active.link) localSearch(active);
   }
-  return {sync,action,refresh,prepare,lyricsChanged};
+  return {sync,action,refresh,prepare,lyricsChanged,resetGuest};
 })();

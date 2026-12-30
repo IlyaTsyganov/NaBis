@@ -5,12 +5,12 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const script=name=>fs.readFileSync(require.resolve('../web/'+name+'.js'),'utf8');
 const range=(file,start,end)=>file.slice(file.indexOf(start),file.indexOf(end,file.indexOf(start)));
 const main=script('main'),library=script('motion/library'),encore=script('encore');
-function setup() {
+function setup(guest=false) {
   const calls=[],nodes={};
   const get=key=>nodes[key]??={focus(){calls.push('focus')}};
   const ctx=vm.createContext({
     window:{NaBisSidebar:{showJobs(){calls.push('showJobs')}}},
-    FormData:class FormData{},tr:String,i18n:{message:String},options:{},flags:{host:true},
+    FormData:class FormData{},tr:String,i18n:{message:String},options:{},guest,flags:{host:!guest},
     data:{jobs:[],tv:null},song:null,display:false,guard:fn=>fn,
     poll:async()=>calls.push('poll'),notify:msg=>calls.push(msg),
     command:async(...args)=>calls.push(args),minimize:()=>calls.push('minimize'),
@@ -82,6 +82,17 @@ async function test(){
   fileDrops();
   const job={id:'bad',state:'error',title:'Test',artist:'Test',progress:6,music:true,
     msg:'YouTube Music ограничил доступ к этой записи. <a>'};
+  {
+    const {ctx}=setup(true);
+    for (const progress of [6,12,24,63,71]) {
+      const card=ctx.failure({...job,progress});
+      assert.match(card,/Подробнее/);
+      assert.doesNotMatch(card,/data-act="recover"|data-act="retry"|свой файл|добавь готовый минус|другую модель|Освободи место/);
+    }
+    ctx.trackRequest('bad',{id:'result'},'recording');
+    assert.match(ctx.failure(job),/data-act="retry"/,'the submitting guest may retry an online recording');
+    assert.doesNotMatch(ctx.failure({...job,id:'another'}),/data-act="retry"/);
+  }
   {
     const {ctx,calls}=setup();
     const card=ctx.failure(job);

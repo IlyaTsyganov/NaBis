@@ -19,10 +19,16 @@ run('desktop.js',env);
   assert.equal(settings.backingLabel({audio:'Минус · Kim Vocal 2',separator:'Kim Vocal 2'}),'Kim Vocal 2');
 }
 const {cueAt,splitRests} = env.window.NaBisDesktop;
+const guest = {window:{}, document:{...env.document,body:{dataset:{lan:''}}}};
+run('desktop.js',guest);
+assert.equal(guest.window.NaBisDesktop, undefined, 'LAN keeps the browser audio clock');
+assert.equal(guest.window.NaBisLyrics.attach, undefined);
 const rows=splitRests([[['one',8,9],['two',9,10]],[['three',10,11]],[['four',11,12],['five',20,21]],[['six',21,22]]]);
 assert.equal(rows.length,5);
 const check=(time,top,bottom,count=null)=>{
   const cue=cueAt(rows,time);
+  const remote=guest.window.NaBisLyrics.cueAt(rows,time);
+  assert.equal(JSON.stringify(remote),JSON.stringify(cue));
   assert.deepEqual(Array.from(cue.slots),[top,bottom]);
   assert.equal(cue.rest?.seconds ?? null,count);
 };

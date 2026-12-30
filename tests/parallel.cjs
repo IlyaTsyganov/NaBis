@@ -122,11 +122,11 @@ console.log('Single-line syllables, pauses and seeking OK');
 // The compact desktop stage scrolls one whole row. It must not change the
 // font, the slot, the active word or the fill when the drawer opens.
 {
-  let resize;
+  let resize, glyphWidth=160;
   env.ResizeObserver=class {constructor(fn){resize=fn;} observe(){}};
   Object.defineProperties(Element.prototype,{
-    offsetWidth:{get(){return 160;}},
-    offsetLeft:{get(){return this.parentNode.children.indexOf(this)*165;}},
+    offsetWidth:{get(){return glyphWidth;}},
+    offsetLeft:{get(){return this.parentNode.children.indexOf(this)*(glyphWidth+5);}},
   });
   env.window.NaBisSidebar={};
   vm.runInContext(read('desktop.js'),env);
@@ -153,6 +153,15 @@ console.log('Single-line syllables, pauses and seeking OK');
   env.drawCue(1.05);
   assert.equal(ids.current.scrollLeft,0);
   assert.equal(ids.upcoming.scrollLeft,0);
+  // A phone rotation can change line height and glyph widths in one pass.
+  glyphWidth=80;
+  ids.current.clientHeight=56;
+  resize([{target:ids.current,contentRect:{width:195}}]);
+  env.drawCue(2.5);
+  assert.equal(ids.current.scrollLeft,0);
+  assert(!ids.current.classes.has('moreRight') && !ids.current.classes.has('moreLeft'));
+  verifyPair(second,'好','hǎo','50%');
+  glyphWidth=160;
 }
 console.log('Fixed-size lyrics, drawer resize, reading alignment and reverse seeks OK');
 

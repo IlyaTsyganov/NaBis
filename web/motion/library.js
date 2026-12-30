@@ -1,9 +1,10 @@
 'use strict';
 
-// Local desktop improvements belong to the Sidebar build. The guest and
-// TV clients keep their own controls, including remote playback settings.
+// The LAN view shares the library and queue. Host-only commands stay out
+// of the menu and shortcuts. The server independently checks permissions.
 window.NaBisLibrary = (() => {
   const desk = window.NaBisDesk, panel = window.NaBisSidebar;
+  const guest = desk.guest;
   const models = {
     fast:['Быстро · Fast','Быстро отделяет голос. В сложных местах в минусе может остаться часть вокала.'],
     kim:['Баланс · Kim','Для большинства песен. Сочетает качество разделения и скорость подготовки.'],
@@ -12,7 +13,7 @@ window.NaBisLibrary = (() => {
   const hint = () => tr(models[options.separator]?.[1] || 'Модель выделения вокала');
   function modelHint() { if ($('modelHint')) $('modelHint').textContent = hint(); }
   function modelSetting() {
-    if (!flags.separators) return '';
+    if (guest || !flags.separators) return '';
     const choices = Object.entries(flags.separators).map(([id,label])=>
       `<option value="${esc(id)}"${id===options.separator?' selected':''}>${esc(tr(models[id]?.[0] || label))}</option>`).join('');
     return `<label class="separatorField"><span>${tr('Подавление вокала')}</span>
@@ -36,6 +37,7 @@ window.NaBisLibrary = (() => {
       </details></div>`;
   }
   function devices() {
+    if (guest) return;
     modal(tr('Устройства'),`<div class="stack devices">
       <button id="manageNetwork">${icon('wifi')} ${tr(data.network?'Доступ в домашней сети включён':'Подключить устройство')}</button>
       <small>${tr('Телефон или телевизор в той же сети Wi-Fi.')}</small>
@@ -65,7 +67,7 @@ window.NaBisLibrary = (() => {
         ${fileInput('minus',tr('Отдельный минус к студийной записи'),aud)}${languagesHTML()}
         ${check('online',tr('Искать недостающие материалы в сети'),true)}
         ${check('queue',tr('Добавить в очередь после подготовки'),options.queue)}
-        <small>${tr('До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC. Если отключить поиск, модели всё равно могут потребовать разовой загрузки.')}</small>
+        <small>${tr('До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC.')}</small>
       </div></details>
       ${check('save',tr('Сохранить после подготовки'))}
       <small>${tr('Без галочки песня доступна до закрытия программы.')}</small>
@@ -141,31 +143,48 @@ window.NaBisLibrary = (() => {
   popup.setAttribute('popover','auto');
   popup.setAttribute('role','menu');
   document.body.append(popup);
+  // Some TV browsers lack HTML popovers and the :popover-open selector.
+  const nativeMenu=typeof popup.showPopover==='function';
+  const menuOpen=()=>nativeMenu ? popup.matches(':popover-open') : !popup.hidden;
+  let menuTrigger;
+  function closeMenu() {
+    if (nativeMenu) popup.hidePopover();
+    else popup.hidden=true;
+  }
+  if (!nativeMenu) {
+    popup.hidden=true;
+    const outside=e=>{if (!popup.hidden && !popup.contains(e.target)) closeMenu();};
+    document.addEventListener('pointerdown',outside,true);
+    document.addEventListener('focusin',outside,true);
+  }
   function menu(id,trigger,event) {
     const track=byId[id];
-    if (!track) return;
+    if (!track || (guest && (!live || display))) return;
     const selected=desk.isFavorite(track);
     const actions=[
       ['play',panel.current({id,ready:true})?'Вернуться':'Спеть',()=>chooseFromMenu(track)],
       ['add','В очередь',async()=>{await control('add',id); notify(tr('Добавлено в очередь'));}],
       ['heart',selected?'Убрать из избранного':'В избранное',()=>desk.setFavorite(byId[id],!selected)],
       ['disk','Сохранить песню',()=>saveTrack(id),!!track.temporary],
-      ['table','Изменить текст и время',()=>info(id,'editText')],
-      ['wave','Сверить с вокалом',()=>info(id,'syncWords'),!!(track.vocal&&track.text)],
+      ['table','Изменить текст и время',()=>info(id,'editText'),!guest],
+      ['wave','Сверить с вокалом',()=>info(id,'syncWords'),!guest&&!!(track.vocal&&track.text)],
       ['dots','Подробнее',()=>info(id)],
-      ['close','Удалить песню',()=>info(id,'delete')]
+      ['close','Удалить песню',()=>info(id,'delete'),!guest]
     ].filter(a=>a[3]!==false);
     popup.setAttribute('aria-label',track.title);
     popup.innerHTML=actions.map(([glyph,label],i)=>`<button role="menuitem" type="button" data-choice="${i}">${icon(glyph)}${tr(label)}</button>`).join('');
     popup.onclick=guard(async e=>{
       const button=e.target.closest('button');
       if(!button)return;
-      popup.hidePopover();
+      closeMenu();
+      if (guest && (!live || display || !byId[id])) return;
       await actions[button.dataset.choice][2]();
     });
     const pos=trigger.getBoundingClientRect();
     const context=event.type==='contextmenu' && event.clientX;
-    popup.showPopover();
+    menuTrigger=trigger;
+    if (nativeMenu) popup.showPopover();
+    else popup.hidden=false;
     const x=context?event.clientX:pos.right-popup.offsetWidth, y=context?event.clientY:pos.bottom+4;
     popup.style.left=clamp(x,8,innerWidth-popup.offsetWidth-8)+'px';
     popup.style.top=clamp(y,($('windowBar')?.offsetHeight||0)+6,innerHeight-popup.offsetHeight-8)+'px';
@@ -173,13 +192,18 @@ window.NaBisLibrary = (() => {
   }
   popup.onkeydown=e=>{
     e.stopPropagation();
+    if (!nativeMenu && e.key==='Escape') {
+      e.preventDefault();
+      closeMenu();
+      menuTrigger?.focus({preventScroll:true});
+    }
     if (['ArrowDown','ArrowUp'].includes(e.key)) {
       e.preventDefault();
       const items=Array.from(popup.children), i=items.indexOf(document.activeElement);
       items[(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length].focus();
     }
   };
-  window.addEventListener('resize',()=>{if(popup.matches(':popover-open'))popup.hidePopover()});
+  window.addEventListener('resize',()=>{if(menuOpen())closeMenu()});
   function chooseFromMenu(track) {
     if (panel.returnToSong({id:track.id,ready:true})) return;
     const fadeSound=window.EncoreSound?.release();
@@ -230,11 +254,11 @@ window.NaBisLibrary = (() => {
       return [tr('Не удалось загрузить модель'),''];
     if (progress>=87) return [tr('Не удалось подготовить клип'),tr('Попробуй подготовить песню без клипа.')];
     if (progress>=65 || /LRC|TXT/.test(msg))
-      return [tr('Не удалось подготовить текст'),tr('Проверь язык песни или добавь свой файл с текстом.')];
+      return [tr('Не удалось подготовить текст'),guest?'':tr('Проверь язык песни или добавь свой файл с текстом.')];
     if (progress>=63 || msg.startsWith('Не удалось записать звук.'))
-      return [tr('Не удалось сохранить звук'),tr('Освободи место на диске и повтори попытку.')];
-    if (progress>=18) return [tr('Не удалось отделить вокал'),tr('Проверь запись или выбери другую модель в настройках и начни заново.')];
-    if (progress>=9) return [tr('Не удалось подготовить минус'),tr('Попробуй другую запись или добавь готовый минус.')];
+      return [tr('Не удалось сохранить звук'),guest?'':tr('Освободи место на диске и повтори попытку.')];
+    if (progress>=18) return [tr('Не удалось отделить вокал'),guest?'':tr('Проверь запись или выбери другую модель в настройках и начни заново.')];
+    if (progress>=9) return [tr('Не удалось подготовить минус'),guest?'':tr('Попробуй другую запись или добавь готовый минус.')];
     if (/429|слишком много запросов/i.test(msg))
       return [tr('Сервис временно ограничил запросы'),tr('Подожди несколько минут и попробуй ещё раз.')];
     if (/ожидания|не ответил|соединение|сеть/i.test(msg))
@@ -244,7 +268,7 @@ window.NaBisLibrary = (() => {
         tr('Проверь, есть ли в файле звук, или выбери другую запись.')];
     const source=job.music || /YouTube Music/.test(msg) ? tr('Не удалось получить запись из YouTube Music') :
       job.youtube ? tr('Не удалось получить запись из YouTube') : tr('Не удалось получить запись');
-    return [source,tr('Выбери другую версию песни или добавь свой файл.')];
+    return [source,guest?'':tr('Выбери другую версию песни или добавь свой файл.')];
   }
 
   function failure(job,mode='task') {
@@ -310,13 +334,15 @@ window.NaBisLibrary = (() => {
   }
 
   const queue=$('queue');
-  $('startQueue').insertAdjacentHTML('beforebegin','<button id="emptyQueue" class="sub" hidden>Очистить</button>');
-  click('emptyQueue',()=>{
-    const order=data.queue.slice();
-    modal(tr('Очистить очередь?'),`<p>${tr('Текущая песня и подготовка продолжатся.')}</p>
-      <button class="danger" id="confirmClear">${tr('Очистить')}</button>`);
-    click('confirmClear',async()=>{dismiss();await control('clear_queue','',null,{order});});
-  });
+  if (!guest) {
+    $('startQueue').insertAdjacentHTML('beforebegin','<button id="emptyQueue" class="sub" hidden>Очистить</button>');
+    click('emptyQueue',()=>{
+      const order=data.queue.slice();
+      modal(tr('Очистить очередь?'),`<p>${tr('Текущая песня и подготовка продолжатся.')}</p>
+        <button class="danger" id="confirmClear">${tr('Очистить')}</button>`);
+      click('confirmClear',async()=>{dismiss();await control('clear_queue','',null,{order});});
+    });
+  }
   let drag;
   function queueRows(){
     if (drag) return queue._html;
@@ -325,14 +351,14 @@ window.NaBisLibrary = (() => {
       const ready=byId[id],track=ready||jobs.get(id);
       if(!track)return '';
       const state=ready ? '' : tr('Подготовка')+' · '+(track.progress||0)+'%';
-      const first=i ? round('up','front',tr('Поставить следующей'),id,i) : '';
+      const first=!guest && i ? round('up','front',tr('Поставить следующей'),id,i) : '';
       return `<div class="row queueItem" data-index="${i}">
         <span class="number">${i+1}</span>${desk.tiles(track)}${name(track,state)}
         ${first}${round('close','remove',tr('Убрать из очереди'),id,i)}</div>`;
     }).join('');
   }
   function move(id,index,to,order=queue._order){
-    if(index!==to) return control('move',id,null,{index,to,order});
+    if(!guest && index!==to) return control('move',id,null,{index,to,order});
   }
   function resetDrag(e) {
     if (!drag || (e?.pointerId!=null && e.pointerId!==drag.id)) return;
@@ -345,7 +371,7 @@ window.NaBisLibrary = (() => {
   // Pointer capture also works inside WKWebView, where native HTML drag
   // can be swallowed by the window's drag handlers. File drops stay native.
   queue.addEventListener('pointerdown',e=>{
-    if (drag || !e.isPrimary || e.button!==0 || e.target.closest('button')) return;
+    if (guest || drag || !e.isPrimary || e.button!==0 || e.target.closest('button')) return;
     const row=e.target.closest('.queueItem');
     if(!row)return;
     const index=Number(row.dataset.index);
@@ -401,10 +427,16 @@ window.NaBisLibrary = (() => {
   window.addEventListener('blur',resetDrag);
   function sync(){
     pruneRequests();
-    $('emptyQueue').hidden=!data.queue.length;
+    if (!guest) $('emptyQueue').hidden=!data.queue.length;
     $('network').classList.toggle('connected',Boolean(data.network||data.tv));
     markCurrent();
   }
-  return {sync,menu,markCurrent,settingsContent,modelSetting,modelHint,devices,trackRequest,retry,failure,
+  function resetGuest(){
+    if (!guest) return;
+    if (menuOpen()) closeMenu();
+    requests.clear();
+    origin=null;
+  }
+  return {sync,menu,menuOpen,closeMenu,resetGuest,markCurrent,settingsContent,modelSetting,modelHint,devices,trackRequest,retry,failure,
     fileForm,selectFile,fileNames,queueRows,move,rememberOrigin,restoreOrigin};
 })();

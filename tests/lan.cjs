@@ -88,8 +88,10 @@ async function busyDisplay(paired) {
   assert.deepEqual(ctx.audio,{paired, muted:false, paused:false, src:'/media/local/music.mp3', currentTime:11});
 }
 async function leaveOffline() {
-  let fail;
+  let fail, displayMode=true;
   const ctx = {
+    window:{NaBisLyrics:{}},
+    document:{body:{classList:{toggle(name,on){assert.equal(name,'lanDisplay'); displayMode=on;}}}},
     display:true, client:'tv', live:true, data:{tv:{id:'local'},display:true}, flags:{host:false},
     song:{id:'local'}, click(name,fn){ctx[name==='display'?'enter':'leave']=fn;},
     stopSong(){ctx.song=null;},
@@ -103,6 +105,7 @@ async function leaveOffline() {
   ctx.pollLoop=async()=>{};
   const response = ctx.leave();
   assert.equal(ctx.display,false);
+  assert.equal(displayMode,false);
   assert.equal(ctx.song,null);
   assert.equal(ctx.data.tv,null);
   assert.notEqual(ctx.client,'tv');
@@ -165,7 +168,7 @@ async function slowLoad(host, disconnect) {
   let serial = 0, release, connected = true;
   const batches = [['play','volume'], ['toggle'], ['seek']];
   const ctx = {
-    display:true, client:'tv', live:true, flags:{host}, preparation:null,
+    window:{}, display:true, client:'tv', live:true, flags:{host}, preparation:null,
     data:{jobs:[]}, song:null, volume:1, vocalLevel:0, lyricsShift:0, videoShift:0,
     audio:{paused:true}, click(){}, render(){}, async followPreparation(){}, stopSong(){},
     async receive(event) {

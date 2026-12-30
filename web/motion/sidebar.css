@@ -60,6 +60,16 @@ body[data-layout] #deskTasks:is(:hover,[aria-expanded=true]) {color:var(--mark);
 }
 #library .track,#matches .track:has([data-act=play]) {cursor:pointer}
 #stage #sky,#stage #film {object-fit:cover;object-position:center}
+/* Keep the 16:10 WebGL surface at its own aspect even on WebKit versions
+   that resize a composited canvas to its CSS box. Size against the live
+   stage, including the open drawer. A video keeps its own intrinsic ratio. */
+@supports (width:1cqw) {
+  #stage #sky {
+    inset:50% auto auto 50%;
+    width:max(100cqw,160cqh);height:max(100cqh,62.5cqw);
+    transform:translate(-50%,-50%);
+  }
+}
 /* AppKit clips the extra paint. Keep the viewport, fonts, and buttons at
    their real size. Continue only background pixels, never the controls. */
 .mac-window.liveResize body[data-sidebar] {

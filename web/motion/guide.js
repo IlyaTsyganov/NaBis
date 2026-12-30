@@ -74,6 +74,7 @@ function guideRoute(from, to, bounds, backwards = false) {
 // while the sidebar presents the actual controls for each step.
 window.NaBisGuide = (() => {
   const sidebar = window.NaBisSidebar;
+  const guest = window.NaBisDesk?.guest;
   document.body.insertAdjacentHTML('beforeend', `
     <dialog id="guide" aria-labelledby="guideTitle" aria-describedby="guideCopy">
       <div id="guideSpot" aria-hidden="true"></div>
@@ -100,9 +101,14 @@ window.NaBisGuide = (() => {
     </dialog>`);
   const dialog = $('guide'), card = $('guideCard'), spot = $('guideSpot');
   const next = $('guideNext'), prev = $('guidePrev');
+  if (guest && !dialog.showModal) {
+    // A non-modal overlay must not leak inputs to the transport below it.
+    $('help').hidden=dialog.hidden=true;
+    return {start(){},finish(){},skip(){},active:()=>false};
+  }
   const active = () => dialog.open;
   let steps, index, frame, views;
-  const observer = new ResizeObserver(schedule);
+  const observer = typeof ResizeObserver==='undefined' ? {observe(){},disconnect(){}} : new ResizeObserver(schedule);
   const origin = $('guideOrigin');
   // Only a running transition owns an animation frame. A resize, Skip,
   // Esc or another step can clear it synchronously, including mid-flight.
@@ -293,7 +299,7 @@ window.NaBisGuide = (() => {
     add('search','#find','Найти','Нажми на лупу или Enter. Готовые песни можно спеть сразу, а записи из сети сначала нужно подготовить.');
     if (!$('results').hidden && !$('source').parentElement.hidden && !$('onlineGroup').hidden)
       add('search','#source','Источник','Источник меняет только результаты из сети. Песни из твоей библиотеки остаются на месте.');
-    if (!$('upload').hidden)
+    if (!guest && !$('upload').hidden)
       add('search','#upload','Выбрать файл','Можно подготовить караоке из своей записи и добавить локальный текст.');
     if (!$('deskTasks').disabled)
       add('search','#deskTasks:not(.noTasks)','Подготовка','Следи за ходом подготовки новых песен. Список открывается по нажатию.');
@@ -310,13 +316,17 @@ window.NaBisGuide = (() => {
     }
     add('history','#deskNav [data-view=history]','История','Здесь можно снова открыть песню или повторить поиск.');
     add('favorites','#deskNav [data-view=favorites]','Избранное','Нажми на сердечко у песни, чтобы быстро найти её здесь.');
-    add('queue','#deskNav [data-view=queue]','Очередь','Добавляй песни плюсом. Перетащи песню или поставь её следующей стрелкой вверх.');
+    if (!guest)
+      add('queue','#deskNav [data-view=queue]','Очередь','Добавляй песни плюсом. Перетащи песню или поставь её следующей стрелкой вверх.');
     add('queue','#themePicker','Тема','Выбери светлую, тёмную или системную тему.');
-    if (!$('network').hidden)
+    if (!guest && !$('network').hidden)
       add('queue','#network','Устройства','Подключи телефон или открой экран ТВ.');
     add('settings','#desktopSettings','Настройки','Здесь можно сменить язык и выбрать, как готовить новые песни.');
-    if (flags.separators)
+    if (!guest && flags.separators)
       add('settings','#opts [name=karaokeModel]','Подавление вокала','Выбери скорость и качество разделения голоса и музыки. Настройка действует только для новых песен.');
+    // While controlling another display we only have its remote, not
+    // the local stage controls that the existing steps describe.
+    if (guest && data.tv && !song) return list;
     if (!song || !$('vocalControl').hidden)
       add('stage','#vocalControl','Громкость вокала','Ползунок добавляет голос к минусу. Кнопка рядом выключает вокал и возвращает прежний уровень.');
     add('stage','#seek','Перемотка','Выбери место в песне. Текст, минус и вокал перейдут к нему вместе.');
@@ -399,7 +409,7 @@ window.NaBisGuide = (() => {
     if (previous && active()) fly(previous,delta < 0);
   }
   function start() {
-    if (active()) return;
+    if (active() || (guest && (!live || display))) return;
     showHUD();
     steps = tour();
     if (!steps.length) return;

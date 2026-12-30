@@ -74,11 +74,29 @@ def stage(destination, assets, *, share_weights=False, offline=False):
     for name, url in NOTICES.items():
         acquire(weights / name, url, None)
         shutil.copyfile(weights / name, target / name)
-    # Kim is a different model from the MIT Mel-Band RoFormer checkpoint.
     (target / "Kim-SOURCE.txt").write_text(
         "Kim Vocal 2 — Kimberley Jensen\n" + GITHUB + MODELS["kim"][0] +
-        "\nNo explicit redistribution license verified for these weights.\n", encoding="utf-8")
+        "\nMIT. Permission from the model author for use and redistribution:\n"
+        "https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/18\n",
+        encoding="utf-8")
     shutil.copyfile(ROOT / "NabyTune-Karaoke/separate.py", destination / "separate.py")
+
+
+def stage_timing(destination, source):
+    """Copy only pinned model files. No user settings, cache or library data."""
+    import audio_engine as audio
+    import syllable_timing as timing
+
+    manifest = {k: v for k, v in audio.FILES.items() if k.startswith("base/") or k == audio.RU_CTC}
+    manifest[timing.MODEL] = timing.SHA256
+    for name, digest in manifest.items():
+        src, dst = source / name, destination / "models" / name
+        if not src.is_file():
+            raise FileNotFoundError(src)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+        verify(dst, digest)
+        print("SHA-256 OK ", name, digest, flush=True)
 
 
 if __name__ == "__main__":
@@ -86,5 +104,9 @@ if __name__ == "__main__":
     parser.add_argument("app", type=Path)
     parser.add_argument("--share-weights", action="store_true")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--timing-assets", type=Path)
     args = parser.parse_args()
     stage(args.app, Path(os.getenv("NABIS_SEPARATOR_ASSETS", ROOT / ".work/assets")), share_weights=args.share_weights, offline=args.offline)
+    if args.timing_assets:
+        sys.path.insert(0, str(args.app.resolve()))
+        stage_timing(args.app, args.timing_assets)

@@ -243,6 +243,7 @@ const i18n = (() => {
     "Название": "Title",
     "Если загрузишь ролик, звук пойдёт на разделение, а изображение останется фоном.": "If you upload a video, we’ll separate its audio and use the video as the background.",
     "Свой клип, минус и язык": "Custom video, instrumental and language",
+    "До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC.": "Up to 12 minutes and 650 MB total. Instrumentals without vocals require an LRC file.",
     "До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC. Если отключить поиск, модели всё равно могут потребовать разовой загрузки.": "Up to 12 minutes and 650 MB total. Instrumentals without vocals require an LRC file. Models may need a one-time download even with online search off.",
     "Подготовить": "Prepare",
     "Загружаю…": "Uploading…",

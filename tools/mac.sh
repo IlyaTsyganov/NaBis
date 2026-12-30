@@ -3,12 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 test "$(uname -sm)" = "Darwin arm64"
 version=1.6.0
+build=160
 mode="${1:---dmg}"
 case "$mode" in
   --app|--dmg|--bootstrap|--offline-app) ;;
   *) echo "Usage: bash tools/mac.sh [--app|--dmg|--bootstrap|--offline-app]" >&2; exit 2 ;;
 esac
-if [[ "$mode" == --offline-app ]]; then
+sidebar="${NABIS_SIDEBAR:-0}"
+if [[ "$mode" == --offline-app || "$sidebar" == 1 ]]; then
   : "${NABIS_PYTHON_ROOT:?set the directory of the preinstalled Python runtime}"
   : "${NABIS_SEPARATOR_ASSETS:?set the directory containing weights}"
 fi
@@ -19,18 +21,46 @@ volume="$tmp/volume"
 product=NaBis
 display="На бис"
 identifier=io.github.ilyatsyganov.nabis
-if [[ "${NABIS_SIDEBAR:-0}" == 1 ]]; then
-  [[ "$mode" == --offline-app ]] || { echo 'Use --offline-app for the sidebar preview' >&2; exit 2; }
+if [[ "$sidebar" == 1 ]]; then
+  [[ "$mode" == --offline-app || "$mode" == --dmg ]] || { echo 'Use --offline-app or --dmg for Sidebar' >&2; exit 2; }
+  timing="${NABIS_TIMING_ASSETS:-$HOME/Library/Application Support/NaBis Sidebar/models}"
+  export COPYFILE_DISABLE=1
   product="NaBis Sidebar"
   display="На бис · Панель"
   identifier="$identifier.sidebar"
+  version="${NABIS_MAC_VERSION:-$version}"
+  build="${NABIS_MAC_BUILD:-161}"
+  [[ "$build" =~ ^[0-9]+$ ]] || exit 2
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 fi
 app="$volume/$product.app"
 res="$app/Contents/Resources"
 runtime="$res/runtime"
 mkdir -p "$res/app" "$app/Contents/MacOS" "$tmp/icon.iconset"
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$PWD/.work/swift-cache}"
-if [[ -n "${NABIS_PYTHON_ROOT:-}" ]]; then
+if [[ "$sidebar" == 1 ]]; then
+  # Keep node itself for yt-dlp. Drop developer tools, host-specific wrappers and caches.
+  rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
+    --exclude='/lib/python3.12/site-packages/bin/' --exclude='/lib/python3.12/site-packages/pip/' \
+    --exclude='/bin/pip*' --exclude='nodejs_wheel/include/' --exclude='nodejs_wheel/lib/' \
+    --exclude='nodejs_wheel/bin/npm' --exclude='nodejs_wheel/bin/npx' --exclude='nodejs_wheel/bin/corepack' \
+    "$NABIS_PYTHON_ROOT/" "$runtime/"
+  # uv may record its original absolute installation path in both files.
+  dylib="$runtime/lib/libpython3.12.dylib"
+  install_name_tool -id '@rpath/libpython3.12.dylib' "$dylib"
+  codesign --force --sign - --timestamp=none "$dylib"
+  "$runtime/bin/python3.12" -I -B - "$runtime" <<'PY'
+from pathlib import Path
+import runpy, sys
+config = Path(sys.argv[1]) / 'lib/python3.12/_sysconfigdata__darwin_darwin.py'
+if config.is_file():
+    prefix = runpy.run_path(str(config))['build_time_vars']['prefix']
+    if prefix.startswith('/Users/') or prefix.startswith('/private/'):
+        config.write_text(config.read_text().replace(prefix, '/__nabis_runtime__') +
+            '\nimport sys\nbuild_time_vars = {k: v.replace("/__nabis_runtime__", sys.prefix) '
+            'if isinstance(v, str) else v for k, v in build_time_vars.items()}\n')
+PY
+elif [[ -n "${NABIS_PYTHON_ROOT:-}" ]]; then
   cp -R "$NABIS_PYTHON_ROOT" "$runtime"
 else
   export UV_PYTHON_INSTALL_DIR="$tmp/toolchain"
@@ -50,16 +80,24 @@ if [[ "$mode" == --bootstrap ]]; then
   cp NabyTune-Karaoke/separate.py "$res/setup/NabyTune-Karaoke/"
   cp tools/{mac_models,mac_setup,benchmark_kim}.py "$res/setup/tools/"
 else
-  if [[ "$mode" == --offline-app ]]; then
+  if [[ "$mode" == --offline-app || "$sidebar" == 1 ]]; then
     "$py" -I -B -c 'import av, certifi, ctranslate2, fastapi, faster_whisper, imageio_ffmpeg, nodejs_wheel, onnxruntime, psutil, python_multipart, qrcode, scipy, uvicorn, yt_dlp, ytmusicapi, langdetect, opencc, pypinyin, pykakasi, korean_romanizer'
-    "$py" -E -s -B tools/mac_models.py "$res/app" --offline
+    stage=(tools/mac_models.py "$res/app" --offline)
+    if [[ "$sidebar" == 1 ]]; then
+      stage+=(--timing-assets "$timing")
+    fi
+    "$py" -E -s -B "${stage[@]}"
   else
     "$py" -I -B -m pip install --disable-pip-version-check --only-binary=:all: --target "$site" -r requirements.txt
     export SSL_CERT_FILE="$site/certifi/cacert.pem"
     "$py" -E -s -B tools/mac_models.py "$res/app"
   fi
 fi
-cp README.md SONG_CHECKS.md "$res/"
+if [[ "$sidebar" == 1 ]]; then
+  cp tools/sidebar-notices.md "$res/THIRD-PARTY.md"
+else
+  cp README.md SONG_CHECKS.md "$res/"
+fi
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" tools/icon.png --out "$tmp/icon.iconset/icon_${size}x${size}.png" >/dev/null
   n=$((2*size))
@@ -92,28 +130,44 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>NaBis</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>160</string>
+<key>CFBundleVersion</key><string>$build</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSLocalNetworkUsageDescription</key><string>Подключение телефона и телевизора к домашнему караоке.</string>
 </dict></plist>
 PLIST
-xcrun swiftc -O -framework AppKit -framework WebKit -target arm64-apple-macos15.0 tools/mac.swift -o "$app/Contents/MacOS/NaBis"
+sources=(tools/mac.swift)
+if [[ "$sidebar" == 1 ]]; then
+  plutil -insert NaBisUpdateRepository -string "${NABIS_UPDATE_REPOSITORY:-IlyaTsyganov/NaBis}" "$app/Contents/Info.plist"
+  plutil -insert NaBisUpdateKey -string "$(cat tools/sidebar-update.pub)" "$app/Contents/Info.plist"
+  cp tools/mac.swift "$tmp/main.swift"
+  sources=(-D NABIS_UPDATES "$tmp/main.swift" tools/mac_feed.swift tools/mac_update.swift)
+fi
+xcrun swiftc -O -framework AppKit -framework WebKit -target arm64-apple-macos15.0 "${sources[@]}" -o "$app/Contents/MacOS/NaBis"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
 if [[ "$mode" == --dmg ]]; then
   ln -s /Applications "$volume/Applications"
   dmg="$tmp/NaBis-$version-macOS-arm64.dmg"
-  hdiutil create -quiet -volname 'На бис' -srcfolder "$volume" -format UDZO -fs HFS+ "$dmg"
+  if [[ "$sidebar" == 1 ]]; then
+    cp tools/sidebar-install.txt "$volume/Установка · Install.txt"
+  fi
+  hdiutil create -quiet -volname "$display" -srcfolder "$volume" -format UDZO -fs HFS+ "$dmg"
   hdiutil verify "$dmg"
   hdiutil attach -nobrowse -readonly -mountpoint "$tmp/mounted" "$dmg"
-  app="$tmp/mounted/NaBis.app"
+  app="$tmp/mounted/$product.app"
   res="$app/Contents/Resources"
+  codesign --verify --deep --strict "$app"
 fi
 if [[ "$mode" == --app || "$mode" == --dmg ]]; then
   py="$res/runtime/bin/python3.12"
   export SSL_CERT_FILE="$res/runtime/lib/python3.12/site-packages/certifi/cacert.pem"
+  if [[ "$sidebar" == 1 ]]; then
+    export NABIS_MODELS="$res/app/models"
+    NABIS_TEST_PORT=$("$py" -I -B -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+    export NABIS_TEST_PORT
+  fi
   "$py" -E -s -B -X utf8 "$res/app/smoke.py"
   NABIS_HOME="$tmp/test-home" "$app/Contents/MacOS/NaBis" --self-test | tee "$tmp/ui.log"
   grep -q NABIS_GUI_OK "$tmp/ui.log"
@@ -121,8 +175,13 @@ if [[ "$mode" == --app || "$mode" == --dmg ]]; then
   cat "$PWD/.work/kim.json"
 fi
 if [[ "$mode" == --dmg ]]; then
+  if [[ "$sidebar" == 1 && -n "${NABIS_UPDATE_KEY:-}" ]]; then
+    xcrun swiftc -O tools/mac_sign.swift -o "$tmp/sign"
+    "$tmp/sign" sign "$NABIS_UPDATE_KEY" tools/sidebar-update.pub "$dmg"
+    mv "$dmg.sig" dist/
+  fi
   mv "$dmg" dist/
-  shasum -a 256 "dist/$(basename "$dmg")"
+  (cd dist && shasum -a 256 "$(basename "$dmg")" | tee "$(basename "$dmg").sha256")
 else
   if [[ -e "dist/$product.app" ]]; then
     mv "dist/$product.app" "dist/$product-previous-$(date +%Y%m%d-%H%M%S).app"

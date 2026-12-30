@@ -19,6 +19,37 @@ def request(client):
 
 
 class MacDesktop(unittest.TestCase):
+    def test_bundled_models_are_read_only_and_no_network_fallback(self):
+        import audio_engine as audio
+        import syllable_timing as timing
+        with tempfile.TemporaryDirectory() as tmp, patch("urllib.request.urlopen") as remote:
+            root = Path(tmp)
+            mock, output = root / "input", root / "app"
+            (mock / "base").mkdir(parents=True)
+            data = b"model"
+            sha = hashlib.sha256(data).hexdigest()
+            names = ["base/model.bin", audio.RU_CTC, timing.MODEL]
+            for item in names + ["private.json"]:
+                (mock / item).write_bytes(data)
+            with (patch.object(audio, "FILES", {k: sha for k in names[:-1]}),
+                  patch.object(timing, "SHA256", sha),
+                  patch.object(audio, "_local_models", output / "models"),
+                  patch.object(audio, "MODELS", output / "models"),
+                  patch.dict("os.environ", {"NABIS_SIDEBAR": "1"}), patch("builtins.print")):
+                mac_models.stage_timing(output, mock)
+                self.assertFalse((audio.MODELS / "private.json").exists())
+                self.assertEqual(audio.model_file(audio.RU_CTC, None).read_bytes(), data)
+                (audio.MODELS / audio.RU_CTC).write_bytes(b"damaged")
+                with self.assertRaises(audio.UserError):
+                    audio.model_file(audio.RU_CTC, None)
+                (audio.MODELS / "base/model.bin").unlink()
+                with self.assertRaises(audio.UserError):
+                    audio.model_file("base/model.bin", None)
+                (mock / timing.MODEL).write_bytes(b"damaged")
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    mac_models.stage_timing(output, mock)
+            remote.assert_not_called()
+
     @patch.object(server, "DESKTOP_PLAYER", True)
     def test_platform_independent_player_and_loopback_boundary(self):
         local = request("127.0.0.1")

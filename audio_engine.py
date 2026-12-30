@@ -45,6 +45,12 @@ class UserError(Exception):
 
 
 def model_file(key, note):
+    if MODELS == _local_models and os.environ.get("NABIS_SIDEBAR") == "1":
+        # This bundle is read-only, including when running from the mounted DMG.
+        path = _local_models.parent / "weights" / key if key == KIM else MODELS / key
+        if path.is_file() and verify(path, FILES[key]):
+            return path
+        raise UserError(f"Не удалось запустить {key}. Проверь файлы приложения.")
     if key == KIM and "NABIS_MODELS" not in os.environ:
         bundled = Path(__file__).resolve().parent / "weights" / key
         if bundled.is_file() and verify(bundled, FILES[key]):

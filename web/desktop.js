@@ -86,7 +86,12 @@ window.NaBisDesktop = (() => {
       slotObserver = new ResizeObserver(entries => {
         for (const {target, contentRect} of entries) {
           const line = lines.get(target);
-          if (line) line.available = Math.round(contentRect.width);
+          if (!line) continue;
+          // A phone rotation or a drawer can change both the visible slot
+          // and the glyph widths. Keep width-only resizes cheap.
+          if (target.clientHeight !== line.height && target.children.length) {
+            prepareLine(target);
+          } else line.available = Math.round(contentRect.width);
         }
       });
       elements.forEach(el=>slotObserver.observe(el));
@@ -97,7 +102,8 @@ window.NaBisDesktop = (() => {
       return {x:rtl ? element.clientWidth - word.offsetLeft - width : word.offsetLeft, width};
     });
     const last = words.at(-1);
-    lines.set(element,{words,rtl,width:last ? last.x + last.width : 0,available:element.clientWidth,offset:0});
+    lines.set(element,{words,rtl,width:last ? last.x + last.width : 0,
+      available:element.clientWidth,height:element.clientHeight,offset:0});
     element.scrollLeft = 0;
   }
   function followLine(element, row, time) {
@@ -218,6 +224,10 @@ window.NaBisDesktop = (() => {
         visible[index] = next;
         renderLyricRow(element, row);
         if (window.NaBisSidebar && row) prepareLine(element);
+        else if (window.NaBisSidebar) {
+          lines.delete(element);
+          element.classList.remove('moreLeft','moreRight');
+        }
       }
       if (!row) return;
       element.classList.toggle('preview', index !== active);
@@ -230,6 +240,12 @@ window.NaBisDesktop = (() => {
       });
       if (window.NaBisSidebar) followLine(element,row,time);
     });
+  }
+  // The shared renderer does not opt a LAN page into the native audio graph.
+  // Keep the existing paired, rolling and fallback clocks in pair.js.
+  if (document.body?.dataset?.lan != null) {
+    window.NaBisLyrics = {draw, cueAt, splitRests};
+    return;
   }
   // Connect the two existing local media elements once. During worklet
   // startup or failure the graph has a direct, audible path to the output.

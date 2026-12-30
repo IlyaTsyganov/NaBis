@@ -329,6 +329,13 @@ window.NaBisPair = (() => {
       if (!context || context.state === 'closed') {
         const Audio = window.AudioContext || window.webkitAudioContext;
         if (!Audio) return null;
+        // Safari's default Web Audio session can follow the iPhone ringer
+        // even while the playback clock advances. Select media playback
+        // during the user's gesture, before opening the shared output.
+        try {
+          const session = navigator.audioSession;
+          if (session && session.type !== 'playback') session.type = 'playback';
+        } catch {} // An optional/readonly audio session must not block audio.
         // Some older implementations only accept a no-argument constructor.
         try { context = new Audio({latencyHint:'interactive'}); }
         catch (error) {

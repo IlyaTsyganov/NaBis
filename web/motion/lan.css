@@ -1,0 +1,282 @@
+/* LAN only. Keep the desktop's scrolling elements (the drawer and the
+   guide save their positions), without a native caption or window grips. */
+body[data-lan] {
+  --safe-x:max(env(safe-area-inset-left),env(safe-area-inset-right));
+  --safe-top:env(safe-area-inset-top);
+  --safe-bottom:env(safe-area-inset-bottom);
+  --bar-height:calc(60px + 16 * var(--room,0px));
+  --side-height:calc(var(--bar-height) + var(--safe-top) + 1px);
+  --frame-width:min(92%,1480px,100% - 2 * var(--safe-x));
+  display:flex;flex-direction:column;min-width:0;min-height:0;
+  height:100vh;height:100dvh;overflow:hidden;
+  -webkit-text-size-adjust:100%;text-size-adjust:100%;
+}
+body[data-lan] > header {flex:none;padding-top:var(--safe-top)}
+body[data-lan] .frame.bar {width:var(--frame-width);height:var(--bar-height)}
+body[data-lan] #controls #display {display:grid}
+body[data-lan] #help {display:inline-flex}
+body[data-lan] #sideDesk:not([data-side]) {
+  display:flex;flex-direction:column;flex:1 1 0;min-height:0;
+  width:var(--frame-width);overflow:hidden;
+  padding:calc(12px + 12 * var(--room)) 0 max(8px,var(--safe-bottom));
+}
+body[data-lan] .lower,
+body[data-lan] .lower > section,
+body[data-lan] #results {
+  display:flex;flex-direction:column;flex:1 1 0;min-height:0;width:100%;overflow:hidden;
+}
+body[data-lan] :is(#results,.lower) {margin:0}
+body[data-lan] :is(.heading,#remote,.hero) {flex:none}
+body[data-lan] :is(#library,#queue,#matches) {
+  flex:1 1 0;min-height:0;overflow:auto;overflow-x:hidden;
+  overscroll-behavior:contain;align-content:start;padding-bottom:10px;
+}
+body[data-lan] [data-presentation=grid] #library {grid-auto-rows:max-content}
+body[data-lan] #sideDesk:not([data-side]) > .hero {
+  width:100%;margin:0 auto calc(12px + 12 * var(--room));
+}
+body[data-lan] #browse #searchTitle {
+  opacity:var(--headline-focus,1);filter:blur(calc(3px - 3px * var(--headline-focus,1)));
+  pointer-events:none;
+}
+body[data-lan] #search {margin-top:calc(19px * var(--headline,1))}
+body[data-lan] #sideDesk #search .tools {display:none}
+body[data-lan] #preferences label > span:first-child {color:var(--soft)}
+body[data-lan] #sideDesk.hasResults #searchTitle {display:none}
+body[data-lan] #sideDesk.hasResults #search {margin-top:0}
+body[data-lan] #sideDesk #results {flex:1 1 0;margin:0}
+body[data-lan] #mini {position:static;flex:none}
+body[data-lan] #mini .row {width:var(--frame-width);padding:8px 0}
+body[data-lan] #remote {margin-bottom:12px}
+body[data-lan] #remote .row {padding:5px 0}
+body[data-lan] #sideJobs {max-height:calc(100dvh - var(--side-height) - var(--safe-bottom) - 12px)}
+body[data-lan] #sideDesk[data-side].frame:not([hidden]) {
+  padding-right:max(13px,env(safe-area-inset-right));
+  padding-bottom:max(8px,var(--safe-bottom));
+}
+body[data-lan] #songActions {z-index:18}
+body[data-lan] #songActions button:last-child {color:var(--ink)}
+body[data-lan] #queue .queueItem {touch-action:pan-y pinch-zoom;cursor:default}
+body[data-lan] :is(button,.brand) {touch-action:manipulation;-webkit-user-select:none;user-select:none}
+body[data-lan] :is(#query,#sideFilter,#pin,textarea) {-webkit-user-select:text;user-select:text}
+body[data-lan] :is(#shade,#sideJobs,#remote) {overflow-wrap:anywhere}
+body[data-lan] #shade {
+  padding:max(12px,var(--safe-top)) max(12px,var(--safe-x)) max(12px,var(--safe-bottom));
+}
+body[data-lan] #popup {max-height:100%}
+body[data-lan] #content :is(button:not(.round),.btn) {white-space:normal}
+body[data-lan] #guideCard {overflow:auto}
+body[data-lan] #guide .guideActions {flex-wrap:wrap}
+
+/* The login screen must still scroll when a keyboard occupies most of a
+   landscape phone. The field retains its native selection and paste menu. */
+body[data-lan] #gate {
+  width:100%;max-width:430px;min-height:0;overflow:auto;
+  padding:24px max(20px,var(--safe-x)) max(24px,var(--safe-bottom));
+  color:var(--ink);justify-content:flex-start;
+}
+body[data-lan] #gate h1 {font-size:36px}
+body[data-lan] #gate p {color:var(--soft)}
+body[data-lan] #login {width:100%}
+body[data-lan] #pin {background:var(--surface);color:var(--ink);border-color:var(--rule)}
+body[data-lan] #pin:focus {border-color:var(--mark);box-shadow:0 0 0 4px var(--selected)}
+body[data-lan] #login .accent {background:var(--primary);color:var(--on-primary)}
+
+/* A remote is in the main view. Only the TV client enters the full-bleed
+   display mode. Leave its own exit and fullscreen buttons reachable. */
+body[data-lan].lanDisplay > header {display:none}
+body[data-lan] #stage .hud {
+  left:max(3.2cqw,env(safe-area-inset-left));right:max(3.2cqw,env(safe-area-inset-right));
+}
+body[data-lan] #stage .hud.bottom {bottom:max(3.2cqh,var(--safe-bottom))}
+body[data-lan].lanDisplay #stage .hud.top {top:max(12px,var(--safe-top))}
+body[data-lan] #stage #cue > :is(#current,#upcoming) {max-width:min(94cqw,100cqw - 2 * var(--safe-x))}
+body[data-lan] #stage #cue.parallel > :is(#current,#upcoming) {height:2.15em;min-height:2.15em}
+body[data-lan] #stage #wordLine {display:none}
+body[data-lan] #stage #resume {max-width:92%;white-space:normal}
+body[data-lan] #stage .hud .stretch {min-width:0}
+body[data-lan] #stage :is(#now,#by) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body[data-lan] #stage #toggleVocal {white-space:normal}
+
+/* Six sections and player controls need separate rows on a phone. Keep
+   the touch targets instead of scaling down the desktop toolbar. */
+@media (max-width:700px) {
+  body[data-lan] {
+    --bar-height:98px;--side-width:min(100vw,408px);
+    --frame-width:calc(100% - 2 * max(12px,var(--safe-x)));
+  }
+  body[data-lan] .frame.bar {
+    grid-template-columns:minmax(0,1fr) max-content;grid-template-rows:48px 44px;
+    align-content:center;gap:0;
+  }
+  body[data-lan] #deskNav {
+    grid-area:2/1/3/-1;grid-auto-columns:1fr;gap:4px;
+  }
+  body[data-lan] #deskNav button {justify-content:center;grid-template-columns:20px auto}
+  body[data-lan] #controls {grid-area:1/2;gap:3px}
+  body[data-lan] #controls :is(.sub,#help,#deskTasks) {width:38px;height:40px;padding:0;justify-content:center}
+  body[data-lan] #controls #themePicker button {width:34px;height:34px}
+  body[data-lan] .bar .captionSlot {display:none}
+  body[data-lan]:has(#controls[hidden]) {--bar-height:54px}
+  body[data-lan] .bar:has(#controls[hidden]) {display:flex;justify-content:center}
+  body[data-lan] #sideDesk:not([data-side]) {padding-top:14px}
+  body[data-lan] #sideDesk:not([data-side]) .heading {flex-wrap:wrap}
+  body[data-lan] #sideDesk #browse #searchTitle {
+    font-size:30px;line-height:1.16;height:auto;opacity:1;filter:none;
+    text-wrap:balance;overflow-wrap:anywhere;
+  }
+  body[data-lan] #sideDesk:not([data-side]) > .hero {margin-bottom:16px}
+  body[data-lan] #sideDesk #find {flex-basis:48px;width:48px;min-width:48px}
+  body[data-lan] #find span {display:none}
+  body[data-lan] #search .fields {padding-left:6px}
+  body[data-lan] #sideDesk :is(#sideFilter,#source,#preferences select) {font-size:16px}
+  body[data-lan] #sideDesk #source {height:40px}
+  body[data-lan] #sideDesk #matches {padding-inline:1px}
+  body[data-lan] #sideDesk #matches .track {
+    display:grid;grid-template-columns:42px minmax(0,1fr);gap:8px 10px;
+  }
+  body[data-lan] #sideDesk #matches .track .artwork {width:42px;height:42px}
+  body[data-lan] #sideDesk #matches .hitActions {grid-column:1/-1;flex-wrap:wrap;gap:4px}
+  body[data-lan] #sideDesk #matches .hitActions .favorite {margin-inline-end:auto}
+  body[data-lan] #sideDesk #matches .hitActions :is(.round,.accent,.prepareTrack) {min-height:40px}
+  body[data-lan] #sideDesk #matches .hitActions .round {min-width:38px}
+  body[data-lan] :is(#lineup,#popup) {padding:14px}
+  body[data-lan] #lineup .row {gap:6px}
+  body[data-lan] #sideDesk #remote {padding:4px 10px}
+  body[data-lan] :is(#remote,#mini) .row {gap:3px}
+  body[data-lan] :is(#remote,#mini) .round {width:40px;height:40px}
+  body[data-lan] #remote .row>i {display:none}
+  body[data-lan] #remote input {height:28px}
+  body[data-lan] #preferences .prefsColumn {width:min(100% - 12px,660px)}
+  body[data-lan] #preferences label:not(.check) {grid-template-columns:minmax(0,1fr)}
+  body[data-lan] #preferences select {height:44px}
+  body[data-lan] #guideCard {padding:14px}
+  body[data-lan] #guideGreeting {font-size:34px;line-height:1.25}
+  body[data-lan] #guideGreeting p {font-size:18px;line-height:1.35}
+  body[data-lan] #guide .guideActions {gap:6px}
+  body[data-lan] #guide button {min-height:40px;padding:8px 10px}
+  /* The drawer overlays the live canvas here. Shrinking it would leave
+     less than a word of usable space or even a zero-width audio scene. */
+  body[data-lan].sideStage #stage {right:0}
+  body[data-lan] #sideDesk[data-side].frame:not([hidden]) {z-index:13}
+  body[data-lan].sideOpen #stage .hud {opacity:0;pointer-events:none}
+  body[data-lan] #waiting h2 {font-size:30px}
+  body[data-lan] #waiting p {font-size:16px}
+}
+@media (max-width:700px) and (min-height:665px) {
+  body[data-lan] #sideDesk:not([data-side],.hasResults) #search {margin-top:14px}
+}
+@media (max-width:374px) {
+  body[data-lan] .bar:has(#controls:not([hidden])) .brand {font-size:0;gap:0}
+}
+@media (max-width:540px) {
+  body[data-lan] #sideDesk #historyTabs {order:1}
+  body[data-lan] #sideDesk #clearHistory {order:2}
+  body[data-lan] #sideDesk #viewPicker {margin-inline-start:auto}
+  body[data-lan] #sideDesk #viewPicker button {height:36px;width:38px}
+  body[data-lan] #library .songs {--length:46px;--actions:118px;--px:2px}
+  body[data-lan] #library .songs .tableButtons {gap:0}
+  body[data-lan] #library .songs .tableButtons .round {height:40px;width:38px}
+  body[data-lan] #library .songs .tableButtons .refind {padding-inline:3px}
+  body[data-lan] [data-presentation=grid] #library:has(.track) {gap:16px 12px}
+  body[data-lan] [data-presentation=grid] #library .track {grid-template-columns:minmax(0,1fr) auto;gap:4px}
+  body[data-lan] [data-presentation=grid] #library .track .stretch {grid-column:1/-1;min-width:0}
+  body[data-lan] [data-presentation=grid] #library .track .round {width:38px;height:38px}
+  body[data-lan] [data-presentation=grid] #library .track [data-act=add] {justify-self:end}
+}
+@media (max-width:359px) {
+  body[data-lan] #library .songs {--length:0px}
+  body[data-lan] #library .songs .length {display:none}
+}
+@media (max-height:664px) {
+  body[data-lan] #sideDesk #searchTitle {display:none}
+  body[data-lan] #sideDesk #search {margin-top:0}
+  body[data-lan] #sideDesk:not([data-side]) > .hero {margin-bottom:8px}
+}
+@media (max-height:500px) {
+  body[data-lan] #sideDesk:not([data-side]) {padding-top:6px}
+  body[data-lan] #sideDesk:not([data-side]):has(#remote:not([hidden])) {overflow-y:auto}
+  body[data-lan] #sideDesk:not([data-side]):has(#remote:not([hidden])) :is(#results,.lower) {min-height:148px}
+  body[data-lan] #gate {gap:10px;padding-block:10px;max-width:540px}
+  body[data-lan] #gate h1 {font-size:28px}
+  body[data-lan] #login {display:flex;gap:10px}
+  body[data-lan] #login button {width:auto}
+  body[data-lan] #pin {margin:0;padding:8px}
+  body[data-lan] #guideCard {padding:10px 14px;max-height:calc(100dvh - 34px)}
+  body[data-lan] #guideTitle {margin:4px 0}
+  body[data-lan] #guide .guideActions {margin-top:8px}
+}
+@media (min-width:540px) and (max-width:1169px) and (max-height:500px) {
+  body[data-lan] {--bar-height:50px}
+  body[data-lan] .frame.bar {
+    display:grid;grid-template-columns:max-content minmax(0,1fr) max-content;
+    grid-template-rows:1fr;gap:4px;
+  }
+  body[data-lan] #deskNav,body[data-lan] #controls {grid-area:auto;gap:2px}
+  body[data-lan] #deskNav {grid-auto-columns:minmax(36px,44px)}
+  body[data-lan] #controls :is(.sub,#help,#deskTasks) {width:36px;height:38px;padding:0;justify-content:center}
+  body[data-lan] #controls #themePicker button {width:32px;height:34px}
+}
+@media (min-width:540px) and (max-width:700px) and (max-height:500px) {
+  body[data-lan] .bar:has(#controls:not([hidden])) .brand {font-size:0;gap:0}
+}
+@media (pointer:coarse) {
+  body[data-lan] #stage input[type=range] {height:34px;touch-action:pan-y}
+  body[data-lan] #sideDesk :is(#sideFilter,#source,#preferences select) {font-size:16px}
+  body[data-lan] #popup :is(input:not([type=checkbox],[type=range]),select,textarea) {font-size:16px}
+  body[data-lan] #sideDesk[data-side] .row .round {width:36px;height:38px}
+  body[data-lan] #songActions button {min-height:44px}
+}
+@container karaoke (max-width:580px) {
+  body[data-lan] #stage #cue {--cue-size:32px}
+  body[data-lan] #stage #cue.parallel {--cue-size:26px}
+  body[data-lan].sideStage #stage #cue {
+    top:calc(50% + 34px + (var(--safe-top) - var(--safe-bottom)) / 2);
+    transform:translateY(-50%);
+  }
+  body[data-lan] #stage .hud.top {gap:6px}
+  body[data-lan] #stage .hud .vocalControl {max-width:100%;padding:5px 7px;gap:4px}
+  body[data-lan] #stage .hud .vocalControl input {width:94px;min-width:54px;flex-shrink:1}
+  body[data-lan] #stage .hud .vocalControl button {flex-shrink:1}
+  body[data-lan] #stage .hud .round:not(.big) {width:38px;height:38px}
+  body[data-lan] #stage .hud.bottom {bottom:max(12px,var(--safe-bottom))}
+  body[data-lan] #stage .transport > div {gap:3px;min-width:0}
+  body[data-lan] #stage .transport > div:nth-child(2) {flex:none;gap:5px}
+  body[data-lan] #stage #volume {display:none}
+}
+@container karaoke (min-width:398px) and (max-height:500px) {
+  body[data-lan] #stage .hud.top {top:calc(var(--side-height) + 5px);gap:6px}
+  body[data-lan] #stage .hud.top .vocalControl {position:static;padding-block:3px}
+  body[data-lan] #stage .hud.top .stretch {padding-block:0}
+  body[data-lan] #stage .hud.bottom {
+    display:grid;grid-template-columns:minmax(0,1fr) auto;
+    align-items:center;gap:12px;bottom:max(8px,var(--safe-bottom));padding:0;
+  }
+  body[data-lan] #stage .hud.bottom .progress {gap:6px}
+  body[data-lan] #stage .hud.bottom .transport > div {flex:none;gap:4px}
+  body[data-lan] #stage .hud.bottom .transport {gap:4px}
+  body[data-lan] #stage .transport .big {width:42px;height:42px}
+  body[data-lan] #stage #volume {display:none}
+  body[data-lan].sideStage #stage #cue,
+  body[data-lan].lanDisplay #stage #cue {
+    --cue-size:32px;top:calc(50% + 24px);transform:translateY(-50%);
+  }
+  body[data-lan] #stage #cue.parallel {--cue-size:24px}
+  body[data-lan].lanDisplay #stage #cue {top:50%}
+  body[data-lan] #stage #counter {height:28px;margin-bottom:3px}
+  body[data-lan] #stage #upcoming {margin-top:4px}
+}
+/* Browser bars can leave less than 300px in landscape. The countdown
+   then occupies a fixed gutter, outside both pairs of lyric lines. */
+@container karaoke (min-width:398px) and (max-height:312px) {
+  body[data-lan].sideStage #stage #counter {
+    position:absolute;left:calc(var(--safe-x) + 6px);top:50%;
+    transform:translateY(-50%);margin:0;
+  }
+  body[data-lan].sideStage #stage #cue > :is(#current,#upcoming) {
+    max-width:calc(100cqw - 2 * (var(--safe-x) + 42px));
+  }
+}
+@container karaoke (max-width:397px) and (max-height:520px) {
+  body[data-lan].sideStage #stage #cue {top:calc(50% + 54px)}
+}

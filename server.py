@@ -57,6 +57,11 @@ MOTION_SCRIPTS = (
     "trumpet.js", "accordion.js", "dj.js", "studio.js", "sound.js",
 )
 MOTION_SOUNDS = ("press.wav", "boom.wav", "glass.wav")
+PANEL_SCRIPTS = ("sidebar.js", "library.js", "finder.js", "guide-effects.js", "guide.js", "tips.js")
+# Only the shared interface is needed to render the PIN screen. Native window
+# controls, sound effects and the 3D instrument engine stay on the host.
+LAN_UI = ("stage.css", "desk.css", "sidebar.css", "lan.css", "desk.js", *PANEL_SCRIPTS)
+LAN_PATHS = frozenset(["/desktop.js", *(f"/motion/{name}" for name in LAN_UI)])
 
 
 class PreparationQueue(queue.Queue):
@@ -416,7 +421,9 @@ async def guard(req: Request, call_next):
             return JSONResponse(
                 {"error": "Превышен размер запроса. Для файлов вместе доступно 650 МБ."}, 413
             )
-    if not auth(req) and req.url.path not in (
+    language_pack = re.fullmatch(r"/locales/[a-z]{2}\.json", req.url.path)
+    public_ui = SIDEBAR and DESKTOP_PLAYER and req.url.path in LAN_PATHS
+    if not auth(req) and not public_ui and not language_pack and req.url.path not in (
         "/",
         "/main.js",
         "/i18n.js", "/sky.js", "/pair.js",
@@ -447,34 +454,36 @@ async def guard(req: Request, call_next):
 
 @app.get("/")
 def page(req: Request):
-    if DESKTOP_PLAYER and local(req):
+    host = local(req)
+    if DESKTOP_PLAYER and (host or SIDEBAR):
         page = (WEB / "index.html").read_text(encoding="utf-8")
         page = page.replace('<div id="wordLine"><div></div></div>', '')
-        page = page.replace('</head>', '<link rel="stylesheet" href="/motion/stage.css">'
-                            '<link rel="stylesheet" href="/motion/desk.css">'
-                            '<link rel="stylesheet" href="/window.css"></head>')
-        page = page.replace('</body>', '<script src="/motion/desk.js"></script></body>')
+        styles = ["motion/stage.css", "motion/desk.css"]
+        scripts = ["desktop.js"]
+        views = ["desk.js"]
+        if host:
+            styles.append("window.css")
+            scripts = ["window.js", *scripts, *(f"motion/{path}" for path in MOTION_SCRIPTS), "encore.js"]
         if SIDEBAR:
-            page = page.replace('<body>', '<body data-sidebar>')
+            page = page.replace('<body>', '<body data-sidebar>' if host else '<body data-sidebar data-lan>')
             page = page.replace('<script src="/search.js"></script>', '')
-            page = page.replace('</head>', '<link rel="stylesheet" href="/motion/sidebar.css"></head>')
-            page = page.replace('</body>', '<script src="/motion/sidebar.js"></script>'
-                                '<script src="/motion/library.js"></script>'
-                                '<script src="/motion/finder.js"></script>'
-                                '<script src="/motion/guide-effects.js"></script>'
-                                '<script src="/motion/guide.js"></script>'
-                                '<script src="/motion/tips.js"></script></body>')
-        motion = ''.join(f'<script src="/motion/{path}"></script>' for path in MOTION_SCRIPTS)
-        return HTMLResponse(page.replace('<script src="/main.js">',
-            '<script src="/window.js"></script><script src="/desktop.js"></script>'
-            f'{motion}'
-            '<script src="/encore.js"></script><script src="/main.js">'))
+            styles.append("motion/sidebar.css")
+            views.extend(PANEL_SCRIPTS)
+            if not host:
+                styles.append("motion/lan.css")
+        head = ''.join(f'<link rel="stylesheet" href="/{path}">' for path in styles)
+        before = ''.join(f'<script src="/{path}"></script>' for path in scripts)
+        after = ''.join(f'<script src="/motion/{path}"></script>' for path in views)
+        page = page.replace('</head>', head + '</head>').replace('</body>', after + '</body>')
+        return HTMLResponse(page.replace('<script src="/main.js">', before + '<script src="/main.js">'))
     return FileResponse(WEB / "index.html")
 
 
 @app.get("/api/init")
 def init(req: Request):
     result = {"host": local(req), "access": auth(req), "services": discovery.SOURCES}
+    if SIDEBAR:
+        result["modelsIncluded"] = True
     if DESKTOP_PLAYER and result["host"]:
         result["separators"] = audio_engine.SEPARATORS
         result["defaultSeparator"] = audio_engine.DEFAULT_SEPARATOR
@@ -1145,11 +1154,11 @@ def poll(body: dict, req: Request):
 
 @app.get("/motion/{asset}")
 def motion_asset(req: Request, asset: str):
-    if not DESKTOP_PLAYER or not local(req):
-        return Response(status_code=404)
-    if SIDEBAR and asset in ("sidebar.css", "sidebar.js", "library.js", "finder.js", "guide-effects.js", "guide.js", "tips.js"):
+    if DESKTOP_PLAYER and SIDEBAR and asset in LAN_UI:
         kind = "text/css" if asset.endswith(".css") else "text/javascript"
         return FileResponse(WEB / "motion" / asset, media_type=kind)
+    if not DESKTOP_PLAYER or not local(req):
+        return Response(status_code=404)
     if asset in ("stage.css", "desk.css"):
         return FileResponse(WEB / "motion" / asset, media_type="text/css")
     if asset in MOTION_SOUNDS:
@@ -1172,6 +1181,8 @@ def interface_locale(code: str):
 
 @app.get("/{asset}")
 def asset_file(asset: str, req: Request):
+    if DESKTOP_PLAYER and SIDEBAR and asset == "desktop.js":
+        return FileResponse(WEB / asset, media_type="text/javascript")
     if DESKTOP_PLAYER and local(req) and asset in ("desktop.js", "bass.js", "limiter.js", "encore.js", "window.js"):
         return FileResponse(WEB / asset, media_type="text/javascript")
     if DESKTOP_PLAYER and local(req) and asset == "window.css":

@@ -15,7 +15,7 @@ controls.display.click = () => applied.push('display');
 controls.remoteSeek.max = 1000;
 const $ = id => controls[id];
 const ctx = {
-  $, window:{}, document:{}, display:false, data:{tv:null}, i18n:{lang:'ru'},
+  $, window:{}, document:{}, display:false, guest:false, data:{tv:null}, i18n:{lang:'ru'},
   pollSession:{screen:'first'}, audio:{paused:false}, toggle(){applied.push('toggle');},
   stopSong(){applied.push('stop');},advance(){applied.push('next');},
   byId:{a:{duration:100,clip:true,vocal:true},b:{duration:200}},
@@ -50,7 +50,38 @@ const input = (control,value) => {control.value=value;control.oninput();};
 const shifts = () => $('content').querySelectorAll('[data-shift]');
 const a = {id:'a', screen:'first', playback:11, time:10, volume:.9, vocal:.25};
 
+function songActions(){
+  const popup={style:{},setAttribute(){},firstElementChild:{focus(){}}};
+  const room={
+    guest:true,live:true,display:false,window:{addEventListener(){}},
+    document:{createElement:()=>popup,body:{append(){}},addEventListener(){}},
+    desk:{isFavorite:()=>false},panel:{current:()=>false},byId:{a:{vocal:true,text:true,temporary:true}},
+    $,icon:String,tr:String,guard:fn=>fn,clamp:n=>n,innerWidth:390,innerHeight:840,
+  };
+  vm.runInNewContext(library.slice(library.indexOf('const popup='),library.indexOf('function chooseFromMenu(')),room);
+  const trigger={getBoundingClientRect:()=>({right:100,bottom:100}),focus(){}};
+  const open=()=>room.menu('a',trigger,{type:'click'});
+  open();
+  assert.equal(popup.hidden,false,'a browser without native popovers can open the same menu');
+  assert.match(popup.innerHTML,/В очередь.*Сохранить песню.*Подробнее/);
+  assert.doesNotMatch(popup.innerHTML,/Сверить с вокалом|Изменить текст|Удалить песню/);
+  popup.onkeydown({key:'Escape',stopPropagation(){},preventDefault(){}});
+  assert.equal(popup.hidden,true);
+  room.display=true;
+  open();
+  assert.equal(popup.hidden,true,'no library popover on the TV');
+  room.display=false;
+  room.live=false;
+  open();
+  assert.equal(popup.hidden,true,'no library popover on the PIN screen');
+  room.guest=false;
+  room.live=true;
+  open();
+  assert.match(popup.innerHTML,/Изменить текст.*Сверить с вокалом.*Удалить песню/);
+}
+
 async function check() {
+  songActions();
   status({id:'', screen:'first', volume:.4});
   ctx.devices();
   const staleScreen = $('manageScreen');
@@ -61,7 +92,13 @@ async function check() {
   ctx.devices();
   $('manageScreen').onclick();
   assert.deepEqual(applied.splice(0),['display']);
+  ctx.guest=true;
+  ctx.devices();
+  assert.equal($('manageNetwork'),undefined,'guest cannot configure access');
   status({id:'', screen:'first', volume:.4});
+  ctx.devices();
+  assert.equal($('manageScreen'),undefined,'guest cannot disconnect another display');
+  assert.equal($('remote').hidden,false,'the paired remote is still available');
   $('remoteToggle').onclick();
   assert.deepEqual(sent.splice(0),[['toggle','',true,null,'first']]);
   ctx.settings(true);

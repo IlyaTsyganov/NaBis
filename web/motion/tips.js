@@ -3,6 +3,7 @@
 // The same controls move between the stage, drawer and library. Read the
 // current localized caption only when a pointer actually settles on one.
 (() => {
+  const guest = window.NaBisDesk?.guest;
   const selector = 'button:not(.coverPlay), input:not([type=password]), select, #now, #by, th.length';
   const tip = document.createElement('div');
   tip.id = 'compactTip';
@@ -45,7 +46,7 @@
   }
   function reveal() {
     const el = current;
-    if (!el?.isConnected || !el.getClientRects().length || window.NaBisGuide.active() ||
+    if ((guest && !live) || !el?.isConnected || !el.getClientRects().length || window.NaBisGuide?.active() ||
         el.closest('[inert],#stage.quiet') || !el.matches(':hover,:focus-visible')) return hide();
     const text = label(el);
     if (!text) return hide();
@@ -60,6 +61,7 @@
     tip.style.top = Math.round(clamp(y,top,innerHeight-h-8))+'px';
   }
   function enter(e) {
+    if (guest && (!live || e.target.closest?.('#gate'))) return;
     const el = e.target.closest?.(selector);
     if (!el || el === current || e.pointerType === 'touch' || e.buttons ||
         (e.type === 'focusin' && !el.matches(':focus-visible'))) return;
@@ -81,5 +83,6 @@
     document.addEventListener(event,hide,true);
   window.addEventListener('resize',hide);
   window.addEventListener('blur',hide);
+  if (guest) new MutationObserver(()=>{if (!live) hide();}).observe($('gate'),{attributes:true,attributeFilter:['hidden']});
   i18n.onChange(hide);
 })();

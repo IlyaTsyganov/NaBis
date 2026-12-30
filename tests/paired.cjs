@@ -119,6 +119,27 @@ const native = Object.assign(new Node(),{volume:.8, muted:false, dispatchEvent:e
   console.log('Mac paired stems: common starts, voice changes, mute, seek, resume, end, cancellation and memory limit OK');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 
+// iOS can silence both stems when Web Audio opens in the ambient session.
+for (const mode of ['ambient', 'playback', 'readonly', 'absent']) {
+  const calls=[];
+  const navigator={};
+  if (mode !== 'absent') navigator.audioSession={
+    get type(){return mode;},
+    set type(v){calls.push(v);if(mode==='readonly')throw new TypeError();},
+  };
+  const env={navigator,window:{AudioContext:class {
+    constructor(){calls.push('context');this.state='suspended';}
+    resume(){calls.push('resume');this.state='running';}
+  }}};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../web/pair.js'),'utf8'),env);
+  const pair=env.window.NaBisPair;
+  const context=pair.unlock();
+  assert.ok(context);
+  assert.equal(pair.unlock(),context);
+  assert.deepEqual(calls,['ambient','readonly'].includes(mode)
+    ? ['playback','context','resume'] : ['context','resume']);
+}
+
 // In an HTTP client there is no desktop audio graph or worklet. Exercise
 // the browser clock, including output latency, jitter and a backward seek.
 async function browserClock() {

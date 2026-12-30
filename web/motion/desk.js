@@ -11,6 +11,7 @@ window.NaBisDesk = (() => {
   if (!Object.hasOwn(themes, mode)) mode = 'system';
   let presentation;
   const sidebar = document.body.dataset.sidebar != null;
+  const guest = sidebar && document.body.dataset.lan != null;
   const pages = {search:'Поиск', ...(sidebar ? {mine:'Мои песни'} : {}),
     history:'История', favorites:'Избранное', queue:'Очередь'};
   const inLibrary = () => view === 'history' || view === 'favorites';
@@ -141,6 +142,7 @@ window.NaBisDesk = (() => {
   if (sidebar) {
     $('network').querySelector('.controlLabel').textContent = 'Устройства';
     $('display').hidden = true;
+    if (guest) $('network').hidden = $('upload').hidden = true;
   }
   for (const id of ['display','network','upload']) {
     $(id).title = $(id).textContent;
@@ -570,7 +572,7 @@ window.NaBisDesk = (() => {
   function changeTheme(button) {
     const animate = !reduced.matches && !document.hidden && button?.offsetWidth &&
       $('shade').hidden && ($('stage').hidden || window.NaBisSidebar?.playing()) && !document.querySelector('dialog[open]');
-    if (animate) {
+    if (animate && window.OrbitStudio?.revealTheme) {
       window.OrbitStudio.revealTheme(button, applyTheme);
     } else {
       applyTheme();
@@ -606,7 +608,10 @@ window.NaBisDesk = (() => {
     if (next==='search' && focus) $('query').focus({preventScroll:true});
   }
   function sync() {
-    $('deskNav').hidden = $('controls').hidden;
+    $('deskNav').hidden = $('controls').hidden || (guest && (!live || display));
+    // A guest may become the TV only when the room has no display.
+    // A connected display is controlled from #remote, never from host settings.
+    if (guest) $('display').hidden = !live || display || !!data.tv;
     $('queueBadge').textContent = data.queue.length || '';
     main.dataset.view = view;
     const selected = window.NaBisSidebar?.inSettings() ? null :
@@ -765,7 +770,7 @@ window.NaBisDesk = (() => {
       return songRow(track?{...track,at:item.at}:item,!!track);
     }).join(''));
   }
-  return {sync, played, recording, sourceKey, libraryRows, tiles, image, favoriteButton, isFavorite, setFavorite, searched, viewSetting, setPresentation, revealDesk,
+  return {guest, sync, played, recording, sourceKey, libraryRows, tiles, image, favoriteButton, isFavorite, setFavorite, searched, viewSetting, setPresentation, revealDesk,
     navigate, rememberView, get view() {return view;}, get presentation() {return presentation;}};
 })();
 // The first local poll may have finished before this script loaded.

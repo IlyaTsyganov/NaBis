@@ -15,7 +15,7 @@ def request(client):
 
 class MotionAssets(unittest.TestCase):
     @patch.object(server, "DESKTOP_PLAYER", True)
-    def test_sidebar_is_opt_in_and_local(self):
+    def test_shared_interface_keeps_native_capabilities_local(self):
         local, guest = request("127.0.0.1"), request("192.0.2.1")
         for enabled in (False, True):
             with patch.object(server, "SIDEBAR", enabled):
@@ -23,10 +23,28 @@ class MotionAssets(unittest.TestCase):
                 self.assertEqual('src="/search.js"' in page, not enabled)
                 for asset in ("sidebar.js", "sidebar.css", "library.js", "finder.js", "guide-effects.js", "guide.js", "tips.js"):
                     self.assertEqual(f'/motion/{asset}' in page, enabled)
-                    self.assertEqual(server.motion_asset(guest, asset).status_code, 404)
+                    self.assertEqual(server.motion_asset(guest, asset).status_code, 200 if enabled else 404)
                     self.assertEqual(server.motion_asset(local, asset).status_code, 200 if enabled else 404)
-                self.assertNotIn("sidebar.", Path(server.page(guest).path).read_text(encoding="utf-8"))
+                if not enabled:
+                    self.assertNotIn("sidebar.", Path(server.page(guest).path).read_text(encoding="utf-8"))
                 if enabled:
+                    remote = server.page(guest).body.decode()
+                    self.assertIn('<body data-sidebar data-lan>', remote)
+                    self.assertNotIn('data-lan', page)
+                    self.assertNotIn('id="wordLine"', remote)
+                    self.assertLess(remote.index('/pair.js'), remote.index('/desktop.js'))
+                    self.assertLess(remote.index('/desktop.js'), remote.index('/main.js'))
+                    self.assertLess(remote.index('/motion/sidebar.css'), remote.index('/motion/lan.css'))
+                    for name in server.LAN_UI:
+                        self.assertIn(f'/motion/{name}', remote)
+                        self.assertTrue(Path(server.motion_asset(guest, name).path).exists())
+                    for name in (*server.MOTION_SCRIPTS, *server.MOTION_SOUNDS):
+                        self.assertNotIn(f'/motion/{name}', remote)
+                        self.assertEqual(server.motion_asset(guest, name).status_code, 404)
+                    for name in ("window.js", "window.css", "bass.js", "limiter.js", "encore.js"):
+                        self.assertNotIn(f'/{name}', remote)
+                        self.assertEqual(server.asset_file(name, guest).status_code, 404)
+                    self.assertNotIn("separators", server.init(guest))
                     self.assertLess(page.index('/motion/desk.js'), page.index('/motion/sidebar.js'))
                     self.assertLess(page.index('/motion/sidebar.js'), page.index('/motion/guide.js'))
                     self.assertLess(page.index('/motion/guide-effects.js'), page.index('/motion/guide.js'))

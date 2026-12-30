@@ -4,6 +4,7 @@
 // presentation changes. Keep the player and its audio graph mounted throughout.
 window.NaBisSidebar = (() => {
   const desk = window.NaBisDesk;
+  const guest = desk.guest;
   const nav = document.querySelector('body > header');
   const body = document.body;
   const playing = () => body.classList.contains('sideStage');
@@ -58,7 +59,7 @@ window.NaBisSidebar = (() => {
     window.webkit?.messageHandlers?.nabisWindow?.postMessage(visible ? 'sidebar:open' : 'sidebar:closed');
   }
   function nativeEscape() {
-    if ($('songActions')?.matches(':popover-open')) $('songActions').hidePopover();
+    if (window.NaBisLibrary?.menuOpen?.()) window.NaBisLibrary.closeMenu();
     else if (window.NaBisGuide?.active()) window.NaBisGuide.skip();
     else if (!$('shade').hidden) dismiss();
     else if (!jobs.hidden) closeJobs(true);
@@ -74,7 +75,7 @@ window.NaBisSidebar = (() => {
     if (playing()) showHUD();
   }
   function showJobs() {
-    if (display) return;
+    if (display || (guest && !live)) return;
     jobsButton.setAttribute('aria-expanded','true');
     jobs.hidden = false;
     syncEscape();
@@ -108,15 +109,19 @@ window.NaBisSidebar = (() => {
     previousQuery = query;
     previousList = list.firstElementChild;
     let matches = 0;
+    const visibleGroups = new Set();
     for (const row of list.querySelectorAll('.track')) {
       const label = row.querySelector('.coverPlay')?.title || '';
       row.hidden = !!query && !tokens.every(word=>normalized(label).includes(word));
-      if (!row.hidden) matches++;
+      if (!row.hidden) {
+        matches++;
+        if (guest) visibleGroups.add(row.querySelector('.retention') ? '1' : '0');
+      }
     }
     for (const group of list.querySelectorAll('.retentionGroup')) {
       const row = group.nextElementSibling;
       const isTable = row?.tagName === 'TABLE';
-      const visible = isTable ? !!row.querySelector('.track:not([hidden])') :
+      const visible = guest ? visibleGroups.has(group.dataset.temp) : isTable ? !!row.querySelector('.track:not([hidden])') :
         !!list.querySelector('.track:not([hidden])'+(group.dataset.temp==='1'?':has(.retention)':':not(:has(.retention))'));
       group.hidden = !visible;
       if (isTable) row.hidden = !visible;
@@ -330,11 +335,12 @@ window.NaBisSidebar = (() => {
     syncEscape();
     main.inert = playing();
     if (playing()) player.focus({preventScroll:true});
-    if (immediate || matchMedia('(prefers-reduced-motion: reduce)').matches) restoreDesk();
+    if (immediate || !main.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) restoreDesk();
     else {
       // Keep the live drawer in place until the stage finishes expanding.
       // A quick reopen cancels the exit without restoring the home grid.
-      const shift = 100 * (1 - (body.clientWidth - player.clientWidth) / main.offsetWidth);
+      const overlay = guest && matchMedia('(max-width: 700px)').matches;
+      const shift = overlay ? 0 : 100 * (1 - (body.clientWidth - player.clientWidth) / main.offsetWidth);
       const slide = slidingOut = main.animate(
         [{transform:'translateX('+shift+'%)'},{transform:'translateX(100%)'}],
         {duration:290,easing:'cubic-bezier(.22,.75,.18,1)',fill:'forwards'});
@@ -352,7 +358,11 @@ window.NaBisSidebar = (() => {
     window.NaBisGuide?.finish();
     closeSettings(false);
     hide(true);
-    if (display) { leave(); return; }
+    if (display) {
+      if (guest && window.NaBisLibrary?.menuOpen()) window.NaBisLibrary.closeMenu();
+      leave();
+      return;
+    }
     body.classList.add('sideStage');
     main.inert = true;
     desk.sync();
@@ -366,8 +376,22 @@ window.NaBisSidebar = (() => {
     main.inert = false;
     desk.sync();
   }
+  // The PIN screen can replace a live session at any moment, including
+  // inside the tutorial, the preparation list or a browser popover.
+  function resetGuest() {
+    if (!guest) return;
+    window.NaBisGuide?.finish();
+    window.NaBisLibrary?.resetGuest();
+    closeSettings(false);
+    leave();
+    filter.value='';
+    scroll.clear();
+    window.NaBisFinder?.resetGuest();
+    $('pin').value='';
+  }
   nav.querySelector('.brand').addEventListener('click', e => {
     e.preventDefault();
+    if (guest && (!live || display)) return;
     if (inSettings()) return closeSettings();
     if (playing()) hide();
     else desk.navigate('search',false);
@@ -380,7 +404,7 @@ window.NaBisSidebar = (() => {
   document.addEventListener('fullscreenchange',onFull);
 
   function key(e) {
-    if (display) return false;
+    if (display || (guest && !live)) return false;
     if (e.isComposing) return true;
     if (e.key==='Escape') {
       if (!jobs.hidden) {e.preventDefault();closeJobs(true);return true;}
@@ -402,8 +426,12 @@ window.NaBisSidebar = (() => {
       (e.target.matches('input,textarea,select') || e.key.startsWith('Arrow') || [' ','Enter'].includes(e.key));
   }
   function keepVisible() {
-    return window.NaBisGuide?.active() || playing() && ($('songActions')?.matches(':popover-open') || open() || !jobs.hidden || nav.matches(':hover,:has(:focus-visible)') ||
-      player.matches(':has(.hud :focus-visible),:has(.hud :active)'));
+    if (window.NaBisGuide?.active()) return true;
+    if (!playing()) return false;
+    if (window.NaBisLibrary?.menuOpen?.() || open() || !jobs.hidden) return true;
+    if (guest) return !!((matchMedia('(hover:hover)').matches && nav.matches(':hover')) ||
+      nav.querySelector(':focus-visible') || player.querySelector('.hud :focus-visible,.hud :active'));
+    return nav.matches(':hover,:has(:focus-visible)') || player.matches(':has(.hud :focus-visible),:has(.hud :active)');
   }
   for (const event of ['pointerenter','pointerleave','focusin','focusout'])
     nav.addEventListener(event,()=>{ if (playing()) showHUD(); });
@@ -479,6 +507,6 @@ window.NaBisSidebar = (() => {
     if (contextPress && e.button===2) contextPress.show=show;
     else show();
   });
-  return {enter,leave,playing,open,show,select,sync,key,keepVisible,showJobs,revealSearch,nativeEscape,
+  return {enter,leave,resetGuest,playing,open,show,select,sync,key,keepVisible,showJobs,revealSearch,nativeEscape,
     current,currentTrack,returnToSong,inSettings,toggleSettings,settingsPage,syncEscape,guideViews};
 })();

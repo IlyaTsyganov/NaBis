@@ -527,6 +527,7 @@ function setDisplay(enabled, screen) {
   if (display && !enabled) client = newClient();
   pollSession.loading?.controller.abort();
   display = enabled;
+  if (window.NaBisLyrics) document.body.classList.toggle('lanDisplay', enabled);
   pollSession = {screen};
   stopSong();
 }
@@ -595,6 +596,7 @@ function showGate() {
   if (song || display || loadingPair) {
     setDisplay(false);
   } else ++loadNo; // Invalidate any track metadata still in flight.
+  window.NaBisSidebar?.resetGuest?.();
   dismiss();
 }
 function updateCardTitle() {
@@ -603,7 +605,7 @@ function updateCardTitle() {
 async function boot() {
   flags = await api('init');
   $('network').hidden = $('upload').hidden = !flags.host;
-  $('guestTV').hidden = flags.host;
+  $('guestTV').hidden = flags.host || !!window.NaBisSidebar;
   updateCardTitle();
   if (!flags.access) {
     showGate();
@@ -725,7 +727,7 @@ function uploadRecording(dropped,recovery=false) {
  ${check('queue', tr('Добавить в очередь после подготовки'), options.queue)}
  ${check('save', tr('Сохранить после подготовки'))}
  <small>${tr('Без галочки песня доступна до закрытия программы.')}</small>
- <small>${tr('До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC. Если отключить поиск, модели всё равно могут потребовать разовой загрузки.')}</small>
+ <small>${flags.modelsIncluded ? tr('До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC.') : tr('До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC. Если отключить поиск, модели всё равно могут потребовать разовой загрузки.')}</small>
  <button class="accent">${tr('Подготовить')}</button></form>`,
   );
   window.NaBisLibrary?.selectFile(dropped,recovery);
@@ -1872,8 +1874,9 @@ function drawCue(t) {
   if (!song) return;
   const progress = song.duration > 0 ? clamp(t / song.duration, 0, 1) : 0;
   $('songProgress').firstElementChild.style.transform = 'scaleX(' + progress + ')';
-  if (window.NaBisDesktop) {
-    window.NaBisDesktop.draw(song, t + lyricsShift, lineIndex === -1, showCounter);
+  const renderer = window.NaBisLyrics || window.NaBisDesktop;
+  if (renderer) {
+    renderer.draw(song, t + lyricsShift, lineIndex === -1, showCounter);
     lineIndex = 0;
     return;
   }
@@ -1976,7 +1979,7 @@ function syncClip(t, ms) {
     });
   if (audio.paused && !film.paused) film.pause();
 }
-const backdropSky = window.NaBisSky.create($('sky'), !!window.Encore);
+const backdropSky = window.NaBisSky.create($('sky'), !!(window.Encore || window.NaBisLyrics));
 function frame(ms) {
   requestAnimationFrame(frame);
   if (!active()) return;

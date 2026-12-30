@@ -1,0 +1,38 @@
+На бис для Mac
+Apple Silicon, macOS 15 или новее
+
+1. Перетащи NaBis Sidebar в «Программы» (Applications).
+2. Извлеки образ диска. Запусти NaBis Sidebar из «Программ».
+3. Найди песню или выбери свой файл. Встроенные модели уже готовы.
+
+Это предварительная сборка без заверения Apple. Если macOS не может
+проверить разработчика, убедись, что скачал оригинал с GitHub проекта.
+После первой попытки запуска открой «Системные настройки» →
+«Конфиденциальность и безопасность» и разреши запуск этого приложения.
+Подробнее у Apple https://support.apple.com/ru-ru/102445
+
+Для поиска в каталогах нужен интернет. Чтобы подготовить свой файл
+без обращения в сеть, в разделе «Дополнительно» отключи поиск
+недостающих материалов. Сохранённые песни работают офлайн.
+
+Программа проверяет стабильные обновления на GitHub в фоне, если
+подключение позволяет. Проверенная версия устанавливается
+автоматически при обычном выходе. При сбое загрузки остаётся текущая.
+
+Телефон, другой компьютер и ТВ подключаются через браузер в той же домашней
+сети. На Mac открой «Устройства» → «Подключить устройство». Не закрывай
+приложение на Mac. После сеанса отключи сетевой доступ.
+
+NaBis for Mac
+Apple Silicon, macOS 15 or later
+
+Drag NaBis Sidebar to Applications, eject the disk image, then launch it
+from Applications. All models are bundled. No compiler or setup is required.
+This preview has no Apple notarization. Verify the download source first.
+If macOS cannot verify the developer, see https://support.apple.com/102445
+Online catalogs require internet access. Saved songs work offline.
+The app checks GitHub for stable releases on eligible connections and
+installs verified updates automatically on quit. If the download fails,
+the installed app remains in place.
+For a phone, computer or TV, keep NaBis open and connect a browser on the
+same trusted network through Devices. Turn off sharing after the session.
