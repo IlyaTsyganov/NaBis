@@ -30,6 +30,8 @@ const i18n = (() => {
     "Текущая песня и подготовка продолжатся.": "Playback and ongoing preparation will continue.",
     "Поставить следующей": "Play next",
     "Очередь уже изменилась. Повтори действие.": "The queue has changed. Try again.",
+    "Текст или метки уже изменились. Скопируй свои правки и открой редактор заново.": "The lyrics or timings have changed. Copy your edits and reopen the editor.",
+    "Загрузка песни…": "Loading song…",
     "Выбери скорость и качество разделения голоса и музыки. Настройка действует только для новых песен.": "Choose the speed and quality of vocal separation. This only affects new songs.",
     "Ищи по названию или исполнителю. Песни из раздела «Не сохранённые» исчезнут при выходе. Нажми «Сохранить», чтобы перенести песню в «Сохранённые».": "Search by song or artist. Songs in Unsaved disappear when you quit. Click “Save” to move a song to Saved.",
     "Сетка или таблица": "Grid or table",
@@ -279,7 +281,7 @@ const i18n = (() => {
     "Сверка с вокалом": "Sync to vocals",
     "Текст и время": "Lyrics and timing",
     "Метки уточнены по отдельной дорожке голоса. Нажми «Сохранить», чтобы применить их, или закрой окно, чтобы оставить прежние.": "Timing was adjusted using the separate vocal track. Click “Save” to apply it or close this window to keep the previous timing.",
-    "В квадратных скобках — начало строки, в угловых — границы слов. Можно вставить свой LRC целиком.": "Square brackets mark the start of a line. Angle brackets mark word boundaries. You can paste an entire LRC file.",
+    "Измени только время в квадратных скобках, чтобы сдвинуть всю строку. Если меняешь и угловые метки, время слов задают они. Можно вставить свой LRC целиком.": "To move the whole line, change only the time in square brackets. If you also edit the times in angle brackets, those set the word timings. You can paste an entire LRC file.",
     "Метки LRC": "LRC timestamps",
     "[00:01.00]Первая строка": "[00:01.00]First line",
     "Текст обновлён до закрытия программы": "Lyrics updated until you quit",
@@ -294,6 +296,8 @@ const i18n = (() => {
     "Убрать вокал": "Mute vocals",
     "Часть звуковых эффектов недоступна. Проверь громкость.": "Some audio effects are unavailable. Check the volume.",
     "Не получилось включить вокал. Минус продолжает играть.": "Couldn’t turn on vocals. The instrumental will keep playing.",
+    "Песни в очереди ещё готовятся": "Songs in the queue are still being prepared",
+    "Убрана одна копия. Песня осталась в очереди.": "One entry removed. The song is still in the queue.",
     "В очереди пока нет песен": "The queue is empty",
     "Отправлено на экран": "Sent to screen",
     "Громкость вокала · синхронное воспроизведение": "Vocal volume · synchronized playback",
@@ -418,6 +422,7 @@ const i18n = (() => {
     "Не удалось сохранить звук": "Couldn’t save the audio",
     "Освободи место на диске и повтори попытку.": "Free up some disk space and try again.",
     "Не удалось отделить вокал": "Couldn’t separate the vocals",
+    "Не удалось загрузить модель": "Couldn’t download the model",
     "Проверь запись или выбери другую модель в настройках и начни заново.": "Check the recording or choose another model in Settings and start over.",
     "Не удалось подготовить минус": "Couldn’t prepare the backing track",
     "Попробуй другую запись или добавь готовый минус.": "Try a different recording or add your own backing track.",
@@ -589,52 +594,150 @@ const i18n = (() => {
     "YouTube Music отказал в доступе к данным записи.": "YouTube Music denied access to recording details.",
     "YouTube Music не вернул данные записи.": "YouTube Music didn’t return recording details.",
     "YouTube Music не вернул запрошенный фрагмент аудио.": "YouTube Music didn’t return the requested audio segment.",
+    "Что споём?": "What do you wanna sing?",
+    "Что напеваешь?": "What’s that song?",
+    "Хором или соло?": "Wanna sing solo or together?",
+    "Берём повыше?": "Wanna try a higher key?",
+    "Кому посвятим?": "Who are we singing this one for?",
+    "Твой выход!": "You’re up!",
+    "Дадим жару?": "Let’s get loud!",
+    "Споём на бис?": "Got one more in you?",
+    "Кот подпоёт?": "Can the cat sing backup?",
+    "Слова подскажем!": "We’ve got the lyrics right here!",
+    "Ещё одну?": "Wanna sing another one?",
+    "На бис": "NaBis",
+    "На бис · Открываем сцену": "NaBis · Setting the stage",
+    "На бис · Проверяем компоненты": "NaBis · Checking components",
+    "Первая установка · Загружаем компоненты": "First launch · Downloading components",
+    "Загружаем и проверяем три модели разделения": "Downloading and verifying three separation models",
+    "Проверяем звук и скорость Kim Vocal 2": "Testing Kim Vocal 2 audio and speed",
+    "Открываем «На бис»": "Opening NaBis",
+    "Текст.lrc": "Lyrics.lrc",
+    "Не удалось открыть «На бис»": "Couldn’t open NaBis",
+    "Проверь интернет и свободное место. Подробности в ~/Library/Application Support/NaBis/setup.log и kim-plan.log.": "Check your connection and free disk space. See setup.log and kim-plan.log in ~/Library/Application Support/NaBis.",
+    "Закрой предыдущую копию программы и запусти караоке снова.": "Quit the previous instance and open NaBis again.",
+    "Несохранённых песен — ": "Unsaved songs — ",
+    "Подготовка ещё идёт": "Preparation is still running",
+    "При выходе временные песни будут удалены.": "Temporary songs will be deleted when you quit.",
+    "Незавершённые задания будут прерваны.": "Unfinished jobs will stop.",
+    "Сохранить все": "Save all",
+    "Отмена": "Cancel",
+    "Выйти без сохранения": "Quit without saving",
+    "Прервать и выйти": "Stop and quit",
+    "Не удалось проверить сохранение песен": "Couldn’t verify saved songs",
+    "При выходе временные песни могут быть потеряны. Проверь «Мои песни» и свободное место.": "Unsaved songs may be lost. Check My songs and available storage.",
+    "Остаться": "Stay",
+    "Завершить «На бис»": "Quit NaBis",
+    "Правка": "Edit",
+    "Отменить действие": "Undo",
+    "Повторить действие": "Redo",
+    "Вырезать": "Cut",
+    "Копировать": "Copy",
+    "Вставить": "Paste",
+    "Выделить всё": "Select All",
+    "Строка {0}. Проверь текст и метки времени.": "Line {0}. Check the lyrics and timestamps.",
+    "Не удалось проверить результат сверки. Повтори сверку с вокалом.": "Couldn’t verify the alignment. Try syncing the vocals again.",
+    "Язык системы": "System language",
   };
+  // Interface locales are independent of recognition and of saved song data.
+  const names = Object.freeze({
+    ru:'Русский', en:'English', uk:'Українська', es:'Español', de:'Deutsch',
+    fr:'Français', it:'Italiano', ja:'日本語', ko:'한국어', zh:'中文（简体）',
+    pt:'Português', pl:'Polski', tr:'Türkçe', nl:'Nederlands', sv:'Svenska',
+    fi:'Suomi', ar:'العربية', hi:'हिन्दी', el:'Ελληνικά', he:'עברית',
+    id:'Bahasa Indonesia', vi:'Tiếng Việt', cs:'Čeština', ro:'Română',
+    hu:'Magyar', da:'Dansk', no:'Norsk',
+  });
   const key = 'nabis.uiLanguage';
-  let lang = 'ru';
+  const native = globalThis.NaBisLocale;
+  function detect() {
+    const browser = globalThis.navigator;
+    const preferred = native?.languages ?? browser?.languages ?? [browser?.language];
+    for (const tag of preferred) {
+      const code = String(tag).toLowerCase().split(/[-_]/)[0];
+      const mapped = {nb:'no',nn:'no',iw:'he',in:'id'}[code] || code;
+      if (Object.hasOwn(names, mapped)) return mapped;
+    }
+    return preferred.some(Boolean) ? 'en' : 'ru';
+  }
+  const system = detect();
+  let selection = native?.selection;
   try {
-    if (JSON.parse(localStorage.getItem(key)) === 'en') lang = 'en';
-  } catch { /* Storage can be disabled on a guest device. */ }
-
+    selection = JSON.parse(localStorage.getItem(key)) ?? selection;
+  } catch { /* The native preference also works when storage is disabled. */ }
+  if (!Object.hasOwn(names, selection)) selection = 'system';
+  let lang = selection === 'system' ? system : selection;
+  let catalog, serial = 0;
+  async function load(code) {
+    const response = await fetch('/locales/' + code + '.json');
+    if (!response.ok) throw new Error('Missing language ' + code);
+    const data = await response.json();
+    if (typeof data['Настройки'] !== 'string') throw new Error('Invalid language ' + code);
+    return data;
+  }
+  // Download only the selected dictionary from the local NaBis server.
+  // Never write a detected or fallback language as a manual choice.
+  let ready;
+  if (lang !== 'ru' && lang !== 'en') {
+    ready = load(lang).then(data => { catalog = data; }, () => { lang = 'en'; })
+      .finally(() => { ready = null; });
+  }
+  function options() {
+    const entries = {system:text('Язык системы') + ' · ' + names[system], ...names};
+    return Object.entries(entries).map(([v,n]) =>
+      '<option value="' + v + '"' + (v === selection ? ' selected' : '') + '>' + n + '</option>').join('');
+  }
   function text(source) {
-    return lang === 'en' && Object.hasOwn(english, source) ? english[source] : source;
+    if (lang === 'ru') return source;
+    if (catalog && Object.hasOwn(catalog,source)) return catalog[source];
+    return Object.hasOwn(english, source) ? english[source] : source;
+  }
+  function format(pattern, ...values) {
+    return text(pattern).replace(/\{(\d+)\}/g, (_, i) => values[i]);
   }
   function message(value) {
-    if (lang !== 'en' || !value || !/[а-яё]/i.test(value)) return value;
+    if (lang === 'ru' || !value || !/[а-яё]/i.test(value)) return value;
     if (Object.hasOwn(english, value)) return text(value);
+    const invalid = value.match(/^Строка (\d+)\. Проверь текст и метки времени\.$/);
+    if (invalid) return format('Строка {0}. Проверь текст и метки времени.', invalid[1]);
     // Keep diagnostics, model names and network response codes intact.
     const range = value.match(/^Получение AAC, байты ([\d–-]+)\. (.+)$/);
-    if (range) return 'Fetching AAC, bytes ' + range[1] + '. ' + message(range[2]);
+    if (range) return format('Fetching AAC, bytes {0}. {1}', range[1], message(range[2]));
     const http = value.match(/^(.+) \(HTTP (\d+)\)\.(?: По оценке NaBis, до истечения ссылки оставалось (\d+) с\.)?$/);
     if (http) {
       const detail = text(http[1] + '.').replace(/\.$/, '');
       return detail + ' (HTTP ' + http[2] + ').' +
-        (http[3] ? ' Estimated time before the link expired: ' + http[3] + ' s.' : '');
+        (http[3] ? ' ' + format('Estimated time before the link expired: {0} s.',http[3]) : '');
     }
     const model = value.match(/^Загружаю модель (вокала|текста) · (\d+) МБ$/);
-    if (model) return 'Downloading ' + (model[1] === 'вокала' ? 'vocal' : 'lyrics') + ' model · ' + model[2] + ' MB';
+    if (model) return format(model[1] === 'вокала' ? 'Downloading vocal model · {0} MB' : 'Downloading lyrics model · {0} MB',model[2]);
     if (value.includes(' · ')) return value.split(' · ').map(message).join(' · ');
     const retry = value.match(/^Временный сбой YouTube Music\. Повтор (\d+) из (\d+) через ([\d,.]+) с\.$/);
-    if (retry) return `Temporary YouTube Music error. Retry ${retry[1]} of ${retry[2]} in ${retry[3].replace(',', '.')} s.`;
-    return value
-      .replace(/^Свой LRC \+ /, 'Your LRC + ')
-      .replace(/^Свой текст \+ /, 'Your lyrics + ')
-      .replace(/^Запускаю (.+)$/, 'Starting $1')
-      .replace(/^Не удалось запустить (.+)\. Проверь файлы приложения\.$/, 'Couldn’t start $1. Check the app files.')
-      .replace(/^Ошибка (.+)\. Проверь папку модели или выбери другую в настройках\.$/, '$1 failed. Check the model folder or choose another model in Settings.')
-      .replace(/^(.+) не отвечает\. Попробуй другую модель\.$/, '$1 isn’t responding. Try another model.')
-      .replace(/^Не удалось загрузить модель с (.+)\. Проверь соединение и место на диске\.$/, 'Couldn’t download the model from $1. Check your connection and free disk space.')
-      .replace(/^Нужна запись длиной от 1 секунды до (\d+) минут\.$/, 'Choose a recording between 1 second and $1 minutes long.')
-      .replace(/^Повтор (\d+) из (\d+)$/, 'Retry $1 of $2')
-      .replace(/^Клип выбран отдельно\. Источник звука — /, 'Video selected separately. Audio source: ')
-      .replace(/^Песня определена по ссылке на (.+)\. Источник звука — /, 'Song identified via $1. Audio source: ')
-      .replace(/^По звукам речи уточнено (\d+) из (\d+) слов\. У остальных время приблизительное\.$/, 'Refined $1 of $2 words using speech sounds. Other timings are approximate.')
-      .replace(/^По совпадению вокала восстановлены пропущенные строки \((\d+)\)\.$/, 'Missing lines restored by matching vocals: $1.')
-      .replace(/^Приблизительная подсветка в (\d+) из (\d+) строк\.$/, 'Approximate highlighting in $1 of $2 lines.')
-      .replace(/^Нет ответа от (.+)\. Попробуй другой источник\.$/, 'No response from $1. Try another source.')
-      .replace(/^Нет ответа от (.+)\. Попробуй «Все источники»\.$/, 'No response from $1. Try “All sources”.')
-      .replace(/^(.+) не отдал запись\. Попробуй другую версию, другой сервис или свой аудиофайл\.$/, '$1 didn’t provide a recording. Try another version, another service or your own file.')
-      .replace(/^(.+) не вернул данные записи\. Введи исполнителя и название вручную или выбери другой сайт\.$/, '$1 didn’t return track details. Enter the artist and title or choose another website.');
+    if (retry) return format('Temporary YouTube Music error. Retry {0} of {1} in {2} s.',retry[1],retry[2],retry[3].replace(',', '.'));
+    const patterns = [
+      [/^Запускаю (.+)$/, 'Starting {0}'],
+      [/^Не удалось запустить (.+)\. Проверь файлы приложения\.$/, 'Couldn’t start {0}. Check the app files.'],
+      [/^Ошибка (.+)\. Проверь папку модели или выбери другую в настройках\.$/, '{0} failed. Check the model folder or choose another model in Settings.'],
+      [/^(.+) не отвечает\. Попробуй другую модель\.$/, '{0} isn’t responding. Try another model.'],
+      [/^Не удалось загрузить модель с (.+)\. Проверь соединение и место на диске\.$/, 'Couldn’t download the model from {0}. Check your connection and free disk space.'],
+      [/^Нужна запись длиной от 1 секунды до (\d+) минут\.$/, 'Choose a recording between 1 second and {0} minutes long.'],
+      [/^Повтор (\d+) из (\d+)$/, 'Retry {0} of {1}'],
+      [/^Клип выбран отдельно\. Источник звука — (.*)$/, 'Video selected separately. Audio source: {0}'],
+      [/^Песня определена по ссылке на (.+)\. Источник звука — (.*)$/, 'Song identified via {0}. Audio source: {1}'],
+      [/^По звукам речи уточнено (\d+) из (\d+) слов\. У остальных время приблизительное\.$/, 'Refined {0} of {1} words using speech sounds. Other timings are approximate.'],
+      [/^По совпадению вокала восстановлены пропущенные строки \((\d+)\)\.$/, 'Missing lines restored by matching vocals: {0}.'],
+      [/^Приблизительная подсветка в (\d+) из (\d+) строк\.$/, 'Approximate highlighting in {0} of {1} lines.'],
+      [/^Нет ответа от (.+)\. Попробуй другой источник\.$/, 'No response from {0}. Try another source.'],
+      [/^Нет ответа от (.+)\. Попробуй «Все источники»\.$/, 'No response from {0}. Try “All sources”.'],
+      [/^(.+) не отдал запись\. Попробуй другую версию, другой сервис или свой аудиофайл\.$/, '{0} didn’t provide a recording. Try another version, another service or your own file.'],
+      [/^(.+) не вернул данные записи\. Введи исполнителя и название вручную или выбери другой сайт\.$/, '{0} didn’t return track details. Enter the artist and title or choose another website.'],
+    ];
+    for (const [pattern, translation] of patterns) {
+      const m = value.match(pattern);
+      if (m) return format(translation, ...m.slice(1));
+    }
+    return value.replace(/^Свой LRC \+ /, text('Your LRC') + ' + ')
+      .replace(/^Свой текст \+ /, text('Your lyrics') + ' + ');
   }
 
   const listeners = new Set();
@@ -643,11 +746,21 @@ const i18n = (() => {
     listeners.add(listener);
   }
   function set(value) {
-    if ((value !== 'ru' && value !== 'en') || value === lang) return;
-    lang = value;
-    try { localStorage.setItem(key, JSON.stringify(lang)); } catch {}
-    applyStatic?.();
-    for (const listener of listeners) listener(lang);
+    if (value !== 'system' && !Object.hasOwn(names, value)) return;
+    const code = value === 'system' ? system : value;
+    const request = ++serial;
+    function apply(data) {
+      if (request !== serial) return;
+      selection = value;
+      lang = code;
+      catalog = data;
+      try { localStorage.setItem(key,JSON.stringify(selection)); } catch {}
+      applyStatic?.();
+      for (const listener of listeners) listener(lang);
+    }
+    if (code === lang) return apply(catalog);
+    if (code === 'ru' || code === 'en') return apply(null);
+    return load(code).then(apply);
   }
 
   // Capture static controls once, after desktop captions have been cloned
@@ -670,12 +783,14 @@ const i18n = (() => {
     }
     applyStatic = () => {
       document.documentElement.lang = lang;
+      document.documentElement.dir = lang === 'ar' || lang === 'he' ? 'rtl' : 'ltr';
       document.title = text('На бис · Караоке');
       for (const update of labels) update();
     };
     applyStatic();
   }
-  return {get lang() { return lang; }, text, message, set, onChange, bind};
+  return {get lang() { return lang; }, get selection() { return selection; },
+    get ready() { return ready; }, options, text, message, set, onChange, bind};
 })();
 const tr = i18n.text;
 
@@ -698,7 +813,10 @@ const changeSearchTitle = (() => {
   };
   const cycles = new Map();
   return () => {
-    const all = titles[i18n.lang];
+    if (i18n.ready) return i18n.ready.then(changeSearchTitle);
+    // Only the search headline uses the English set outside Russian.
+    const titleLang = i18n.lang === 'ru' ? 'ru' : 'en';
+    const all = titles[titleLang];
     const key = 'seenTitles.' + i18n.lang;
     if (!cycles.has(key)) {
       const saved = pref.get(key, []);
@@ -713,8 +831,11 @@ const changeSearchTitle = (() => {
     }
     const title = choices[Math.floor(Math.random() * choices.length)];
     const heading = $('searchTitle');
-    heading.firstChild.nodeValue = title.slice(0, -1);
-    heading.lastElementChild.textContent = title.at(-1);
+    heading.lang = titleLang;
+    heading.dir = 'ltr';
+    const mark = title.match(/[?!？！؟।…]$/u)?.[0] || '';
+    heading.firstChild.nodeValue = title.slice(0, title.length - mark.length);
+    heading.lastElementChild.textContent = mark;
     heading.dataset.long = String(title.length >= 27);
     seen.add(title);
     pref.set(key, [...seen]);

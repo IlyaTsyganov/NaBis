@@ -87,7 +87,7 @@ async function syncPreview() {
   const calls = [];
   let buttons = {}, payload;
   const sync_base = [[4, 5]], syllables = {0:[[4,4.2],[4.4,5]]};
-  const ui = {tr:s=>s, i18n:{message:s=>s},
+  const ui = {window:{}, tr:s=>s, i18n:{message:s=>s},
     flags:{host:true}, song:track, esc:String, time:String,
     modal(title, html) {
       for (const button of Object.values(buttons)) button.isConnected = false;
@@ -98,13 +98,13 @@ async function syncPreview() {
     async api(route, body) {
       calls.push(route);
       if (route==='track/local') return track;
-      if (route==='lyrics-sync') return {changed:true, text:'[00:04.000]Тест', sync_base, syllables};
+      if (route==='lyrics-sync') return {changed:true, text:'[00:04.000]Тест', revision:'base', sync_base, syllables};
       assert.equal(route,'lyrics');
       payload = body;
       return {...track, timing:'Свой LRC'};
     },
   };
-  const infoStart = src.indexOf('async function info(id,');
+  const infoStart = src.indexOf('let infoRequest =');
   assert(infoStart>0);
   vm.runInNewContext(src.slice(infoStart,src.indexOf('main.addEventListener(',infoStart)),ui);
   await ui.info('local');
@@ -112,6 +112,7 @@ async function syncPreview() {
   assert.deepEqual(calls,['track/local','lyrics-sync']);
   assert.equal(buttons.words.value,'[00:04.000]Тест');
   await buttons.saveWords.click();
+  assert.equal(payload.revision,'base');
   assert.equal(payload.text,'[00:04.000]Тест');
   assert.equal(payload.sync_base,sync_base);
   assert.equal(payload.syllables,syllables);
@@ -123,13 +124,19 @@ async function syncPreview() {
   assert.ok(buttons.syncWords);
   delete track.lyrics_source;
   track.timing='Свой LRC';
+  // The classic player above has no finder. Sidebar only refreshes after saving.
+  let refreshes=0;
+  ui.window.NaBisFinder={lyricsChanged(){refreshes++;}};
   await ui.info('local');
   assert.ok(buttons.syncWords);
   await buttons.syncWords.click();
   assert.equal(calls.at(-1),'lyrics-sync');
   assert.equal(calls.filter(x=>x==='lyrics').length,1);
+  assert.equal(refreshes,0);
   buttons.words.value='[00:04.000]Другой текст';
   await buttons.saveWords.click();
+  assert.equal(refreshes,1);
+  assert.equal(payload.revision,'base');
   assert.equal(payload.text,buttons.words.value);
   assert.ok(!('syllables' in payload || 'sync_base' in payload));
   track.vocal=false;
@@ -138,6 +145,103 @@ async function syncPreview() {
   console.log('Vocal preview only changes song on save, manual LRC kept');
 }
 syncPreview().catch(error=>{console.error(error);process.exitCode=1;});
+
+async function editorRaces() {
+  const src = fs.readFileSync(path.join(__dirname,'..','web','main.js'),'utf8');
+  const messages = [], saves = [];
+  const track = id => ({id, title:id, lines:phrases, video:[], notes:[], vocal:true});
+  const response = (data,status=200) => ({ok:status<400, status, json:async()=>data});
+  let buttons = {}, polls = 0, releaseTrack, releaseDraft, releaseSync;
+  const ui = {
+    window:{}, tr:String, i18n:{message:String}, flags:{host:true}, song:track('a'),
+    esc:String, time:String, FormData:class {}, $:id=>buttons[id],
+    dismiss() {
+      for (const button of Object.values(buttons)) button.isConnected = false;
+      buttons = {};
+    },
+    modal(title, html) {
+      ui.dismiss();
+      for (const [,id] of html.matchAll(/id="(\w+)"/g)) buttons[id] = {isConnected:true};
+    },
+    notify:message=>messages.push(message), async poll(){polls++;},
+    async fetch(url,options) {
+      if (url==='/api/track/slow') return new Promise(resolve=>{releaseTrack=resolve;});
+      if (url.startsWith('/api/track/')) return response(track(url.split('/').pop()));
+      if (url==='/api/lyrics-sync') return new Promise(resolve=>{releaseSync=resolve;});
+      if (url==='/api/lyrics/delayed') return new Promise(resolve=>{releaseDraft=resolve;});
+      if (url.startsWith('/api/lyrics/')) return response({text:'[00:02]la', revision:'current'});
+      assert.equal(url,'/api/lyrics');
+      return new Promise(resolve=>saves.push({payload:JSON.parse(options.body), resolve}));
+    },
+  };
+  vm.runInNewContext(src.slice(src.indexOf('function requestError('),src.indexOf('function modal(')) +
+    src.slice(src.indexOf('let infoRequest ='),src.indexOf('main.addEventListener(',src.indexOf('let infoRequest ='))),ui);
+  async function open(id, text) {
+    await ui.info(id);
+    await buttons.editText.onclick();
+    assert.equal(buttons.words.value,'[00:02]la');
+    buttons.words.value = text;
+    return buttons;
+  }
+  const delayedInfo = ui.info('slow');
+  const a = await open('a','[00:02]one');
+  releaseTrack(response(track('slow')));
+  await delayedInfo;
+  assert.equal(buttons,a);
+  const first = a.saveWords.onclick();
+  assert.ok(a.saveWords.disabled && a.words.readOnly);
+  await a.saveWords.onclick();
+  assert.equal(saves.length,1);
+  assert.deepEqual(saves[0].payload,{id:'a',text:'[00:02]one',revision:'current'});
+
+  ui.dismiss();
+  const b = await open('b','[00:03]my draft');
+  saves[0].resolve(response({...track('a'),timing:'old response'}));
+  await first;
+  assert.equal(buttons,b);
+  assert.equal(b.words.value,'[00:03]my draft');
+  assert.equal(ui.song.timing,undefined);
+  assert.equal(polls,0);
+  assert.deepEqual(messages,[]);
+
+  const conflict = b.saveWords.onclick();
+  saves[1].resolve(response({error:'Conflict'},409));
+  await conflict;
+  assert.deepEqual(messages,['Conflict']);
+  assert.equal(buttons,b);
+  assert.equal(b.words.value,'[00:03]my draft');
+  assert.equal(b.words.readOnly,false);
+  assert.equal(b.saveWords.disabled,false);
+  // A retry never silently adopts another editor's revision.
+  const retry = b.saveWords.onclick();
+  assert.deepEqual(saves[2].payload,saves[1].payload);
+  ui.dismiss();
+  const reopened = await open('b','[00:04]new draft');
+  saves[2].resolve(response({error:'Old error'},409));
+  await retry;
+  assert.deepEqual(messages,['Conflict']);
+  assert.equal(buttons,reopened);
+  assert.equal(reopened.words.value,'[00:04]new draft');
+  const saved = reopened.saveWords.onclick();
+  saves[3].resolve(response(track('b')));
+  await saved;
+  assert.equal(reopened.saveWords.isConnected,false);
+  assert.equal(polls,1);
+  assert.deepEqual(messages,['Conflict','Текст сохранён']);
+
+  // The latest action wins even if a previous vocal check answers first.
+  await ui.info('delayed');
+  const checking = buttons.syncWords.onclick();
+  const editing = buttons.editText.onclick();
+  releaseSync(response({changed:true, text:'[00:02]preview', revision:'old'}));
+  await checking;
+  assert.equal(buttons.words,undefined);
+  releaseDraft(response({text:'[00:02]original', revision:'new'}));
+  await editing;
+  assert.equal(buttons.words.value,'[00:02]original');
+  console.log('LRC saves are single-flight, keep conflicting drafts and ignore stale responses');
+}
+editorRaces().catch(error=>{console.error(error);process.exitCode=1;});
 
 async function checkRouting() {
   class Node {

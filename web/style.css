@@ -2463,3 +2463,9 @@ body.encoreOpen { overflow:hidden; }
   user-select:text;
   cursor:text;
 }
+
+/* Playback uses a left-to-right time axis even with Arabic or Hebrew menus.
+   Each lyric row keeps its own direction based on the song text. */
+html[dir=rtl] :is(#cue, #songProgress, #stage .hud.bottom, input[type=range], #words, #pin, #remoteTime) {
+  direction: ltr;
+}

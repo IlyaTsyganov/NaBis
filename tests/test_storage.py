@@ -86,15 +86,21 @@ class Retention(unittest.TestCase):
             patch("server.require_host"),
         ):
             self.assertEqual(Path(server.media(uid, "clip.mp4").path), self.folder / "clip.mp4")
-            edited = server.edit(request, {"id": uid, "text": "[00:02.000]Тест"})
+            revision = server.lyrics_draft(request, uid)["revision"]
+            edited = server.edit(request, {"id": uid, "text": "[00:02.000]Тест", "revision": revision})
             self.assertTrue(edited["temporary"])
             self.assertEqual(list(self.store.library.iterdir()), [])
+            draft = server.lyrics_draft(request, uid)
             server.control(request, {"op": "save", "id": uid})
             self.assertFalse(server.track(uid)["temporary"])
             self.assertEqual(
                 Path(server.media(uid, "music.mp3").path).parent, self.store.library / uid
             )
             self.assertEqual(server.track(uid)["lines"], edited["lines"])
+            self.assertEqual(server.lyrics_draft(request, uid), draft)
+            revised = server.edit(request, {"id": uid, **draft, "text": draft["text"].replace("Тест", "Тест!")})
+            self.assertFalse(revised["temporary"])
+            self.assertEqual(json.loads((self.store.library / uid / "song.json").read_bytes())["lines"], revised["lines"])
             server.control(request, {"op": "delete", "id": uid})
             self.assertFalse((self.store.library / uid).exists())
             self.assertFalse(self.folder.exists())

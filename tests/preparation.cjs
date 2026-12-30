@@ -30,7 +30,56 @@ function setup() {
   return {ctx,calls,get};
 }
 
+function fileDrops() {
+  const events={}, fields={artist:{value:'',dataset:{}},title:{value:'',dataset:{}}};
+  for (const [name,accept] of Object.entries({audio:'.mp3,.mp4',video:'.mp4',minus:'.mp3',lyrics:'.txt,.lrc'})) {
+    fields[name]={name,accept,type:'file',files:[],labels:[{querySelector:()=>({textContent:name})}],
+      dispatchEvent(e){if(e.type==='change')this.onchange?.();}};
+  }
+  const form={elements:fields}, warnings=[];
+  class Transfer {
+    files=[];
+    types=['Files'];
+    items={add:file=>this.files.push(file)};
+  }
+  const ctx=vm.createContext({
+    $:id=>id==='files'?form:{hidden:false},flags:{host:true},preparation:null,
+    document:{addEventListener:(k,fn)=>{events[k]=fn;}},window:{NaBisGuide:{active:()=>false}},
+    DataTransfer:Transfer,Event,tr:String,notify:msg=>warnings.push(msg),
+  });
+  vm.runInContext(range(library,'function guess(', '// One menu'),ctx);
+  ctx.selectFile({name:'Artist - Song.mp3'});
+  const drop=(name,...files)=>{
+    const dataTransfer=new Transfer();
+    files.forEach(name=>dataTransfer.items.add({name}));
+    const target={closest:s=>s==='#files label'?{control:fields[name]}:s==='#files'?form:null};
+    let prevented=false;
+    events.drop({target,dataTransfer,preventDefault(){prevented=true;}});
+    assert(prevented);
+  };
+  drop('lyrics','words.LRC');
+  assert.equal(fields.lyrics.files[0].name,'words.LRC');
+  drop('lyrics','words.txt');
+  drop('video','video.mp4');
+  drop('minus','back.mp3');
+  drop('audio','wrong.txt');
+  drop('lyrics','wrong.mp3');
+  drop('lyrics','a.txt','b.txt');
+  assert.equal(warnings.length,3);
+  assert.equal(fields.audio.files[0].name,'Artist - Song.mp3');
+  assert.equal(fields.lyrics.files[0].name,'words.txt');
+  assert.equal(fields.video.files[0].name,'video.mp4');
+  assert.equal(fields.minus.files[0].name,'back.mp3');
+  assert.equal(fields.artist.value,'Artist');
+  assert.equal(fields.title.value,'Song');
+  fields.title.value='Manual';
+  drop('audio','Band - New.mp3');
+  assert.equal(fields.artist.value,'Band');
+  assert.equal(fields.title.value,'Manual');
+}
+
 async function test(){
+  fileDrops();
   const job={id:'bad',state:'error',title:'Test',artist:'Test',progress:6,music:true,
     msg:'YouTube Music ограничил доступ к этой записи. <a>'};
   {
@@ -41,6 +90,21 @@ async function test(){
     assert.doesNotMatch(card,/data-act="retry"|<a>/,'another client cannot replay the request');
     for (const [progress,title] of [[15,'минус'],[18,'вокал'],[63,'звук'],[66,'текст'],[90,'клип']])
       assert.match(ctx.failure({...job,progress}),new RegExp('failureTitle">[^<]*'+title));
+    for (const [progress,msg] of [
+      [18,'Не удалось загрузить модель с GitHub. Проверь соединение и место на диске.'],
+      [66,'Не удалось загрузить модель с Hugging Face. Проверь соединение и место на диске.'],
+      [18,'Файл модели загружен не полностью. Повтори попытку.'],
+    ]) {
+      for (const mode of ['stage','task']) {
+        const html=ctx.failure({...job,progress,msg},mode);
+        assert.match(html,/failureTitle">Не удалось загрузить модель</);
+        assert(html.includes(msg));
+        assert.doesNotMatch(html,/Освободи место|сохранить звук|Проверь язык/);
+      }
+    }
+    const disk=ctx.failure({...job,progress:63,msg:'Не удалось записать звук. Проверь место на диске.'});
+    assert.match(disk,/Не удалось сохранить звук/);
+    assert.match(disk,/Освободи место/);
     const payload={id:'original',save:true,queue:true,separator:'kim'};
     ctx.trackRequest('bad',payload,'key');
     assert.match(ctx.failure(job),/Попробовать ещё раз/);

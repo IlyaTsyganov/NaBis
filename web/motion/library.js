@@ -23,9 +23,7 @@ window.NaBisLibrary = (() => {
     const open = $('moreSettings')?.open;
     return `<div class="stack" id="opts">
       <h3>${tr('Внешний вид')}</h3>
-      <label><span>${tr('Язык интерфейса')}</span><select name="uiLanguage">
-        <option value="ru"${i18n.lang==='ru'?' selected':''}>Русский</option>
-        <option value="en"${i18n.lang==='en'?' selected':''}>English</option></select></label>
+      <label><span>${tr('Язык интерфейса')}</span><select name="uiLanguage">${i18n.options()}</select></label>
       <h3>${tr('Караоке')}</h3>
       ${modelSetting()}${languagesHTML()}
       ${check('video',tr('Показывать клип, если доступен'), options.video)}
@@ -45,7 +43,14 @@ window.NaBisLibrary = (() => {
       <small>${tr(data.tv?'Управляй подключённым экраном или отключи его.':'Использовать это окно как экран караоке.')}</small>
       </div>`);
     click('manageNetwork', () => network());
-    click('manageScreen', () => { dismiss(); $('display').click(); });
+    const button = $('manageScreen');
+    button.screen = data.tv?.screen;
+    click('manageScreen', () => {
+      // Managing another device must never turn into starting this display.
+      if (button !== $('manageScreen') || button.screen !== data.tv?.screen) return;
+      dismiss();
+      $('display').click();
+    });
   }
 
   function fileForm(aud) {
@@ -98,16 +103,20 @@ window.NaBisLibrary = (() => {
       }
     }
   }
-  function assignFile(file) {
-    const input=$('files').elements.audio;
+  function assignFile(file,input=$('files').elements.audio) {
+    const name=file.name.toLowerCase();
+    if (!input.accept.split(',').some(ext=>name.endsWith(ext.trim()))) {
+      notify(input.labels[0].querySelector('span').textContent);
+      return;
+    }
     const transfer=new DataTransfer();
     transfer.items.add(file);
     input.files=transfer.files;
-    input.onchange();
+    input.dispatchEvent(new Event('change',{bubbles:true}));
   }
   function dropping(e) {
     return flags.host && e.dataTransfer?.types.includes('Files') &&
-      (e.target.closest?.('#dropSong') || !e.target.closest?.('input[type=file]'));
+      (e.target.closest?.('#files') || !e.target.closest?.('input[type=file]'));
   }
   document.addEventListener('dragover',e=>{
     if (!dropping(e)) return;
@@ -120,8 +129,10 @@ window.NaBisLibrary = (() => {
     if (window.NaBisGuide.active() || preparation || (!$('shade').hidden && !$('files'))) return;
     const files=e.dataTransfer.files;
     if (files.length!==1) return notify(tr('Выбери один файл.'));
-    if ($('files')) assignFile(files[0]);
-    else uploadRecording(files[0]);
+    if (!$('files')) return uploadRecording(files[0]);
+    // A label and its native file control are one drop target.
+    const field=e.target.closest?.('#files label')?.control;
+    assignFile(files[0],field?.type==='file' ? field : $('files').elements.audio);
   });
 
   // One menu for right-click, keyboard activation and the ellipsis.
@@ -133,13 +144,11 @@ window.NaBisLibrary = (() => {
   function menu(id,trigger,event) {
     const track=byId[id];
     if (!track) return;
-    const row=trigger.closest('.track');
-    const favorite=row?.querySelector('button.favorite') || $('library').querySelector('[data-id="'+id+'"]')?.closest('.track')?.querySelector('button.favorite');
-    const selected=favorite?.getAttribute('aria-pressed')==='true';
+    const selected=desk.isFavorite(track);
     const actions=[
-      ['play',song?.id===id?'Вернуться':'Спеть',()=>chooseFromMenu(track)],
+      ['play',panel.current({id,ready:true})?'Вернуться':'Спеть',()=>chooseFromMenu(track)],
       ['add','В очередь',async()=>{await control('add',id); notify(tr('Добавлено в очередь'));}],
-      ['heart',selected?'Убрать из избранного':'В избранное',()=>favorite.click(),!!favorite],
+      ['heart',selected?'Убрать из избранного':'В избранное',()=>desk.setFavorite(byId[id],!selected)],
       ['disk','Сохранить песню',()=>saveTrack(id),!!track.temporary],
       ['table','Изменить текст и время',()=>info(id,'editText')],
       ['wave','Сверить с вокалом',()=>info(id,'syncWords'),!!(track.vocal&&track.text)],
@@ -215,10 +224,14 @@ window.NaBisLibrary = (() => {
       if (msg.includes('В очереди уже')) return [tr('Очередь заполнена'),tr('Убери одну песню из очереди и попробуй ещё раз.')];
       return [tr('Не удалось начать подготовку'),/файл|аудио|видео/i.test(msg) ? tr('Проверь формат и размер файла.') : ''];
     }
+    // Both vocal and lyric models can fail to download. Their details already
+    // include recovery advice, not a diagnosis of a full disk.
+    if (msg.startsWith('Не удалось загрузить модель с ') || msg.startsWith('Файл модели загружен не полностью.'))
+      return [tr('Не удалось загрузить модель'),''];
     if (progress>=87) return [tr('Не удалось подготовить клип'),tr('Попробуй подготовить песню без клипа.')];
     if (progress>=65 || /LRC|TXT/.test(msg))
       return [tr('Не удалось подготовить текст'),tr('Проверь язык песни или добавь свой файл с текстом.')];
-    if (progress>=63 || /место на диске/.test(msg))
+    if (progress>=63 || msg.startsWith('Не удалось записать звук.'))
       return [tr('Не удалось сохранить звук'),tr('Освободи место на диске и повтори попытку.')];
     if (progress>=18) return [tr('Не удалось отделить вокал'),tr('Проверь запись или выбери другую модель в настройках и начни заново.')];
     if (progress>=9) return [tr('Не удалось подготовить минус'),tr('Попробуй другую запись или добавь готовый минус.')];
@@ -253,7 +266,8 @@ window.NaBisLibrary = (() => {
   let origin;
   function rememberOrigin() {
     if (origin && (panel.playing() || preparation || !song)) return;
-    origin={view:desk.view, filter:$('sideFilter').value, restoreSearch:window.NaBisSearchSnapshot?.(),
+    origin={restoreView:desk.rememberView(), filter:$('sideFilter').value,
+      restoreSearch:desk.view==='search' ? window.NaBisSearchSnapshot?.() : null,
       positions:['library','matches','queue'].map(id=>[id,$(id).scrollTop])};
   }
   function restoreOrigin() {
@@ -261,22 +275,25 @@ window.NaBisLibrary = (() => {
     const saved=origin;
     origin=null;
     $('sideFilter').value=saved.filter;
-    if(saved.view==='search') saved.restoreSearch?.();
-    desk.navigate(saved.view,false);
+    saved.restoreSearch?.();
+    saved.restoreView();
     for(const [id,y] of saved.positions) $(id).scrollTop=y;
   }
   function markCurrent(root=document) {
-    const selectors = song
+    const selectors = song || data.tv?.id
       ? '#library .coverPlay[data-act=play],#matches .accent[data-act]'
       : '#library .nowPlaying .coverPlay,#matches .nowPlaying .accent[data-act]';
     for(const el of root.querySelectorAll(selectors)) {
-      const current=panel.current(el.dataset);
+      const track=panel.currentTrack(el.dataset);
+      const current=!!track;
       const row=el.closest('.track');
       if(!row) continue;
       const action=tr(current?'Вернуться':'Спеть');
       row.classList.toggle('nowPlaying',current);
+      const paused=current && (track===song ? audio.paused : !data.tv.playing);
+      row.classList.toggle('songPaused',paused);
       if (current) {
-        const status = tr(audio.paused?'На паузе':'Сейчас играет');
+        const status = tr(paused?'На паузе':'Сейчас играет');
         if (row.dataset.playing !== status) row.dataset.playing = status;
         if (!row.hasAttribute('aria-current')) row.setAttribute('aria-current','true');
       } else if (row.hasAttribute('aria-current')) {
@@ -290,7 +307,6 @@ window.NaBisLibrary = (() => {
         if(el.getAttribute('aria-label')!==label)el.setAttribute('aria-label',label);
       }
     }
-    $('library').classList.toggle('songPaused',audio.paused);
   }
 
   const queue=$('queue');
@@ -315,28 +331,36 @@ window.NaBisLibrary = (() => {
         ${first}${round('close','remove',tr('Убрать из очереди'),id,i)}</div>`;
     }).join('');
   }
-  function move(index,to,order=data.queue.slice()){
-    if(index!==to) return control('move',order[index],null,{index,to,order});
+  function move(id,index,to,order=queue._order){
+    if(index!==to) return control('move',id,null,{index,to,order});
   }
-  function resetDrag() {
+  function resetDrag(e) {
+    if (!drag || (e?.pointerId!=null && e.pointerId!==drag.id)) return;
+    if (drag.frame!=null) cancelAnimationFrame(drag.frame);
     drag=null;
     queue.querySelectorAll('.dropBefore,.dropAfter,.moving').forEach(el=>el.classList.remove('dropBefore','dropAfter','moving'));
+    // Apply any poll deferred by queueRows, even after a click or cancelled drag.
+    renderQueue();
   }
   // Pointer capture also works inside WKWebView, where native HTML drag
   // can be swallowed by the window's drag handlers. File drops stay native.
   queue.addEventListener('pointerdown',e=>{
-    if (!e.isPrimary || e.button!==0 || e.target.closest('button')) return;
+    if (drag || !e.isPrimary || e.button!==0 || e.target.closest('button')) return;
     const row=e.target.closest('.queueItem');
     if(!row)return;
     const index=Number(row.dataset.index);
-    drag={index,order:data.queue.slice(),id:e.pointerId,start:e.clientY,row};
     queue.setPointerCapture(e.pointerId);
+    drag={index,order:queue._order,id:e.pointerId,start:e.clientY,row};
   });
   function dragTarget(e){
     if (!drag || drag.id!==e.pointerId || Math.abs(drag.start-e.clientY)<4 && drag.to===undefined) return;
-    const bounds=queue.getBoundingClientRect();
     drag.row.classList.add('moving');
-    const y=clamp(e.clientY,bounds.top+1,bounds.bottom-1);
+    drag.y=e.clientY;
+    updateDrop();
+  }
+  function updateDrop(){
+    const bounds=queue.getBoundingClientRect();
+    const y=clamp(drag.y,bounds.top+1,bounds.bottom-1);
     const target=document.elementFromPoint(bounds.left+bounds.width/2,y)?.closest('.queueItem');
     const index=target ? Number(target.dataset.index) : y>=bounds.bottom-10 ? drag.order.length-1 : drag.index;
     if(index!==drag.to){
@@ -344,8 +368,25 @@ window.NaBisLibrary = (() => {
       if(index!==drag.index) queue.children[index]?.classList.add(index>drag.index?'dropAfter':'dropBefore');
       drag.to=index;
     }
-    if(y<bounds.top+28)queue.scrollTop-=10;
-    if(y>bounds.bottom-28)queue.scrollTop+=10;
+    drag.direction=y<bounds.top+28 ? -1 : y>bounds.bottom-28 ? 1 : 0;
+    if (drag.direction && drag.frame==null) drag.frame=requestAnimationFrame(scrollDrag);
+    if (!drag.direction && drag.frame!=null) {
+      cancelAnimationFrame(drag.frame);
+      drag.frame=drag.lastTime=null;
+    }
+  }
+  function scrollDrag(now){
+    drag.frame=null;
+    const before=queue.scrollTop;
+    const elapsed=drag.lastTime==null ? 16 : clamp(now-drag.lastTime,1,32);
+    queue.scrollTop+=drag.direction*elapsed*.6;
+    if (before===queue.scrollTop) {
+      drag.lastTime=null;
+      return;
+    }
+    drag.lastTime=now;
+    // The row under a stationary pointer changes as the list scrolls.
+    updateDrop();
   }
   queue.addEventListener('pointermove',dragTarget);
   queue.addEventListener('pointerup',guard(async e=>{
@@ -353,7 +394,7 @@ window.NaBisLibrary = (() => {
     dragTarget(e);
     const {index,order,to}=drag;
     resetDrag();
-    if(Number.isInteger(to)) await move(index,to,order);
+    if(Number.isInteger(to)) await move(order[index],index,to,order);
   }));
   queue.addEventListener('lostpointercapture',resetDrag);
   queue.addEventListener('pointercancel',resetDrag);

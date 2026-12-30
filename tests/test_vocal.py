@@ -84,12 +84,15 @@ class Vocal(unittest.TestCase):
         self.assertTrue(item["notes"])
 
     def test_remote_level_belongs_to_current_song(self):
-        msg = dict(id="song",op="vocal",value=.25)
-        state = dict(status={"id":"song"},client="tv",seen=time.monotonic())
+        msg = dict(id="song", op="vocal", value=.25, screen="display", playback=2)
+        state = dict(status={"id":"song","playback":2}, client="tv", screen="display", seen=time.monotonic())
         with (patch.dict(server.songs,{"song":{"vocal":True}}), patch.dict(server.room,state),
               patch.object(server,"commands",[])):
             server.control(Mock(),msg)
             self.assertEqual(server.commands,[msg])
-            for bad in [dict(msg,id="previous"), dict(msg,value=1.5), dict(msg,value="30")]:
+            for stale in [dict(msg,id="previous"), dict(msg,playback=1), dict(msg,screen="previous")]:
+                self.assertTrue(server.control(Mock(),stale)["stale"])
+            self.assertEqual(server.commands,[msg])
+            for bad in [dict(msg,value=1.5), dict(msg,value="30")]:
                 with self.assertRaises(audio.UserError):
                     server.control(Mock(),bad)

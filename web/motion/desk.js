@@ -20,35 +20,64 @@ window.NaBisDesk = (() => {
   };
   // A prepared mix is a separate recording, even for identical display names.
   const key = s => sidebar && s.id ? 'track:' + s.id : JSON.stringify([s.artist || '', s.title || ''].map(v => v.trim().toLowerCase()));
-  const sourceKey = s => s.externalUrl || s.external_url || (s.music_id && 'yt:'+s.music_id) ||
-    (s.youtube_id && 'youtube:'+s.youtube_id) || (s.videoId && s.service+':'+s.videoId) ||
-    (s.recording && 'sc:'+s.recording) || '';
+  // A prepared track can reference both a selected video and a studio release.
+  // Keep the provider in each key, even when two services use the same ID.
+  const sourceKeys = s => [
+    s.externalUrl || s.external_url, s.music_id && 'yt:'+s.music_id,
+    s.youtube_id && 'youtube:'+s.youtube_id, s.videoId && s.service+':'+s.videoId,
+    s.recording && 'sc:'+s.recording
+  ].filter(Boolean);
+  const sourceKey = s => sourceKeys(s)[0] || '';
+  let indexedTracks;
+  const bySource = new Map();
   const recording = s => {
     if (!sidebar || !s) return s;
     if (byId[s.id]) return byId[s.id];
-    if (s.local || !sourceKey(s)) return s;
-    return data.tracks.find(track=>sourceKey(track)===sourceKey(s)) || s;
+    if (s.local) return s;
+    const ref = sourceKey(s);
+    if (!ref) return s;
+    // Poll replaces the tracks array, newest first. Index it only on demand.
+    if (indexedTracks!==data.tracks) {
+      indexedTracks=data.tracks;
+      bySource.clear();
+      for (const track of indexedTracks)
+        for (const source of sourceKeys(track))
+          if (!bySource.has(source)) bySource.set(source,track);
+    }
+    return bySource.get(ref) || s;
   };
   const favorites = new Map(read('favorites').map(s => [key(s), s]));
-  function favoriteKey(s) {
-    if (!sidebar) return key(s);
-    const target = recording(s);
-    if (favorites.has(key(target))) return key(target);
-    const ref = sourceKey(target);
-    if (ref && (!target.local || byId[target.id])) {
-      for (const [k,v] of favorites) {
-        // A temporary file can disappear at quit. Its exact source still
-        // identifies the online favorite, but never substitutes another mix.
-        if (v.local) {
-          if (v.ephemeral && !byId[v.id] && !byId[target.id] && sourceKey(v)===ref) return k;
-          continue;
-        }
-        if (!byId[v.id] && sourceKey(v)===ref && recording(v).id===target.id) return k;
-        if (!byId[target.id] && sourceKey(v)===ref) return k;
-      }
+  const favoriteId = target => {
+    const ref = sidebar && !target.local && !byId[target.id] && sourceKey(target);
+    return ref ? 'source:'+ref : key(target);
+  };
+  // Keep the original bookmarks if the file disappears. While both sources
+  // resolve to one prepared ID, show and remove them as a single favorite.
+  let groups, groupedTracks;
+  function groupedFavorites() {
+    if (groups && groupedTracks===data.tracks) return groups;
+    groupedTracks=data.tracks;
+    groups=new Map();
+    for (const [k,item] of [...favorites].reverse()) {
+      const target=recording(item), id=favoriteId(target);
+      if (!groups.has(id)) groups.set(id,{target,keys:[]});
+      groups.get(id).keys.push(k);
     }
-    return key(target);
+    return groups;
   }
+  function favoriteGroup(s) {
+    const target=recording(s), index=groupedFavorites();
+    const group=index.get(favoriteId(target));
+    if (group || !sidebar || target.local || byId[target.id]) return group;
+    // An expired temporary file can still be found by its exact source.
+    // Never use that fallback to identify a different prepared mix.
+    const ref=sourceKey(target);
+    if (ref) for (const entry of index.values()) {
+      const file=entry.target;
+      if (file.ephemeral && !byId[file.id] && sourceKeys(file).includes(ref)) return entry;
+    }
+  }
+  const isFavorite = s => !!favoriteGroup(s);
   let history = read('played'), queries = read('queries');
   let view = 'search', queryList = false;
   changeSearchTitle();
@@ -559,6 +588,13 @@ window.NaBisDesk = (() => {
   });
   applyTheme();
 
+  function rememberView() {
+    const saved = view, savedQueries = queryList;
+    return () => {
+      if (saved==='history') queryList = savedQueries;
+      navigate(saved,false);
+    };
+  }
   function navigate(next, focus = true, preview = false) {
     if (!Object.hasOwn(pages,next)) return;
     const changed = next !== view;
@@ -587,7 +623,7 @@ window.NaBisDesk = (() => {
     for (const b of $('historyTabs').children)
       b.setAttribute('aria-pressed',String((b.dataset.tab==='queries')===queryList));
     library.querySelector('h2').textContent = inLibrary() ? tr(pages[view]) : tr('Мои песни');
-    $('size').textContent = view==='favorites'?favorites.size:showHistory?
+    $('size').textContent = view==='favorites'?groupedFavorites().size:showHistory?
       (queryList?queries:history).length:data.tracks.length;
   }
 
@@ -599,7 +635,7 @@ window.NaBisDesk = (() => {
     }:{})};
   }
   function favoriteButton(s) {
-    const yes = favorites.has(favoriteKey(s));
+    const yes = isFavorite(s);
     const label=(yes?tr('Убрать из избранного'):tr('В избранное'))+' · '+s.title;
     return `<button class="round favorite" data-track="${esc(JSON.stringify(metadata(s)))}"
       aria-label="${esc(label)}" title="${esc(label)}" aria-pressed="${yes}">${icon('heart')}</button>`;
@@ -611,13 +647,17 @@ window.NaBisDesk = (() => {
     $('query').dispatchEvent(new Event('input',{bubbles:true}));
     $('search').requestSubmit();
   }
-  main.addEventListener('click', e => {
-    const b=e.target.closest('button.favorite,button[data-again]');
-    if (!b) return;
-    if (b.hasAttribute('data-again')) return repeatSearch(b.dataset.again);
-    const track = JSON.parse(b.dataset.track);
-    const target = recording(track);
-    if (!favorites.delete(favoriteKey(track))) favorites.set(key(target), metadata(target));
+  function setFavorite(track,selected) {
+    if (!track) return;
+    const group=favoriteGroup(track);
+    if (selected===!!group) return;
+    if (group) {
+      for (const k of group.keys) favorites.delete(k);
+    } else {
+      const target=recording(track);
+      favorites.set(key(target),metadata(target));
+    }
+    groups=null;
     pref.set('favorites', [...favorites.values()]);
     if (window.NaBisFinder) window.NaBisFinder.refresh();
     else for(const f of $('matches').querySelectorAll('button.favorite')) {
@@ -625,6 +665,13 @@ window.NaBisDesk = (() => {
       if (sidebar || key(match) === key(track)) f.outerHTML = favoriteButton(match);
     }
     render();
+  }
+  main.addEventListener('click', e => {
+    const b=e.target.closest('button.favorite,button[data-again]');
+    if (!b) return;
+    if (b.hasAttribute('data-again')) return repeatSearch(b.dataset.again);
+    const track=JSON.parse(b.dataset.track);
+    setFavorite(track,!isFavorite(track));
   });
   let lastSong=null;
   function played() {
@@ -668,7 +715,7 @@ window.NaBisDesk = (() => {
     const id=esc(s.id), title=esc(s.title);
     const link=available ? `data-act="play" data-id="${id}" aria-label="${tr('Спеть')} ${title}"`
       : `data-again="${esc([s.artist,s.title].filter(Boolean).join(' — '))}" aria-label="${tr('Найти')} ${title}"`;
-    const detail=view==='history'?new Date(s.at).toLocaleDateString(i18n.lang === 'en' ? 'en-US' : 'ru-RU',{day:'numeric',month:'short'}):'';
+    const detail=view==='history'?new Date(s.at).toLocaleDateString(i18n.lang,{day:'numeric',month:'short'}):'';
     const extra=s.temporary?`<div class="retention">${tr('Не сохранена')} ${keepButton(s)}</div>`:'';
     const cover = `<button class="coverPlay" title="${esc([s.artist,s.title].filter(Boolean).join(' — '))}" ${link}>${tiles(s)}${icon(available?'play':'search')}</button>`;
     const actions = available ? round('add','add',tr('В очередь'),id)+round('dots','info',tr(sidebar?'Действия с песней':'Подробнее'),id)
@@ -708,7 +755,7 @@ window.NaBisDesk = (() => {
       }).join('');
     }
     if(!inLibrary()) return saved.length ? songList(saved.map(s=>songRow(s)).join('')) : null;
-    const songs = view==='history' ? history : [...favorites.values()].reverse();
+    const songs = view==='history' ? history : Array.from(groupedFavorites().values(),group=>group.target);
     if (!songs.length) return view==='favorites' ?
       empty('heart',tr('Нет избранных песен'),tr('Нажми на сердечко в поиске или в списке песен.')) :
       empty('history',tr('Пока нет исполнений'),tr('Здесь появятся песни, которые ты пел на этом устройстве.'));
@@ -718,8 +765,8 @@ window.NaBisDesk = (() => {
       return songRow(track?{...track,at:item.at}:item,!!track);
     }).join(''));
   }
-  return {sync, played, recording, sourceKey, libraryRows, tiles, image, favoriteButton, searched, viewSetting, setPresentation, revealDesk,
-    navigate, get view() {return view;}, get presentation() {return presentation;}};
+  return {sync, played, recording, sourceKey, libraryRows, tiles, image, favoriteButton, isFavorite, setFavorite, searched, viewSetting, setPresentation, revealDesk,
+    navigate, rememberView, get view() {return view;}, get presentation() {return presentation;}};
 })();
 // The first local poll may have finished before this script loaded.
 if (live) render();

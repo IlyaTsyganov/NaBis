@@ -106,7 +106,7 @@ body[data-layout] #deskTasks:is(:hover,[aria-expanded=true]) {color:var(--mark);
 #sideJobs .heading {flex:none;margin:0}
 #sideJobs .heading h2 {font-size:18px}
 #sideJobs .heading button {margin-left:auto}
-#sideJobs #working {display:flex;flex-direction:column;min-height:0;max-height:none;margin:0}
+#sideJobs #working {display:flex;flex:1 1 auto;flex-direction:column;min-height:0;max-height:none;margin:0}
 #sideJobs #jobs {overflow:auto;overscroll-behavior:contain;min-height:0}
 #sideJobs #jobs .row {gap:6px;padding:13px 0;flex-wrap:wrap;font-size:13px}
 #sideJobs .row .stretch {flex:1 1 150px;min-width:0;overflow-wrap:anywhere}
@@ -275,9 +275,14 @@ body.sideStage #stage .transport .big {
   width:var(--diameter);height:var(--diameter)
 }
 body.sideStage #stage .transport .round:not(.big) svg {width:clamp(17px,1cqw + 13px,22px)}
-body.sideStage #toast {top:calc(var(--side-top) + var(--side-height) + 10px);bottom:auto;pointer-events:none;
+#toast {pointer-events:none}
+body.sideStage #toast {top:calc(var(--side-top) + var(--side-height) + 10px);bottom:auto;
   max-width:var(--side-width);font-size:13px;padding:10px 14px;border-radius:14px}
 body.sideOpen #toast {left:auto;right:18px;transform:none}
+body #shade:not([hidden]) ~ #toast {
+  inset:calc(var(--caption-height,0px) + 8px) auto auto 50%;transform:translateX(-50%);
+  max-width:min(560px,calc(100vw - 130px))
+}
 @container karaoke (max-width:700px) {
   body.sideStage #stage .hud.top {gap:7px;top:calc(var(--side-height) + 12px)}
   body.sideStage #stage .hud.top .round {width:34px;height:34px}
@@ -465,7 +470,7 @@ body[data-sidebar] #sideDesk:not([data-side]) #sideLookup {
     linear-gradient(var(--paper),var(--paper)) 15px 6px/2px 8px,var(--mark);
   background-repeat:no-repeat;
 }
-#library.songPaused .nowPlaying .coverPlay::after {
+#library .nowPlaying.songPaused .coverPlay::after {
   background:linear-gradient(var(--paper),var(--paper)) 7px 5px/3px 10px no-repeat,
     linear-gradient(var(--paper),var(--paper)) 13px 5px/3px 10px no-repeat,var(--mark);
 }

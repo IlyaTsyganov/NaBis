@@ -1,7 +1,7 @@
 """Local readings for karaoke. Keep the original three-field LRC records untouched."""
 from functools import lru_cache
 import re
-from unicodedata import normalize
+from unicodedata import category, normalize
 
 from song_languages import EAST_ASIAN, HAN, HANGUL, KANA, from_lines
 
@@ -164,6 +164,52 @@ def _korea(words):
     return [Romanizer(w).romanize() for w in words]
 
 
+def _display_readings(words, script, syllables, start):
+    """Keep punctuation on screen without splitting a timed dictionary entry."""
+    romanize = {"zh": _chinese, "ja": _japan, "ko": _korea}[script]
+    if not syllables:
+        return romanize(words)
+    # One entry may span several LRC words. Inserting a mark at a timed
+    # boundary must not change the reading of either side of that boundary.
+    parts = []
+    for i, word in enumerate(words, start):
+        left, right = 0, len(word)
+        if str(i) in syllables:
+            while left < right and category(word[left]).startswith("P"):
+                left += 1
+            while right > left and category(word[right - 1]).startswith("P"):
+                right -= 1
+        parts.append((word[:left], word[left:right], word[right:]) if left < right else ("", word, ""))
+    readings = romanize([core for _, core, _ in parts])
+    return [prefix + reading + suffix for (prefix, _, suffix), reading in zip(parts, readings)]
+
+
+def _display_units(original, reading, lang, count):
+    """Map existing cuts through punctuation without changing the aligner's input."""
+    parts = sung_units(original, reading, lang)
+    if len(parts) == count:
+        return parts
+
+    def unpunctuated(text):
+        # A Japanese reading can transliterate quotation marks to << and >>.
+        keep = [i for i, char in enumerate(text) if not category(char).startswith("P") and char not in "<>"]
+
+        def position(end):
+            # Several sung units can share one kanji, with fractional offsets.
+            if end >= len(keep):
+                return len(text)
+            return keep[int(end)] + (end - int(end))
+
+        return "".join(text[i] for i in keep), position
+
+    source, source_end = unpunctuated(original)
+    latin, latin_end = unpunctuated(reading)
+    if not source or not latin or (source == original and latin == reading):
+        return parts
+    clean = sung_units(source, latin, lang)
+    return [(piece, source_end(x), latin_end(y)) for piece, x, y in clean]
+
+
 def display_lines(lines, language="auto", syllables=None):
     """Build display-only [original, start, end, reading] records for the two slots."""
     if not lines:
@@ -176,15 +222,18 @@ def display_lines(lines, language="auto", syllables=None):
         lang = from_lines(lines)
     has_reading = False
     result = []
+    offset = 0
     for row in lines:
         words = [w[0] for w in row]
+        start = offset
+        offset += len(row)
         text = "".join(words)
         if not (HAN.search(text) or KANA.search(text) or HANGUL.search(text)):
             result.append([[*w, ""] for w in row])
             continue
         script = "ja" if KANA.search(text) else "ko" if HANGUL.search(text) else lang
         try:
-            readings = {"zh": _chinese, "ja": _japan, "ko": _korea}[script](words)
+            readings = _display_readings(words, script, syllables, start)
             readings = ["" if HAN.search(r) or KANA.search(r) or HANGUL.search(r) else r
                         for r in readings]
         except (ImportError, OSError, ValueError, IndexError, KeyError):
@@ -196,7 +245,7 @@ def display_lines(lines, language="auto", syllables=None):
         for i, record in enumerate(w for row in result for w in row):
             bounds = syllables.get(str(i))
             if bounds and record[3]:
-                parts = sung_units(record[0], record[3], lang)
+                parts = _display_units(record[0], record[3], lang, len(bounds))
                 if len(parts) == len(bounds):
                     record.append([[a, b, x, y] for (a, b), (_, x, y) in zip(bounds, parts)])
     return result if has_reading else None

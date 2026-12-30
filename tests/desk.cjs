@@ -148,8 +148,16 @@ assert.equal(again.api.libraryRows([copy]),'');
 again.view('history');
 assert.match(again.api.libraryRows([]), durationHeading);
 assert.match(again.api.libraryRows([]),/data-again="А — Б"/);
+const restorePlayed=again.api.rememberView();
 again.queries();
 assert.doesNotMatch(again.api.libraryRows([]), /<table/);
+assert.match(again.api.libraryRows([]),/data-again="сцена"/);
+const restoreQueries=again.api.rememberView();
+restorePlayed();
+assert.match(again.api.libraryRows([]), durationHeading);
+again.view('mine');
+restoreQueries();
+assert.equal(again.api.view,'history');
 assert.match(again.api.libraryRows([]),/data-again="сцена"/);
 console.log('Desktop views, recent searches, favorites and missing recordings OK');
 // A revisit and a fresh launch share the cycle. In-place updates keep the title.

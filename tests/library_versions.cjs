@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../web/motion/desk.js'), 'utf8');
+const library = fs.readFileSync(require.resolve('../web/motion/library.js'), 'utf8');
 
 class Element {
   dataset = {};
@@ -41,6 +42,28 @@ function sidebar(storage, tracks) {
   const rows=view=>{ desk.navigate(view); return desk.libraryRows(tracks); };
   return {
     rows,
+    count:()=>Number($('size').textContent),
+    refresh(next) {
+      ctx.data.tracks=tracks=next;
+      ctx.byId=Object.fromEntries(next.map(track=>[track.id,track]));
+      desk.sync();
+    },
+    menu(id) {
+      const popup=$('songActions');
+      if (!ctx.window.NaBisLibrary) {
+        Object.assign(popup,{style:{},firstElementChild:new Element(),showPopover(){},hidePopover(){}});
+        Object.assign(ctx.document,{addEventListener(){},createElement:()=>popup});
+        ctx.window.addEventListener=()=>{};
+        ctx.window.NaBisSidebar.current=()=>false;
+        Object.assign(ctx,{click(){},guard:f=>f,innerWidth:1000,innerHeight:800,clamp:n=>n});
+        vm.runInNewContext(library,ctx);
+      }
+      const trigger={getBoundingClientRect:()=>({right:100,bottom:100})};
+      ctx.window.NaBisLibrary.menu(id,trigger,{type:'click'});
+      const choice=popup.innerHTML.match(/data-choice="(\d+)">(?:В избранное|Убрать из избранного)<\/button>/);
+      assert(choice);
+      return ()=>popup.onclick({target:{closest:()=>({dataset:{choice:choice[1]}})}});
+    },
     ids:view=>Array.from(rows(view).matchAll(/data-act="play" data-id="([^"]+)"/g),m=>m[1]),
     favorite:track=>desk.favoriteButton(track).includes('aria-pressed="true"'),
     heart(track) {
@@ -57,6 +80,59 @@ const common={artist:'Группа',title:'Песня',duration:180};
 const studio={...common,id:'studio',music_id:'recording01'};
 const live={...common,id:'live',music_id:'recording02'};
 const otherMix={...studio,id:'otherMix'};
+// Two separate provider bookmarks may be satisfied by one prepared track.
+// Retain the source bookmarks on disk until the user actually removes them.
+for (const reverse of [false,true]) {
+  const storage=new Map();
+  const music={...common,id:'release',service:'yt',videoId:studio.music_id};
+  const video={...common,id:'video',service:'youtube',videoId:'clip01'};
+  const prepared={...studio,youtube_id:video.videoId};
+  const page=sidebar(storage,[]);
+  for (const hit of reverse?[video,music]:[music,video]) page.heart(hit);
+  assert.equal((page.rows('favorites').match(/class="row track"/g)||[]).length,2);
+  assert.equal(page.count(),2);
+  page.refresh([prepared]);
+  assert.deepEqual(page.ids('favorites'),[prepared.id]);
+  assert.equal(page.count(),1);
+  assert(page.favorite(prepared));
+  assert(page.favorite(music));
+  assert(page.favorite(video));
+  assert.deepEqual(sidebar(storage,[prepared]).ids('favorites'),[prepared.id]);
+  page.refresh([]);
+  assert.equal(page.count(),2,'removing a file must not lose either original source');
+  // A new mix can claim the studio source while the video stays separate.
+  page.refresh([otherMix,prepared]);
+  assert.deepEqual(page.ids('favorites'),reverse?[otherMix.id,prepared.id]:[prepared.id,otherMix.id]);
+  assert.equal(page.count(),2);
+  page.refresh([prepared,otherMix]);
+  page.heart(otherMix);
+  assert.deepEqual(page.ids('favorites'),[otherMix.id,prepared.id]);
+  page.heart(prepared);
+  assert.deepEqual(page.ids('favorites'),[otherMix.id]);
+  assert.equal(page.count(),1);
+  assert(!page.favorite(music));
+  assert(!page.favorite(video));
+  assert.deepEqual(JSON.parse(storage.get('favorites')).map(s=>s.id),[otherMix.id]);
+}
+// A card refresh must not invalidate an open menu or let it toggle a different
+// recording. Use the current metadata even if the song itself was just saved.
+{
+  const storage=new Map();
+  const page=sidebar(storage,[{...studio,temporary:true},live]);
+  const add=page.menu(studio.id);
+  page.refresh([live,studio]);
+  add();
+  assert.deepEqual(page.ids('favorites'),[studio.id]);
+  assert.equal(JSON.parse(storage.get('favorites'))[0].ephemeral,false);
+  const remove=page.menu(studio.id);
+  page.refresh([studio,otherMix]);
+  remove();
+  assert.equal(page.rows('favorites'),'');
+  const stale=page.menu(studio.id);
+  page.refresh([otherMix]);
+  stale();
+  assert.equal(page.rows('favorites'),'');
+}
 {
   const storage=new Map();
   const page=sidebar(storage,[studio,live,otherMix]);
@@ -83,6 +159,8 @@ const otherMix={...studio,id:'otherMix'};
 for (const [result,prepared] of [
   [{service:'yt',videoId:'recording01'}, {music_id:'recording01'}],
   [{service:'youtube',videoId:'recording01'}, {youtube_id:'recording01'}],
+  [{service:'youtube',videoId:'clip01'}, {youtube_id:'clip01',music_id:'recording01'}],
+  [{service:'yt',videoId:'recording01'}, {youtube_id:'clip01',music_id:'recording01'}],
   [{service:'sc',recording:'123'}, {recording:'123'}],
   [{externalUrl:'https://example.test/track/1'}, {external_url:'https://example.test/track/1'}],
 ]) {
@@ -111,6 +189,24 @@ for (const [result,prepared] of [
   page.heart(hit);
   assert(!page.favorite({...hit,id:'video',service:'youtube'}),'video and studio sources differ');
   page.heart({...hit,id:'fresh'});
+  assert.equal(page.rows('favorites'),'');
+}
+
+// The favorite follows the selected video even when another version shares
+// its backing. An identical ID on a different provider is not that video.
+{
+  const storage=new Map();
+  const hit={...common,id:'online',service:'youtube',videoId:'clip01'};
+  const prepared={...studio,youtube_id:'clip01'};
+  const sibling={...otherMix,youtube_id:'clip02'};
+  sidebar(storage,[]).heart(hit);
+  const page=sidebar(storage,[sibling,prepared]);
+  assert.deepEqual(page.ids('favorites'),[prepared.id]);
+  assert(page.favorite(prepared));
+  assert(!page.favorite(sibling));
+  assert(!page.favorite({...hit,id:'another',service:'yt'}));
+  page.heart(prepared);
+  assert(!page.favorite(hit));
   assert.equal(page.rows('favorites'),'');
 }
 

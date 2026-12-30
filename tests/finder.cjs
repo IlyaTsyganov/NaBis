@@ -88,7 +88,7 @@ function page({hints=true, onStage=false}={}) {
       NaBisDesk:{view:'search',searched(){},sourceKey:r=>r.videoId||r.recording||'',
         recording:r=>r,tiles:()=>'',favoriteButton:()=>''},
       NaBisSidebar:{open:()=>onStage,playing:()=>onStage,inSettings:()=>false,
-        current:r=>onStage && r.id===tracks[2].id},
+        currentTrack:r=>onStage && r.id===tracks[2].id ? tracks[2] : null},
       NaBisLibrary:{markCurrent(){}}, Encore:{begin:forbidden,close:forbidden},
     },
     song:onStage?tracks[2]:null, audio:{paused:false,currentTime:84,pause:forbidden,play:forbidden},
@@ -184,6 +184,60 @@ async function supersededSearch() {
   assert.doesNotMatch($('savedHits').innerHTML+$('onlineHits').innerHTML,/Late|Nena/);
 }
 
+async function repeatSearch(onStage) {
+  const {$,submit,path,byId,data,ui,flush}=page({onStage});
+  const words={...byId.other,why:'words'};
+  submit('marker');
+  path('library-search')[0].resolve([words]);
+  path('search')[0].resolve([remote('different')]);
+  await settle();flush();
+  assert.match($('savedHits').innerHTML,/По словам/);
+  ui.lyricsChanged();
+  path('library-search')[1].resolve([]);
+  await settle();flush();
+  assert.equal($('savedGroup').hidden,true);
+  submit('marker');
+  submit('marker');
+  const [, ,late,current]=path('library-search');
+  current.resolve([]);
+  await settle();flush();
+  late.resolve([words]);
+  await settle();flush();
+  assert.equal($('savedGroup').hidden,true,'late replies cannot restore the removed words');
+  assert.equal(path('search').length,1,'keep usable provider results');
+
+  const link='https://youtu.be/vTEST000001';
+  submit(link);
+  const ready={...byId.kept,ready:true};
+  path('library-search').at(-1).resolve([ready]);
+  path('search').at(-1).resolve([ready]);
+  await settle();flush();
+  assert.equal($('onlineGroup').hidden,true);
+  if (onStage) {
+    // Repeat immediately after deleting, while the old poll is still visible.
+    submit(link);
+    assert.equal(path('search').length,3);
+    path('search').at(-1).resolve([remote('fresh','youtube')]);
+    path('library-search').at(-1).resolve([]);
+    await settle();flush();
+  }
+  delete byId.kept;
+  data.tracks=data.tracks.filter(t=>t.id!==ready.id);
+  ui.sync();
+  path('library-search').at(-1).resolve([]);
+  await settle();flush();
+  assert.equal(path('search').length,onStage?3:2,'a poll never starts a network search');
+  if (!onStage) {
+    submit(link);
+    path('library-search').at(-1).resolve([]);
+    path('search').at(-1).resolve([remote('fresh','youtube')]);
+    await settle();flush();
+  }
+  assert.equal(path('search').length,3);
+  assert.match($('onlineHits').innerHTML,/fresh/);
+  assert.equal($('savedGroup').hidden,true);
+}
+
 async function privateTyping() {
   const {type,submit,select,path,$,byId}=page({hints:false});
   type('Nena');
@@ -233,6 +287,43 @@ async function backgroundActions(paused) {
   assert.equal(path('prepare').length,2);
 }
 
+async function queueToggle() {
+  const {$,submit,path,data,byId,ui,scope}=page({onStage:true});
+  const notices=[];
+  scope.notify=msg=>notices.push(msg);
+  submit('Nena');
+  path('library-search')[0].resolve([byId.kept]);
+  path('search')[0].resolve([]);
+  await settle();
+  for (const outcome of ['advanced','duplicate','gone']) {
+    const shown=outcome==='duplicate'?['live','kept','kept']:['live','kept','other'];
+    data.queue=shown.slice();
+    ui.sync();
+    const [,i]=$('savedHits').innerHTML.match(/data-act="remove" data-id="kept" data-i="(\d+)"/);
+    const button={dataset:{act:'remove',id:'kept',i}};
+    scope.control=async(act,id,value,{index,order,unique})=>{
+      assert.equal(act,'remove');
+      assert.equal(id,'kept');
+      assert.equal(index,1);
+      assert.deepEqual(order,shown);
+      assert.equal(unique,true);
+      data.queue=outcome==='duplicate'?['live','kept']:['other'];
+      if (outcome==='gone') throw {sourceMessage:'Очередь уже изменилась. Повтори действие.'};
+      await scope.poll();
+    };
+    if (outcome==='gone') {
+      await assert.rejects(ui.action(button),{sourceMessage:'Очередь уже изменилась. Повтори действие.'});
+      assert.deepEqual(notices,[],'no confirmation when a different client removed the recording');
+    } else {
+      await ui.action(button);
+      assert.deepEqual(notices.splice(0),[outcome==='duplicate'
+        ?'Убрана одна копия. Песня осталась в очереди.':'Убрано из очереди']);
+    }
+    assert.equal(button.disabled,false);
+    assert.equal($('savedHits').innerHTML.includes('data-act="remove"'),outcome==='duplicate');
+  }
+}
+
 async function failedSubmission() {
   const {$,submit,action,path,scope,flush}=page({onStage:true});
   scope.window.NaBisLibrary.failure=job=>job.msg;
@@ -241,6 +332,7 @@ async function failedSubmission() {
   path('search')[0].resolve([remote('First')]);
   await settle();
   flush();
+  $('keepTrack').checked=true;
   const first=action('enqueue','First');
   path('prepare')[0].reject({sourceMessage:'В очереди уже 80 треков.'});
   await first;
@@ -253,6 +345,17 @@ async function failedSubmission() {
   await action('enqueue','First');
   assert.equal(path('prepare').length,2,'never substitute an expired ID');
   assert.equal(path('search').length,2,'request fresh results even for the same query');
+  assert.equal($('keepTrack').checked,true);
+  path('search')[1].resolve([remote('Fresh')]);
+  await settle();flush();
+  const fresh=action('prepare','Fresh');
+  assert.equal(path('prepare')[2].body.save,true,'the fresh recording uses the original save choice');
+  path('prepare')[2].resolve({id:'job'});
+  await fresh;
+  assert.equal($('keepTrack').checked,false,'a successful submission clears the save choice');
+  $('keepTrack').checked=true;
+  submit('Other');
+  assert.equal($('keepTrack').checked,false,'a different query starts with its own choice');
   assert.equal(scope.audio.currentTime,84);
   assert.equal(scope.audio.paused,false);
 }
@@ -295,13 +398,69 @@ async function progressiveList() {
   assert.equal(tail(),null);
 }
 
+function keyboardResults() {
+  const {$,type,submit}=page({onStage:true});
+  type('Nena');
+  let focus='input';
+  const actions=[0,1].map(i=>({matches:()=>true,focus(){focus=i;}}));
+  $('matches').querySelector=()=>actions[0];
+  $('matches').querySelectorAll=()=>actions;
+  $('query').focus=()=>{focus='input';};
+  $('query').blur=()=>{focus='page';};
+  submit('Nena');
+  assert.equal(focus,'input','Enter keeps the search ready for ArrowDown');
+  for (const modifier of ['altKey','ctrlKey','metaKey','shiftKey','isComposing']) {
+    $('query').events.keydown({key:'ArrowDown',[modifier]:true,preventDefault:()=>assert.fail(modifier)});
+    assert.equal(focus,'input');
+  }
+  function press(key) {
+    let consumed=false;
+    const handler=$(focus==='input'?'query':'matches').events.keydown;
+    handler({target:actions[focus],key,preventDefault(){consumed=true;}});
+    assert(consumed);
+  }
+  press('ArrowDown'); assert.equal(focus,0);
+  press('ArrowDown'); assert.equal(focus,1);
+  press('ArrowDown'); assert.equal(focus,1);
+  press('ArrowUp'); assert.equal(focus,0);
+  press('ArrowUp'); assert.equal(focus,'input');
+}
+
+function refreshedResultFocus() {
+  const {$,scope,submit,data,ui}=page({onStage:true});
+  submit('Nena');
+  const {document}=scope;
+  document.body={};
+  scope.CSS={escape:String};
+  const cards=$('savedHits');
+  const original=cards.firstElementChild;
+  const heart={closest:()=>original,matches:s=>s==='.favorite'};
+  document.activeElement=heart;
+  const remove=original.remove;
+  original.remove=function() {remove.call(this);document.activeElement=document.body;};
+  const replacement={focus(){document.activeElement=this;}};
+  $('matches').querySelector=selector=>{
+    assert.equal(selector,'[data-hit="kept"]');
+    assert.notEqual(cards.firstElementChild,original);
+    return {querySelector:s=>s.startsWith('.favorite') && replacement};
+  };
+  data.queue=['kept'];
+  ui.sync();
+  assert.equal(document.activeElement,replacement,'a new card restores the same focused heart');
+}
+
 (async()=>{
+  keyboardResults();
+  refreshedResultFocus();
   await progressiveList();
   await independentGroups();
   await supersededSearch();
+  await repeatSearch(false);
+  await repeatSearch(true);
   await privateTyping();
   await backgroundActions(false);
   await backgroundActions(true);
+  await queueToggle();
   await failedSubmission();
   console.log('Finder: independent sources, stale replies, local-only typing and background jobs OK');
 })().catch(error=>{console.error(error);process.exitCode=1;});

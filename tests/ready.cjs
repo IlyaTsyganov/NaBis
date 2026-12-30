@@ -43,7 +43,7 @@ async function coverTest() {
     window:{innerWidth:0,innerHeight:0}, document:{hidden:false,getElementById:()=>({hidden:true})},
     reduced:{matches:false},EncoreTurn:{arrival:1.32,departure:1.28},unit:v=>Math.max(0,Math.min(1,v)),
     progress(){},setTimeout(){},close(){ctx.session?.resolve?.(false);ctx.session=null;},
-    macWindow:false,loadNo:0,clearVocal(){},connectDesktopSound(){},film:{pause(){},removeAttribute(){},load(){}},
+    macWindow:false,display:false,loadNo:0,clearVocal(){},connectDesktopSound(){},film:{pause(){},removeAttribute(){},load(){}},
     audio:{pause(){},currentTime:0,async play(){log.push('play');}},$:()=>({}),
     api:async()=>({video:[],lines:[[]],notes:[]}),pref:{get:()=>[0,0]},icon(){},esc(){},time(){},
     enterPlayer(){log.push('enter');},updatePlay(){},drawCue(){},showHUD(){},
@@ -94,7 +94,7 @@ async function checkTransport(platform, vocal, canPair) {
         return canPair ? paired : null;
       }},
     },
-    loadNo:0, clearVocal(){}, connectDesktopSound(){}, audio:nativeAudio, nativeAudio,
+    loadNo:0, display:false, clearVocal(){}, connectDesktopSound(){}, audio:nativeAudio, nativeAudio,
     AbortController, setTimeout, clearTimeout, byId:{saved:{vocal}}, volume:.4,
     film:{pause(){},removeAttribute(){},load(){}},
     api:async()=>{await Promise.resolve();log.push('metadata');return {vocal,duration:200,video:[],lines:[[]],notes:[]};},

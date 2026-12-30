@@ -182,8 +182,8 @@ class DisplayCommands(unittest.IsolatedAsyncioTestCase):
         state = patch.multiple(server, room={}, commands=deque(), tasks={}, songs={}, playlist=[])
         state.start()
         self.addCleanup(state.stop)
-        server.control(self.req, {"op":"display", "client":"tv"})
-        self.body = dict(client="tv", display=True, wait=True, status={"id":"t"})
+        self.screen = server.control(self.req, {"op":"display", "client":"tv"})["screen"]
+        self.body = dict(client="tv", display=True, wait=True, status={"id":"t", "playback":17})
 
     async def test_tv_wait_and_early_delivery_leave_the_command_order_intact(self):
         pending = asyncio.create_task(server.poll_request(self.body, self.req))
@@ -195,15 +195,78 @@ class DisplayCommands(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(pending.done())
         with patch("server.get_song", return_value={"vocal": True}):
             for op, value in [("seek", .42), ("vocal", .71)]:
-                server.control(self.req, dict(op=op, value=value, id="t"))
+                server.control(self.req, dict(op=op, value=value, id="t", playback=17, screen=self.screen))
         response = await asyncio.wait_for(pending, timeout=.35)
         self.assertTrue(response["waited"])
         self.assertEqual([e["op"] for e in response["events"]], ["seek", "vocal"])
         self.assertNotIn("waiter", server.room)
         self.assertFalse(server.poll(self.body, self.req)["events"])
-        server.control(self.req, {"op":"toggle"})
+        server.control(self.req, dict(op="toggle", id="t", value=False, playback=17, screen=self.screen))
         early = await server.poll_request(self.body, self.req)
         self.assertEqual([e["op"] for e in early["events"]], ["toggle"])
+
+    async def test_seek_must_match_the_announced_song_and_playback(self):
+        server.poll(self.body, self.req)
+        seek = dict(op="seek", id="t", playback=17, value=.35, screen=self.screen)
+        for stale in (dict(id=""), dict(id="previous"), dict(playback=16), dict(playback=None)):
+            server.control(self.req, seek | stale)
+        server.control(self.req, seek)
+        self.assertEqual(server.poll(self.body, self.req)["events"], [seek])
+
+    async def test_offsets_only_target_the_announced_playback(self):
+        offset = dict(op="offset", id="t", playback=17, value=["words", .1], screen=self.screen)
+        legacy = dict(op="offset", id="", value=["words", .1])
+        for request in (offset, legacy):
+            server.control(self.req, request)
+        self.assertFalse(server.poll(self.body, self.req)["events"])
+        for stale in (dict(id=""), dict(id="previous"), dict(playback=16)):
+            server.control(self.req, offset | stale)
+        server.control(self.req, offset)
+        server.control(self.req, legacy)
+        self.assertEqual(server.poll(self.body, self.req)["events"], [offset])
+
+    async def test_old_stop_cannot_target_a_new_song_or_a_repeat(self):
+        stop = dict(op="stop", id="t", playback=17, screen=self.screen, value=None)
+        for status in ({"id":"other", "playback":18}, {"id":"t", "playback":19}):
+            server.poll(self.body | {"status":status}, self.req)
+            for command in (stop, {"op":"stop"}, {"op":"stop", "screen":self.screen}):
+                server.control(self.req, command)
+            self.assertFalse(server.commands)
+            server.control(self.req, stop | status)
+            self.assertEqual(server.poll(self.body, self.req)["events"], [stop | status])
+
+    async def test_same_song_and_playback_number_on_a_new_screen(self):
+        self.assertEqual(server.poll(self.body, self.req)["tv"]["screen"], self.screen)
+        server.control(self.req, dict(op="leave", client="tv"))
+        other = server.control(self.req, dict(op="display", client="another"))["screen"]
+        self.assertNotEqual(other, self.screen)
+        body = self.body | {"client":"another"}
+        self.assertEqual(server.poll(body, self.req)["tv"]["screen"], other)
+        for op in ("seek", "stop", "offset", "toggle", "skip", "volume", "vocal", "backdrop", "play"):
+            server.control(self.req, dict(op=op, id="t", playback=17, value=.73, screen=self.screen))
+        with patch("server.local", return_value=True):
+            server.control(self.req, dict(op="leave", client="host", force=True, screen=self.screen))
+        self.assertFalse(server.commands)
+        seek = dict(op="seek", id="t", playback=17, value=.73, screen=other)
+        server.control(self.req, seek)
+        self.assertFalse(server.poll(self.body, self.req)["display"])
+        self.assertEqual(server.poll(body, self.req)["events"], [seek])
+
+    async def test_idle_play_and_skip_can_start_queue_but_cannot_interrupt_a_load(self):
+        idle = self.body | {"status":{"id":"", "playback":None}}
+        server.poll(idle, self.req)
+        for op in ("toggle", "skip"):
+            server.control(self.req, dict(op=op, screen=self.screen))
+        loading = self.body | {"status":self.body["status"] | {"loading":True}}
+        response = server.poll(loading, self.req)
+        self.assertEqual([e["op"] for e in response["events"]], ["toggle", "skip"])
+        self.assertTrue(response["tv"]["loading"])
+        for op in ("toggle", "skip", "seek", "offset", "backdrop", "vocal"):
+            server.control(self.req, dict(op=op, id="t", playback=17, screen=self.screen))
+        server.control(self.req, dict(op="toggle", screen=self.screen))
+        server.control(self.req, dict(op="volume", value=.3, screen=self.screen))
+        server.control(self.req, dict(op="stop", id="t", playback=17, screen=self.screen))
+        self.assertEqual([e["op"] for e in server.poll(loading, self.req)["events"]], ["volume", "stop"])
 
     async def test_disconnected_waiter_releases_room(self):
         pending = asyncio.create_task(server.poll_request(self.body, self.req))
@@ -212,5 +275,5 @@ class DisplayCommands(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await pending
         self.assertNotIn("waiter", server.room)
-        server.control(self.req, {"op":"stop"})
+        server.control(self.req, dict(op="stop", id="t", playback=17, screen=self.screen))
         self.assertEqual(server.poll(self.body, self.req)["events"][0]["op"], "stop")

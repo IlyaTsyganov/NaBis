@@ -41,7 +41,7 @@ def stamp(t):
     return f"{ms // 60000:02d}:{(ms // 1000) % 60:02d}.{ms % 1000:03d}"
 
 
-def lrc(lines):
+def lrc(lines, *, exact_gaps=False):
     out = []
     for row in lines:
         if not row:
@@ -49,7 +49,10 @@ def lrc(lines):
         text = f"[{stamp(row[0][1])}]"
         for i, (w, a, b) in enumerate(row):
             text += f"<{stamp(a)}>{w} "
-            if i + 1 == len(row) or row[i + 1][1] - b > 0.001:
+            # The editor round-trips the file. Even a single millisecond
+            # must survive there, while provider conversion stays unchanged.
+            if i + 1 == len(row) or (stamp(row[i + 1][1]) != stamp(b) if exact_gaps
+                                     else row[i + 1][1] - b > 0.001):
                 text += f"<{stamp(b)}>"
         out.append(text)
     return "\n".join(out) + "\n"

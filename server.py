@@ -27,6 +27,7 @@ import album_art
 import audio_engine
 import discovery
 import external
+import lyric_editor
 import lyrics
 import lan_audio
 import readings
@@ -56,6 +57,33 @@ MOTION_SCRIPTS = (
     "trumpet.js", "accordion.js", "dj.js", "studio.js", "sound.js",
 )
 MOTION_SOUNDS = ("press.wav", "boom.wav", "glass.wav")
+
+
+class PreparationQueue(queue.Queue):
+    def discard(self, job):
+        # Compete with get() under the same lock. Only the winner owns
+        # the staged files and the matching task_done() call.
+        with self.not_full:
+            for entry in self.queue:
+                if entry[0] is job:
+                    self.queue.remove(entry)
+                    self.not_full.notify()
+                    break
+            else:
+                return False
+        self.task_done()
+        return True
+
+
+class QueueStart(str):
+    """A queue occurrence awaiting playback. Polls still expose only the song ID."""
+
+    def __init__(self, uid):
+        self.ticket = secrets.token_urlsafe(18)
+        # A disconnected player cannot hold the front of the queue forever.
+        self.deadline = time.monotonic() + 60
+
+
 HOME = Path(os.environ.get("NABIS_HOME", Path.home() / ".nabis"))
 STORE = Storage(HOME)
 TRACKS = STORE.library
@@ -66,7 +94,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 songs = {}
 found = {}
 tasks = {}
-jobs = queue.Queue(maxsize=15)
+jobs = PreparationQueue(maxsize=15)
 playlist = []
 lan = {}
 attempts = {}
@@ -124,7 +152,8 @@ def auth(req):
 
 
 def public_song(song, *, omit=()):
-    fields = {k: v for k, v in song.items() if k not in ("cover_url", "syllables", "sync_base") and k not in omit}
+    private = ("cover_url", "syllables", "sync_base", "lyrics_revision")
+    fields = {k: v for k, v in song.items() if k not in private and k not in omit}
     if fields.get("lines"):
         pairs = readings.display_lines(fields["lines"], song.get("language", "auto"), song.get("syllables"))
         if pairs:
@@ -161,6 +190,10 @@ def worker():
                 job.update(state="working", progress=p, msg=msg)
 
         try:
+            with LOCK:
+                if SIDEBAR and job.get("cancel"):
+                    tasks.pop(uid, None)
+                    continue
             song = prepare.prepare(source, dest, item, files, options, report)
             with LOCK:
                 report(100, "Готово")
@@ -178,11 +211,15 @@ def worker():
                 if options.get("queue") and not SIDEBAR:
                     playlist.append(uid)
         except Exception as exc:  # noqa: BLE001 - A single job failure must not stop the queue.
-            diagnostic = playback_log.record(exc) if isinstance(exc, music_stream.StreamError) else None
+            diagnostic = None
+            if not job.get("cancel") and isinstance(exc, music_stream.StreamError):
+                diagnostic = playback_log.record(exc)
             with LOCK:
                 if SIDEBAR and uid in playlist:
                     playlist.remove(uid)
-                if isinstance(exc, UserError):
+                if SIDEBAR and job.get("cancel"):
+                    tasks.pop(uid, None)
+                elif isinstance(exc, UserError):
                     job.update(state="error", msg=str(exc))
                     if diagnostic:
                         job["diagnostic"] = diagnostic
@@ -690,6 +727,10 @@ async def upload(req: Request):
                           or str(form.get("guessTitle", "")) or Path(form["audio"].filename).stem)[:140],
             }
             opts = {k: form.get(k) == "on" for k in ("ready", "queue", "online", "save")}
+            if SIDEBAR:
+                # The video and minus fields themselves may contain local files.
+                opts["video"] = form.get("findVideo", "on") == "on"
+                opts["minus"] = form.get("findMinus", "on") == "on"
             if files["audio"].suffix in EXTS["video"] and "video" not in files:
                 files["video"] = files["audio"]
             opts["lang"] = str(form.get("lang", "auto"))
@@ -775,7 +816,7 @@ def media(uid: str, part: str):
     song = get_song(uid)
     if part == "words.lrc":
         return Response(
-            lyrics.lrc(song["lines"]),
+            lyrics.lrc(song["lines"], exact_gaps=True),
             media_type="text/plain",
             headers={"Content-Disposition": f'attachment; filename="nabis-{uid}.lrc"'},
         )
@@ -788,11 +829,32 @@ def media(uid: str, part: str):
     return Response(status_code=404)
 
 
+_INITIAL_LYRICS_REVISION = ids()
+
+
+def _lyrics_revision(uid, song):
+    # Existing songs have no revision until the first real edit. Keeping a
+    # temporary song copies the token, but even a revert gets a new one.
+    return song.get("lyrics_revision") or f"{_INITIAL_LYRICS_REVISION}.{uid}"
+
+
+@app.get("/api/lyrics/{uid}")
+def lyrics_draft(req: Request, uid: str):
+    require_host(req)
+    with LOCK:
+        song = get_song(uid)
+    # Songs are replaced, never edited in place. Both fields must come
+    # from the same snapshot, including when a second window is saving.
+    return {"text": lyrics.lrc(song["lines"], exact_gaps=True), "revision": _lyrics_revision(uid, song)}
+
+
 @app.post("/api/lyrics-sync")
 def preview_sync(req: Request, body: dict):
     """Preview corrections on a previously prepared song, without changing it."""
     require_host(req)
-    song = get_song(body.get("id", ""))
+    uid = body.get("id", "")
+    with LOCK:
+        song = get_song(uid)
     if not song.get("vocal") or not song["lines"]:
         raise UserError("Для сверки нужны отдельный вокал и текст с метками времени.")
     if not SYNC_LOCK.acquire(blocking=False):
@@ -818,7 +880,7 @@ def preview_sync(req: Request, body: dict):
                 if lang != "ru":
                     import vocal_timing
                     result = vocal_timing.refine(result, samples, lang)
-            response = {}
+            response = {"revision": _lyrics_revision(uid, song)}
             prior = result
             result, syllables = syllable_timing.align(prior, samples, lang, previous=song if base else None)
             if result != prior or syllables or base or lang in song_languages.EAST_ASIAN:
@@ -826,7 +888,7 @@ def preview_sync(req: Request, body: dict):
             if syllables:
                 response["syllables"] = syllables
             changed = result != lines or response.get("syllables", {}) != song.get("syllables", {})
-            return response | {"changed": changed, "text": lyrics.lrc(result)}
+            return response | {"changed": changed, "text": lyrics.lrc(result, exact_gaps=True)}
     except (RuntimeError, ValueError, ImportError, OSError) as exc:
         raise UserError("Не удалось сверить слова с вокалом. Прежние метки сохранены.") from exc
     finally:
@@ -837,40 +899,29 @@ def preview_sync(req: Request, body: dict):
 def edit(req: Request, body: dict):
     require_host(req)
     uid = body.get("id", "")
-    song = get_song(uid).copy()
-    rows, _ = lyrics.song_text(str(body.get("text", "")), song["duration"],
-                              song.get("language", "auto"))
-    if not rows:
-        raise UserError("Нужны метки времени LRC. Например, [00:01.00]Первая строка.")
-    previous = song["lines"]
-    song["lines"] = lyrics.compact(
-        [r[3] or lyrics.approximate(*r[:3]) for r in rows], song["duration"]
-    )
-    if previous != song["lines"]:
-        song.pop("syllables", None)
-        song.pop("sync_base", None)
-    if body.get("sync_base") and all(r[3] for r in rows):
-        import syllable_timing
-        exact = [r[3] for r in rows]
-        prior = syllable_timing.anchored_lines(exact, body["sync_base"], song["duration"])
-        # Keep the original grouping for contextual Japanese readings. Check
-        # that normalizing the LRC would not clip or drop any of its words.
-        if prior and [w for row in exact for w in row] == [w for row in song["lines"] for w in row]:
-            song["lines"] = exact
-            song["sync_base"] = body["sync_base"]
-            bounds = syllable_timing.validate(exact, body.get("syllables"))
-            if bounds:
-                song["syllables"] = bounds
-    song.pop("lyrics_source", None)
-    song["has_source_marks"] = True
-    song["timing"] = "Свой LRC" + (
-        " · по строкам" if any(not r[3] for r in rows) else " · метки слов"
-    )
-    song["notes"] = [s for s in song["notes"] if "клип" in s or "минус" in s]
+    revision = body.get("revision")
+
+    def conflict():
+        message = "Текст или метки уже изменились. Скопируй свои правки и открой редактор заново."
+        return JSONResponse({"error": message}, status_code=409)
+
     with LOCK:
-        song["temporary"] = get_song(uid).get("temporary", False)
-        prepare.save(song, STORE.path(song))
-        songs[uid] = song
+        original = get_song(uid)
+        if revision != _lyrics_revision(uid, original):
+            return conflict()
+    # Parsing and validating a long LRC must not block room controls.
+    song = lyric_editor.revise(original, body)
+    with LOCK:
+        current = get_song(uid)
+        if revision != _lyrics_revision(uid, current):
+            return conflict()
+        if song is original:
+            song = current
+        else:
+            song["temporary"] = current.get("temporary", False)
+            song["lyrics_revision"] = ids()
+            prepare.save(song, STORE.path(song))
+            songs[uid] = song
     return public_song(song)
 
 
@@ -881,11 +932,21 @@ def control(req: Request, body: dict):
     cid = str(body.get("client", ""))[:60]
     with LOCK:
         if op == "display":
-            if connected() and room["client"] != cid:
-                raise UserError("Экран уже подключён. Отключи режим ТВ на другом устройстве.")
-            room.update(client=cid, seen=time.monotonic(), status={})
-            commands.clear()
-        elif op == "leave" and (cid == room.get("client") or (local(req) and body.get("force"))):
+            if connected():
+                if room["client"] != cid:
+                    raise UserError("Экран уже подключён. Отключи режим ТВ на другом устройстве.")
+            else:
+                # Playback numbers are local to a page. Give each TV connection
+                # a separate public identifier, distinct from its polling client.
+                room.clear()
+                room.update(client=cid, screen=secrets.token_urlsafe(16), seen=time.monotonic(), status={})
+                commands.clear()
+            return {"ok": True, "screen": room["screen"]}
+        elif op == "leave":
+            if cid != room.get("client") and not (local(req) and body.get("force")):
+                raise UserError("Команда недоступна.")
+            if body.get("force") and body.get("screen") != room.get("screen"):
+                return {"ok": True}
             commands.clear()
             room.clear()
         elif SIDEBAR and op in ("session", "save_session"):
@@ -917,9 +978,23 @@ def control(req: Request, body: dict):
                 raise UserError("В очереди уже 80 треков.")
             playlist.append(uid)
         elif op == "remove":
-            idx = int(body.get("index", -1))
-            if 0 <= idx < len(playlist) and playlist[idx] == uid:
+            if SIDEBAR:
+                # Rows identify an occurrence. Only the local search toggle can
+                # follow a song across a reorder, and only if it is unambiguous.
+                idx, order = body.get("index"), body.get("order", playlist)
+                if (not isinstance(order, list) or type(idx) is not int
+                        or not 0 <= idx < len(order) or order[idx] != uid):
+                    raise UserError("Очередь уже изменилась. Повтори действие.")
+                if order != playlist:
+                    if (body.get("unique") is not True or not local(req)
+                            or order.count(uid) != 1 or playlist.count(uid) != 1):
+                        raise UserError("Очередь уже изменилась. Повтори действие.")
+                    idx = playlist.index(uid)
                 playlist.pop(idx)
+            else:
+                idx = int(body.get("index", -1))
+                if 0 <= idx < len(playlist) and playlist[idx] == uid:
+                    playlist.pop(idx)
         elif SIDEBAR and op in ("move", "clear_queue"):
             require_host(req)
             if body.get("order") != playlist:
@@ -934,23 +1009,53 @@ def control(req: Request, body: dict):
         elif op == "next":
             if connected() and room["client"] != cid:
                 raise UserError("Очередь уже играет на экране ТВ.")
-            if SIDEBAR:
+            if SIDEBAR and playlist:
                 # Do not consume a pending job or block a later ready song.
                 idx = next((i for i, key in enumerate(playlist) if key in songs), None)
-                return {"id": playlist.pop(idx) if idx is not None else ""}
+                if idx is None:
+                    return {"id": "", "pending": True}
+                item = playlist[idx]
+                if isinstance(item, QueueStart) and item.deadline > time.monotonic():
+                    raise UserError("Очередь уже изменилась. Повтори действие.")
+                if body.get("reserve") is True:
+                    start = playlist[idx] = QueueStart(item)
+                    return {"id": str(start), "ticket": start.ticket}
+                return {"id": str(playlist.pop(idx))}
             return {"id": playlist.pop(0) if playlist else ""}
+        elif SIDEBAR and op == "finish_next":
+            # The row may have moved or been explicitly removed. Never pop a
+            # second copy of the same song, or put a deleted row back.
+            for idx, item in enumerate(playlist):
+                if isinstance(item, QueueStart) and item == uid and item.ticket == body.get("ticket"):
+                    if body.get("started") is True:
+                        playlist.pop(idx)
+                    else:
+                        playlist[idx] = str(item)
+                    break
         elif op in ("play", "toggle", "seek", "skip", "volume", "vocal", "offset", "backdrop", "stop"):
             if not connected():
                 raise UserError("Сначала включи режим экрана на телевизоре или компьютере.")
+            if body.get("screen") != room["screen"]:
+                return {"ok": True, "stale": True}
+            status = room["status"]
+            event = {"op": op, "id": uid, "value": body.get("value"), "screen": room["screen"]}
             if op == "play":
                 get_song(uid)
+            elif op != "volume":
+                # A button on an idle TV may start the queue, but must never
+                # pause or skip a track that started after the button was shown.
+                if (uid != status.get("id", "") or body.get("playback") != status.get("playback")
+                        or (not uid and op not in ("toggle", "skip"))
+                        or (status.get("loading") and op != "stop")):
+                    return {"ok": True, "stale": True}
+                event["playback"] = status.get("playback")
             if op == "vocal":
                 value = body.get("value")
                 if not isinstance(value, (int, float)) or not 0 <= value <= 1:
                     raise UserError("Громкость вокала должна быть от 0 до 100%.")
-                if uid != room["status"].get("id") or not get_song(uid).get("vocal"):
+                if not get_song(uid).get("vocal"):
                     raise UserError("У этой песни нет отдельной дорожки вокала.")
-            commands.append({"op": op, "id": uid, "value": body.get("value")})
+            commands.append(event)
             # Host and LAN handlers can be on different event loops.
             if waiter := room.get("waiter"):
                 loop, event = waiter
@@ -960,10 +1065,15 @@ def control(req: Request, body: dict):
                 if tasks[uid]["state"] in ("done", "error"):
                     tasks.pop(uid)
                 else:
-                    tasks[uid]["cancel"] = True
+                    job = tasks[uid]
+                    job["cancel"] = True
                     if SIDEBAR and uid in playlist:
                         playlist.remove(uid)
-                    tasks[uid]["msg"] = "Отменяю…"
+                    if SIDEBAR and jobs.discard(job):
+                        tasks.pop(uid)
+                        shutil.rmtree(TEMP / uid, ignore_errors=True)
+                    else:
+                        job["msg"] = "Отменяю…"
         elif op == "delete":
             require_host(req)
             if uid not in songs:
@@ -1025,9 +1135,9 @@ def poll(body: dict, req: Request):
         return {
             "tracks": sorted([summary(t) for t in songs.values()], key=lambda t: -t["created"]),
             "jobs": visible_jobs,
-            "queue": playlist[:],
+            "queue": list(map(str, playlist)),
             "events": events,
-            "tv": room["status"] if connected() else None,
+            "tv": dict(room["status"], screen=room["screen"]) if connected() else None,
             "display": is_tv,
             "network": bool(lan),
         }
@@ -1047,6 +1157,17 @@ def motion_asset(req: Request, asset: str):
     if asset in MOTION_SCRIPTS or asset == "desk.js":
         return FileResponse(WEB / "motion" / asset, media_type="text/javascript")
     return Response(status_code=404)
+
+
+@app.get("/locales/{code}.json")
+def interface_locale(code: str):
+    # Language packs contain only application strings, never song data.
+    if not re.fullmatch("[a-z]{2}", code):
+        return Response(status_code=404)
+    path = WEB / "locales" / (code + ".json")
+    if not path.is_file():
+        return Response(status_code=404)
+    return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/{asset}")

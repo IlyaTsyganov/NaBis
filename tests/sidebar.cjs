@@ -48,7 +48,8 @@ document.body=new Element();
 const $=key=>document.querySelector(key);
 $('sideJobs').hidden=true;
 $('preferences').hidden=true;
-const desk={view:'history',presentation:'grid',sync(){},navigate(key){this.view=key; panel.sync();}};
+const desk={view:'history',presentation:'grid',sync(){},navigate(key){this.view=key; panel.sync();},
+  rememberView(){const saved=this.view;return ()=>this.navigate(saved);}};
 const context={
   document, main, player, $, window:{NaBisDesk:desk,addEventListener(){}},
   icons:{}, icon:key=>key, tr:k=>k, data:{jobs:[],queue:[],tracks:[]},
@@ -61,6 +62,18 @@ $('shade').hidden=true;
 const messages=[];
 context.window.webkit={messageHandlers:{nabisWindow:{postMessage:value=>messages.push(value)}}};
 const key=(key,extra={})=>panel.key({key,preventDefault(){},...extra});
+let selected=0;
+$('query').select=()=>selected++;
+for(const song of [null,{id:'mini'}]) {
+  context.song=song;
+  desk.navigate('mine');
+  assert.equal(key('k',{code:'KeyK',metaKey:true}),true);
+  assert.equal(desk.view,'search');
+  assert.equal(panel.open(),false);
+}
+assert.equal(selected,2);
+context.song=null;
+desk.navigate('history');
 panel.enter();
 assert.equal(panel.open(),false);
 assert.equal(main.inert,true);
@@ -76,6 +89,21 @@ assert.equal(panel.keepVisible(),true);
 assert.equal($('collection').dataset.presentation,'compact');
 assert.equal(key('k',{code:'KeyK',metaKey:true}),true);
 assert.equal(main.dataset.side,'search');
+const result=new Element();
+main.contains=target=>target===result;
+document.documentElement=new Element();
+for (const arrow of ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown']) {
+  for (const target of [document.body,document.documentElement,result])
+    assert.equal(key(arrow,{target}),true,'the drawer owns arrows even after a result loses focus');
+  for (const target of [player,$('seek'),$('vocal')])
+    assert.equal(key(arrow,{target}),false,'stage controls retain their native keyboard handling');
+}
+assert.equal(key('MediaPlayPause',{target:document.body}),false);
+assert.equal(key('ArrowRight',{target:result}),true);
+assert.equal(key('ArrowDown',{target:result}),true);
+assert.equal(key('ArrowDown',{target:player}),false);
+assert.equal(key('MediaPlayPause',{target:result}),false);
+delete main.contains;
 context.data.jobs=[{state:'working',progress:72}];
 panel.sync();
 assert.match($('deskTasks').title,/72%/);
@@ -85,6 +113,7 @@ assert.equal($('sideJobs').hidden,true);
 assert.equal(panel.open(),true);
 assert.equal(key('Escape'),true);
 assert.equal(panel.open(),false);
+assert.equal(key('ArrowRight',{target:document.body}),false,'stage shortcuts return when the drawer closes');
 assert.equal($('library').scrollTop,160);
 assert.equal(desk.view,'history');
 assert.equal($('collection').dataset.presentation,'grid');
@@ -119,8 +148,26 @@ assert.equal(panel.current({videoId:'video'}),true);
 assert.equal(panel.current({service:'youtube',videoId:'studio'}),false);
 assert.equal(panel.current({ready:true,id:'one'}),true);
 assert.equal(panel.current({ready:true,id:'two'}),false);
-context.data.tv={};
-assert.equal(panel.returnToSong(item),false);
+// Connecting a TV must not turn a local return into a new TV command.
+context.data.tv={id:''};
+panel.show('mine');
+assert.equal(panel.returnToSong(item),true);
+assert.equal(panel.open(),false);
+context.byId={two:{id:'two',music_id:'remote',youtube_id:'live'}};
+context.data.tv={id:'two',playing:false,time:17};
+let remoteFocus=0;
+$('remoteToggle').focus=()=>remoteFocus++;
+assert.equal(panel.currentTrack(item),context.song);
+assert.equal(panel.currentTrack({service:'yt',videoId:'remote'}),context.byId.two);
+assert.equal(panel.current({ready:true,id:'other',videoId:'live'}),false);
+assert.equal(panel.returnToSong(item),true);
+assert.equal(remoteFocus,0);
+panel.leave();
+assert.equal(panel.returnToSong({ready:true,id:'two'}),true);
+assert.equal(remoteFocus,1);
+assert.equal(context.data.tv.time,17);
+assert.equal(context.data.tv.playing,false);
+assert.equal(context.song.id,'one');
 context.data.tv=null;
 panel.leave();
 let restored=0;
@@ -137,6 +184,16 @@ main.handlers.click({...event,target:{closest:()=>({})}}); // a separate control
 main.handlers.contextmenu(event);
 assert.deepEqual(clicks,['play','details']);
 assert.equal(prevented,1);
+const right={...event,button:2,pointerId:1};
+main.handlers.pointerdown(right);
+main.handlers.contextmenu(right);
+assert.deepEqual(clicks,['play','details']);
+document.handlers.pointerup({...right,type:'pointerup'});
+assert.deepEqual(clicks,['play','details','details']);
+main.handlers.pointerdown(right);
+main.handlers.contextmenu(right);
+document.handlers.pointercancel({...right,type:'pointercancel'});
+assert.equal(clicks.length,3);
 assert.equal(main.inert,false);
 assert(!document.children.has('sideSwitch'));
 context.display=true;

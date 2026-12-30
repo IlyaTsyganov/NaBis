@@ -1,5 +1,9 @@
 body, body * { -webkit-user-select:none; user-select:none; }
-#query { -webkit-user-select:text; user-select:text; }
+#query,
+body[data-sidebar] :is(textarea, input[type="text"], input:not([type])) {
+  -webkit-user-select:text;
+  user-select:text;
+}
 .native-window { --caption-height:34px; --bg:#111115; }
 .native-window[data-theme=light] { --bg:#f9f6f0; color-scheme:light; }
 .mac-window { --caption-height:38px; }

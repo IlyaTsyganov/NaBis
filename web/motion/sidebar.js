@@ -8,7 +8,7 @@ window.NaBisSidebar = (() => {
   const body = document.body;
   const playing = () => body.classList.contains('sideStage');
   const open = () => !!main.dataset.side;
-  let priorView, priorScroll;
+  let restorePriorView, priorScroll;
   const scroll = new Map();
   let slidingOut;
   const tabs = {mine:'Мои песни', search:'Поиск', queue:'Очередь', history:'История', favorites:'Избранное'};
@@ -298,7 +298,7 @@ window.NaBisSidebar = (() => {
     slidingOut = null;
     closeJobs();
     if (!open()) {
-      priorView = desk.view;
+      restorePriorView = desk.rememberView();
       priorScroll = [list.scrollTop,$('queue').scrollTop,$('matches').scrollTop];
     } else rememberScroll();
     main.inert = false;
@@ -318,7 +318,7 @@ window.NaBisSidebar = (() => {
   function restoreDesk() {
     slidingOut = null;
     delete main.dataset.side;
-    desk.navigate(priorView,false);
+    restorePriorView();
     [list.scrollTop,$('queue').scrollTop,$('matches').scrollTop] = priorScroll;
   }
   function hide(immediate = false) {
@@ -387,19 +387,19 @@ window.NaBisSidebar = (() => {
       if (inSettings()) {e.preventDefault();closeSettings();return true;}
       if (open()) {e.preventDefault();hide();return true;}
     }
-    if (inSettings()) {
-      if ((e.metaKey || e.ctrlKey) && e.code==='KeyK') {
-        e.preventDefault();revealSearch();$('query').select();
-      }
-      return true;
-    }
-    if (!playing()) return false;
     if ((e.metaKey || e.ctrlKey) && e.code==='KeyK') {
-      e.preventDefault();show('search');$('query').select();return true;
+      e.preventDefault();revealSearch();$('query').select();return true;
     }
-    // Let native controls handle typing, activation and arrow keys.
+    if (inSettings()) return true;
+    if (!playing()) return false;
+    // A disappearing or disabled result can leave focus on the document.
+    // Only an explicit move back to the stage should resume its arrow keys.
+    if (body.classList.contains('sideOpen') && (e.target===body || e.target===document.documentElement)
+      && e.key.startsWith('Arrow')) return true;
+    // Focus follows the results, not just the input. Keep the drawer's
+    // keyboard navigation separate from the stage shortcuts.
     return (main.contains(e.target) || nav.contains(e.target) || jobs.contains(e.target)) &&
-           (e.target.matches('input,textarea,select') || [' ','Enter'].includes(e.key));
+      (e.target.matches('input,textarea,select') || e.key.startsWith('Arrow') || [' ','Enter'].includes(e.key));
   }
   function keepVisible() {
     return window.NaBisGuide?.active() || playing() && ($('songActions')?.matches(':popover-open') || open() || !jobs.hidden || nav.matches(':hover,:has(:focus-visible)') ||
@@ -412,20 +412,32 @@ window.NaBisSidebar = (() => {
 
   // Saved versions have independent IDs. Only compare the exact source of
   // an online result, never a title shared by a cover or another recording.
-  function current(item) {
-    if (!song || !item || display || data.tv) return false;
-    if (item.ready || item.act === 'play') return song.id === item.id;
-    if (item.externalUrl && item.externalUrl === song.external_url) return true;
-    if (item.service==='sc' && item.recording && song.recording)
-      return String(item.recording)===String(song.recording);
+  function matchesTrack(item,track) {
+    if (!track) return false;
+    if (item.ready || item.act === 'play') return track.id === item.id;
+    if (item.externalUrl && item.externalUrl === track.external_url) return true;
+    if (item.service==='sc' && item.recording && track.recording)
+      return String(item.recording)===String(track.recording);
     if (!item.videoId) return false;
-    if (item.service === 'yt') return item.videoId === song.music_id;
+    if (item.service === 'yt') return item.videoId === track.music_id;
     // YouTube suggestions can omit the service. Music always specifies "yt".
-    return (!item.service || item.service === 'youtube') && item.videoId === song.youtube_id;
+    return (!item.service || item.service === 'youtube') && item.videoId === track.youtube_id;
   }
+  function currentTrack(item) {
+    if (!item || display) return null;
+    if (matchesTrack(item,song)) return song;
+    const remote = data.tv?.id && byId[data.tv.id];
+    return matchesTrack(item,remote) ? remote : null;
+  }
+  const current = item => !!currentTrack(item);
   function returnToSong(item) {
-    if (!current(item)) return false;
-    if (!playing()) enterPlayer();
+    const track = currentTrack(item);
+    if (!track) return false;
+    if (track !== song) {
+      // Bring the existing TV controls into view without sending Play.
+      if (playing()) minimize(true);
+      $('remoteToggle').focus();
+    } else if (!playing()) enterPlayer();
     else {
       hide();
       player.focus({preventScroll:true});
@@ -441,13 +453,32 @@ window.NaBisSidebar = (() => {
     const action = row?.querySelector('[data-act="play"],[data-act="prepare"],.coverPlay[data-again]');
     if (action && (action.dataset.act !== 'prepare' || current(action.dataset))) action.click();
   });
+  // On macOS contextmenu can precede pointerup. Opening an auto popover
+  // between the two events lets that same release dismiss it immediately.
+  let contextPress;
+  main.addEventListener('pointerdown', e => {
+    contextPress = e.button===2 || (e.button===0 && e.ctrlKey) ? {id:e.pointerId} : null;
+  });
+  function finishContext(e) {
+    if (!contextPress || contextPress.id!==e.pointerId) return;
+    const show = contextPress.show;
+    contextPress = null;
+    if (e.type==='pointerup') show?.();
+  }
+  document.addEventListener('pointerup',finishContext,true);
+  document.addEventListener('pointercancel',finishContext,true);
+  window.addEventListener('blur',()=>{contextPress=null;});
   main.addEventListener('contextmenu', e => {
     const details = e.target.closest('.track')?.querySelector('[data-act="info"]');
     if (!details || e.target.closest('a,input,select')) return;
     e.preventDefault();
-    if (window.NaBisLibrary) window.NaBisLibrary.menu(details.dataset.id,details,e);
-    else details.click();
+    const show = () => {
+      if (window.NaBisLibrary) window.NaBisLibrary.menu(details.dataset.id,details,e);
+      else details.click();
+    };
+    if (contextPress && e.button===2) contextPress.show=show;
+    else show();
   });
   return {enter,leave,playing,open,show,select,sync,key,keepVisible,showJobs,revealSearch,nativeEscape,
-    current,returnToSong,inSettings,toggleSettings,settingsPage,syncEscape,guideViews};
+    current,currentTrack,returnToSong,inSettings,toggleSettings,settingsPage,syncEscape,guideViews};
 })();

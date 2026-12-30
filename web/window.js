@@ -1,9 +1,11 @@
 'use strict';
 
 (() => {
-  // Allow the read-only log to be copied if the clipboard is unavailable.
+  // Keep selection inside text controls, including Safari's Select All.
+  const selectable = '#query, #sideFilter, .music-log-text[readonly], ' +
+    'body[data-sidebar] :is(textarea, input[type="text"], input:not([type]))';
   document.addEventListener('selectstart', event => {
-    if (!event.target.closest?.('#query, #sideFilter, .music-log-text[readonly]')) event.preventDefault();
+    if (!event.target.closest?.(selectable)) event.preventDefault();
   });
   const bridge = window.NaBisNative && window.chrome?.webview;
   const mac = window.webkit?.messageHandlers?.nabisWindow;
@@ -16,7 +18,7 @@
     else bridge.postMessage('window:theme:' + value);
   };
   function setLanguage(lang) {
-    if (mac) mac.postMessage('language:' + lang);
+    if (mac) mac.postMessage('language:' + (i18n.selection || lang));
     else bridge.postMessage('window:language:' + lang);
   }
   i18n.onChange(setLanguage);
@@ -24,7 +26,11 @@
   const startup = document.createElement('div');
   startup.id = 'startupCover';
   startup.setAttribute('role', 'status');
-  startup.innerHTML = `<i class="brandMark" aria-hidden="true"></i><strong>${tr('на бис')}</strong><span>${tr('Готовимся к выходу на сцену')}</span>`;
+  function renderStartup() {
+    startup.innerHTML = `<i class="brandMark" aria-hidden="true"></i><strong>${tr('на бис')}</strong><span>${tr('Готовимся к выходу на сцену')}</span>`;
+  }
+  if (i18n.ready) i18n.ready.then(renderStartup);
+  else renderStartup();
   document.body.append(startup);
   // The Mac title bar, controls, zoom, drag and resize belong to AppKit.
   // Reserve the same strip in the page, including during WebGL warmup.

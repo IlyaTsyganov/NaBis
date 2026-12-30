@@ -1,12 +1,17 @@
 """Sidebar queue and quit safety, with a temporary library and no network or models."""
 
 from collections import deque
+from contextlib import asynccontextmanager
+import asyncio
+import io
 import json
 from pathlib import Path
 import queue
 import tempfile
 import unittest
 from unittest.mock import patch
+
+from starlette.datastructures import FormData, UploadFile
 
 import prepare
 import server
@@ -32,7 +37,7 @@ class SidebarQueue(unittest.TestCase):
         self.addCleanup(self.store.close)
         state = patch.multiple(
             server, SIDEBAR=True, STORE=self.store, TEMP=self.store.input, TRACKS=self.store.library,
-            songs={}, tasks={}, jobs=queue.Queue(maxsize=15), playlist=[], room={}, lan={}, commands=deque(),
+            songs={}, tasks={}, jobs=server.PreparationQueue(maxsize=15), playlist=[], room={}, lan={}, commands=deque(),
         )
         state.start()
         self.addCleanup(state.stop)
@@ -81,10 +86,86 @@ class SidebarQueue(unittest.TestCase):
         server.songs["ready"] = dict(demo(), id="ready")
         command("add", id="ready")
         self.assertEqual(command("next"), {"id": "ready"})
-        self.assertEqual(command("next"), {"id": ""})
+        self.assertEqual(command("next"), {"id": "", "pending": True})
         self.assertEqual(server.playlist, ["pending"])
         self.finish()
         self.assertEqual(command("next"), {"id": "pending"})
+        self.assertEqual(command("next"), {"id": ""})
+
+    def test_next_waits_for_playback_and_tracks_the_exact_copy(self):
+        self.submit("waiting")
+        for uid in ("a", "b", "a"):
+            server.songs[uid] = dict(demo(), id=uid)
+            command("add", id=uid)
+        claim = command("next", reserve=True)
+        self.assertEqual(claim["id"], "a")
+        order = server.poll({}, HOST)["queue"]
+        self.assertEqual(order, ["waiting", "a", "b", "a"])
+        self.assertTrue(all(type(uid) is str for uid in order))
+        with self.assertRaises(UserError):
+            command("next", reserve=True)
+        command("move", id="a", index=1, to=3, order=order)
+        command("finish_next", **claim, started=True)
+        command("finish_next", **claim, started=True)
+        self.assertEqual(server.playlist, ["waiting", "b", "a"])
+
+    def test_cancelled_and_expired_starts_leave_the_queue_intact(self):
+        server.songs["a"] = dict(demo(), id="a")
+        command("add", id="a")
+        cancelled = command("next", reserve=True)
+        command("finish_next", **cancelled, started=False)
+        self.assertEqual(server.playlist, ["a"])
+        expired = command("next", reserve=True)
+        server.playlist[0].deadline = 0
+        current = command("next", reserve=True)
+        for stale in (cancelled, expired):
+            command("finish_next", **stale, started=True)
+        self.assertEqual(server.playlist, ["a"])
+        command("finish_next", **current, started=True)
+        self.assertFalse(server.playlist)
+
+    def test_removed_start_does_not_consume_a_readded_song(self):
+        server.songs["a"] = dict(demo(), id="a")
+        command("add", id="a")
+        claim = command("next", reserve=True)
+        command("clear_queue", order=["a"])
+        command("add", id="a")
+        command("finish_next", **claim, started=True)
+        self.assertEqual(command("next"), {"id": "a"})
+
+    def test_search_removes_the_single_recording_after_another_client_advanced(self):
+        for uid in ("a", "b", "c"):
+            server.songs[uid] = dict(demo(), id=uid)
+            command("add", id=uid)
+        order = server.poll({}, HOST)["queue"]
+        self.assertEqual(command("next", GUEST), {"id": "a"})
+        with self.assertRaises(UserError):
+            command("remove", GUEST, id="b", index=1, unique=True, order=order)
+        self.assertEqual(server.playlist, ["b", "c"])
+        self.assertEqual(command("remove", id="b", index=1, unique=True, order=order), {"ok": True})
+        self.assertEqual(server.playlist, ["c"])
+        with self.assertRaises(UserError):
+            command("remove", id="b", index=1, unique=True, order=order)
+        command("remove", GUEST, id="c", index=0, order=["c"])
+        self.assertFalse(server.playlist)
+
+    def test_remove_rejects_stale_or_ambiguous_occurrences(self):
+        for before, after in (
+            (["a", "b", "b"], ["b", "b"]),
+            (["a", "b", "b"], ["a", "b"]),
+            (["a", "b"], ["a", "b", "b"]),
+        ):
+            server.playlist[:] = after
+            for unique in (False, True):
+                with self.subTest(before=before, after=after, unique=unique), self.assertRaises(UserError):
+                    command("remove", id="b", index=1, order=before, unique=unique)
+                self.assertEqual(server.playlist, after)
+        server.playlist[:] = ["a", "b", "a"]
+        for index in (-1, 1, 3, "0", False, None):
+            with self.subTest(index=index), self.assertRaises(UserError):
+                command("remove", id="a", index=index)
+        command("remove", id="a", index=2, order=server.playlist[:])
+        self.assertEqual(server.playlist, ["a", "b"])
 
     def test_remove_and_clear_leave_preparation_running_without_requeue(self):
         self.submit("removed")
@@ -138,8 +219,101 @@ class SidebarQueue(unittest.TestCase):
         self.assertEqual(server.playlist, ["ok"])
         self.assertEqual(set(server.songs), {"ok"})
         self.assertEqual(server.tasks["bad"]["state"], "error")
+        self.assertNotIn("cancel", server.tasks)
         self.assertFalse((self.store.ready / "bad").exists())
         self.assertFalse(command("session")["busy"])
+
+    def test_cancel_pending_frees_capacity_and_files_without_waiting_for_worker(self):
+        for i in range(15):
+            self.submit(str(i))
+        with self.assertRaises(UserError):
+            self.submit("overflow")
+        command("dismiss", id="7")
+        self.submit("replacement")
+        self.assertEqual(server.jobs.qsize(), 15)
+        self.assertFalse((self.store.input / "7").exists())
+        self.assertTrue((self.store.input / "8").exists())
+        for i in range(15):
+            command("dismiss", id=str(i))
+        self.assertEqual(server.jobs.unfinished_tasks, 1)
+        self.assertEqual(server.playlist, ["replacement"])
+        self.assertEqual([j["id"] for j in server.poll({}, HOST)["jobs"]], ["replacement"])
+        self.finish()
+        self.assertEqual(list(server.songs), ["replacement"])
+
+    def test_cancel_in_progress_is_not_an_error_and_worker_owns_cleanup(self):
+        self.submit("current", save=True)
+
+        def cancel(source, dest, item, files, options, report):
+            dest.mkdir()
+            report(20, "Подготовка")
+            command("dismiss", id=source.name)
+            self.assertTrue(source.is_dir())
+            self.assertTrue(command("session")["busy"])
+            report(30, "Подготовка")
+
+        get = server.jobs.get
+        with (
+            patch.object(server.jobs, "get", side_effect=lambda: get(block=False)),
+            patch.object(prepare, "prepare", side_effect=cancel),
+            self.assertRaises(queue.Empty),
+        ):
+            server.worker()
+        self.assertFalse(server.poll({}, HOST)["jobs"])
+        self.assertFalse(command("session")["busy"])
+        self.assertEqual(server.jobs.unfinished_tasks, 0)
+        self.assertFalse(server.playlist)
+        for folder in (self.store.input, self.store.ready, self.store.library):
+            self.assertFalse((folder / "current").exists())
+
+    def test_import_network_preferences_do_not_override_files_or_disable_lyrics(self):
+        @asynccontextmanager
+        async def form(**kwargs):
+            fields = FormData(payload)
+            try:
+                yield fields
+            finally:
+                await fields.close()
+
+        def file(name):
+            return UploadFile(io.BytesIO(b"local"), filename=name)
+
+        def stop_before_separation(progress, message):
+            if progress == 18:
+                raise UserError("stop")
+
+        for online, video, minus in ((True, False, False), (True, False, True),
+                                     (True, True, False), (True, True, True), (False, True, True)):
+            payload = dict(audio=file("in.mp3"), artist="Artist", title="Title",
+                           online="on" if online else "off", findVideo="on" if video else "off",
+                           findMinus="on" if minus else "off")
+            with (
+                self.subTest(online=online, video=video, minus=minus),
+                patch.object(HOST, "form", form),
+                patch.object(server, "recording_tags", return_value={}),
+                patch.object(prepare, "decode_original", return_value=range(3 * prepare.SR)),
+                patch.object(prepare.catalog, "lyric_candidates", return_value=[]) as lyrics,
+                patch.object(prepare, "video_for", return_value=None) as clips,
+                patch.object(prepare.catalog, "minus_options", return_value=[]) as backing,
+            ):
+                uid = asyncio.run(server.upload(HOST))["id"]
+                _, item, files, opts = server.jobs.get_nowait()
+                server.jobs.task_done()
+                with self.assertRaisesRegex(UserError, "stop"):
+                    prepare.prepare(self.store.input / uid, self.store.ready / uid, item, files,
+                                    opts, stop_before_separation)
+                self.assertEqual(lyrics.called, online)
+                self.assertEqual((clips.called, backing.called), (online and video, online and minus))
+
+        payload = dict(audio=file("in.mp3"), video=file("clip.mp4"), minus=file("own.mp3"),
+                       online="on", findVideo="off", findMinus="off")
+        with patch.object(HOST, "form", form), patch.object(server, "recording_tags", return_value={}):
+            asyncio.run(server.upload(HOST))
+        _, _, files, opts = server.jobs.get_nowait()
+        server.jobs.task_done()
+        for key in ("video", "minus"):
+            self.assertFalse(opts[key])
+            self.assertEqual(files[key].read_bytes(), b"local")
 
     def test_reorder_checks_snapshot_position_and_id_even_with_duplicates(self):
         server.playlist[:] = ["a", "b", "a"]
@@ -188,6 +362,7 @@ class SidebarQueue(unittest.TestCase):
         with self.assertRaises(UserError):
             command("next", client="host")
         self.assertEqual(command("next", GUEST, client="tv"), {"id": "ready"})
+        self.assertEqual(command("next", GUEST, client="tv"), {"id": "", "pending": True})
         self.assertEqual(server.poll({}, GUEST)["queue"], ["waiting"])
         self.finish()
         self.assertEqual(command("next", GUEST, client="tv"), {"id": "waiting"})
@@ -240,3 +415,5 @@ class SidebarQueue(unittest.TestCase):
             self.assertEqual(server.playlist, [])
             self.finish()
             self.assertEqual(server.playlist, ["old"])
+            self.assertEqual(command("next"), {"id": "old"})
+            self.assertEqual(command("next"), {"id": ""})

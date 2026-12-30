@@ -83,6 +83,7 @@ window.NaBisFinder = (() => {
     if (!active) return;
     clearTimeout(active.localTimer);
     clearTimeout(active.webTimer);
+    active.localController?.abort();
     active.controller.abort();
     active = null;
   }
@@ -95,6 +96,8 @@ window.NaBisFinder = (() => {
     matches.scrollTop=0;
   }
   function newQuery(q) {
+    // Refreshing expired result IDs keeps the user's choice for this query.
+    const save = active?.q===q && keep.checked;
     stop();
     const tokens = normalize(q).split(' ').filter(Boolean);
     const link = isLink(q);
@@ -104,25 +107,32 @@ window.NaBisFinder = (() => {
     });
     active = {q, link, local, limit:more ? pageSize : Infinity, services:new Map(), controller:new AbortController(),
       submitted:false, localError:false, localPending:true};
-    keep.checked = false;
+    keep.checked = save;
     matches.scrollTop = 0;
     if (results.hidden) open(true);
     else $('emptyQuery').hidden=false;
     return active;
   }
   async function localSearch(state) {
-    const signal=state.controller.signal;
+    // A saved edit can change the matching words without changing the song ID.
+    // Refresh local results independently of any ongoing provider searches.
+    state.localController?.abort();
+    state.localController = new AbortController();
+    const signal=state.localController.signal;
     state.localPending = true;
     state.localStarted = true;
     try {
       const rows = await api('library-search',{query:state.q,all:true},signal);
-      if (!signal.aborted) state.local = rows;
+      if (signal.aborted) return;
+      state.local = rows;
       state.localError = false;
     } catch {
-      state.localError = true;
+      if (!signal.aborted) state.localError = true;
     } finally {
-      state.localPending = false;
-      if (state===active) refresh();
+      if (!signal.aborted) {
+        state.localPending = false;
+        if (state===active) refresh();
+      }
     }
   }
 
@@ -157,7 +167,10 @@ window.NaBisFinder = (() => {
     state.webTimer = null;
     for (const service of sources(state)) {
       const old = state.services.get(service);
-      if (!old || (retry && !old.pending && (old.error || !old.rows.length))) request(state,service);
+      // Recheck local-only link replies on Enter. The song may have been
+      // deleted before the next library poll reaches this window.
+      if (!old || (retry && !old.pending && (old.error || !old.rows.some(row=>!row.ready))))
+        request(state,service);
     }
     // Preserve the lyric/approximate-name resolver on an explicit search.
     if (!state.link && state.submitted && source.value==='auto' && state.q.includes(' ') &&
@@ -181,9 +194,8 @@ window.NaBisFinder = (() => {
     const state = active?.q===q && !(explicit && active.rejected?.expired) ? active : newQuery(q);
     if (explicit) {
       state.submitted = true;
-      input.blur();
       clearTimeout(state.localTimer);
-      if (!state.localStarted || state.localError) localSearch(state);
+      localSearch(state);
       online(state,true);
     } else {
       clearTimeout(state.localTimer);
@@ -221,7 +233,7 @@ window.NaBisFinder = (() => {
       for (const row of batch.rows) {
         const key=keyOf(row);
         const match=byId[jobs.get(key)] || (row.ready ? byId[row.id] :
-          window.NaBisSidebar.current(row) ? song : byId[desk.recording(row).id]);
+          window.NaBisSidebar.currentTrack(row) || byId[desk.recording(row).id]);
         if (match) {
           include(match,row.why);
           seen.add(key);
@@ -305,6 +317,7 @@ window.NaBisFinder = (() => {
     if (pendingDraw) cancelAnimationFrame(pendingDraw);
     pendingDraw=0;
     if (!active) return;
+    const focused=document.activeElement, hit=focused?.closest('#matches [data-hit]');
     const {local,remote,batches}=rowsFor(active);
     active.hits=new Map(remote.map(r=>[r.id,r]));
     const pending=batches.some(b=>b.pending);
@@ -332,6 +345,15 @@ window.NaBisFinder = (() => {
       ? ` <button type="button" class="sub" data-retry>${tr('Повторить поиск')}</button>` : ''));
     matches.setAttribute('aria-busy',String(active.localPending));
     if (localChanged) window.NaBisLibrary.markCurrent(matches);
+    // A changed heart, queue state or retention group can replace the focused
+    // card. Follow its control by result ID, never by its position in the list.
+    if (hit && document.activeElement===document.body) {
+      const row=matches.querySelector('[data-hit="'+CSS.escape(hit.dataset.hit)+'"]');
+      const control=['.favorite','.queueToggle','.watch-video','[data-act=save]','[data-act=info]']
+        .find(selector=>focused.matches(selector));
+      const replacement=control && row?.querySelector(control+':not(:disabled)');
+      (replacement || row?.querySelector(resultAction) || input).focus({preventScroll:true});
+    }
   }
 
 
@@ -353,7 +375,7 @@ window.NaBisFinder = (() => {
     const version=data.tracks.map(t=>t.id+(t.temporary?'?':'')).join(',');
     const order=data.queue.join(',');
     if (active && (changed || libraryVersion!==version || queueVersion!==order)) {
-      if (libraryVersion!==version && active.localStarted && !active.localPending) localSearch(active);
+      if (libraryVersion!==version && active.localStarted) localSearch(active);
       draw();
     }
     libraryVersion=version;
@@ -377,13 +399,19 @@ window.NaBisFinder = (() => {
     }
   }
   async function action(button) {
-    if (!active || button.disabled) return;
+    if (!active || button.disabled || button.isConnected===false) return;
     const {id,act,i}=button.dataset;
     if (act==='add' || act==='remove') {
       button.disabled=true;
+      const order=data.queue.slice();
       try {
-        await control(act,id,null,{index:Number(i),unique:true});
-        notify(tr(act==='add'?'Добавлено в очередь':'Убрано из очереди'));
+        await control(act,id,null,act==='add' ? {unique:true} : {index:Number(i),order,unique:true});
+        if (act==='add') notify(tr('Добавлено в очередь'));
+        else if (order.indexOf(id)!==order.lastIndexOf(id)) notify(tr('Убрана одна копия. Песня осталась в очереди.'));
+        else notify(tr('Убрано из очереди'));
+      } catch (e) {
+        if (e.sourceMessage==='Очередь уже изменилась. Повтори действие.') await poll();
+        throw e;
       } finally { button.disabled=false; }
       return;
     }
@@ -431,6 +459,7 @@ window.NaBisFinder = (() => {
   input.addEventListener('compositionstart',()=>{composing=true;stop();});
   input.addEventListener('compositionend',()=>{composing=false;start(false);});
   input.addEventListener('input',()=>start(false));
+  const resultAction='button:is([data-act=play],[data-act=prepare]):enabled';
   input.addEventListener('keydown',e=>{
     if (composing || e.isComposing) return;
     if (e.key==='Escape' && !window.NaBisSidebar.open()) {
@@ -438,10 +467,20 @@ window.NaBisFinder = (() => {
       input.value='';
       clear();
     }
-    if (e.key==='ArrowDown' && active) {
+    if (e.key==='ArrowDown' && active && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       e.preventDefault();
-      matches.querySelector('button:is([data-act=play],[data-act=prepare]):enabled')?.focus();
+      matches.querySelector(resultAction)?.focus();
     }
+  });
+  matches.addEventListener('keydown',e=>{
+    if (!active || e.isComposing || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey ||
+        !['ArrowUp','ArrowDown'].includes(e.key) || !e.target.matches(resultAction)) return;
+    const actions=Array.from(matches.querySelectorAll(resultAction));
+    const index=actions.indexOf(e.target);
+    if (index<0) return;
+    e.preventDefault();
+    if (e.key==='ArrowUp' && index===0) input.focus();
+    else actions[index+(e.key==='ArrowDown'?1:-1)]?.focus();
   });
   click('emptyQuery',()=>{input.value='';clear();input.focus();});
   click('clear',clear);
@@ -465,5 +504,8 @@ window.NaBisFinder = (() => {
     start(true);
   });
   i18n.onChange(draw);
-  return {sync,action,refresh,prepare};
+  function lyricsChanged() {
+    if (active?.localStarted && !active.link) localSearch(active);
+  }
+  return {sync,action,refresh,prepare,lyricsChanged};
 })();

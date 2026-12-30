@@ -5,11 +5,44 @@ private let sidebar = Bundle.main.bundleIdentifier == "io.github.ilyatsyganov.na
 private let product = sidebar ? "NaBis Sidebar" : "NaBis"
 private let port = sidebar ? 8766 : 8765
 
-// Mirror the web preference so the startup screen and menus are localized
-// before the local page has loaded.
-private func localized(_ ru: String, _ en: String) -> String {
-    UserDefaults.standard.string(forKey: "uiLanguage") == "en" ? en : ru
+// Read the same bundled dictionaries as the web UI. The older uiLanguage
+// value was written even when the user had never chosen a language.
+private enum InterfaceLanguage {
+    static let key = "uiLanguageOverride"
+    static let supported = Set("ru en uk es pt de fr it pl ja ko zh tr nl sv fi ar hi el he id vi cs ro hu da no".split(separator:" ").map(String.init))
+    static let system: String = {
+        for tag in Locale.preferredLanguages {
+            let code = String(tag.lowercased().prefix { $0 != "-" && $0 != "_" })
+            let mapped = ["nb":"no", "nn":"no", "iw":"he", "in":"id"][code] ?? code
+            if supported.contains(mapped) { return mapped }
+        }
+        return "en"
+    }()
+    static var choice: String {
+        guard let value = UserDefaults.standard.string(forKey:key), supported.contains(value)
+            else { return "system" }
+        return value
+    }
+    static var current: String { choice == "system" ? system : choice }
+    static func dictionary(_ language: String) -> [String:String] {
+        guard language != "ru", language != "en", supported.contains(language),
+              let url = Bundle.main.resourceURL?.appendingPathComponent("app/web/locales/\(language).json"),
+              let data = try? Data(contentsOf:url),
+              let strings = try? JSONDecoder().decode([String:String].self, from:data) else { return [:] }
+        return strings
+    }
+    static var strings = dictionary(current)
+    static func choose(_ language: String) {
+        UserDefaults.standard.set(language,forKey:key)
+        strings = dictionary(current)
+    }
 }
+
+private func localized(_ ru: String, _ en: String) -> String {
+    if InterfaceLanguage.current == "ru" { return ru }
+    return InterfaceLanguage.strings[ru] ?? en
+}
+
 
 // Some input sources deliver the whole drag back to the view, without the
 // Window Server moving the window. Resolve just those drops on mouse-up.
@@ -152,6 +185,15 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         window.titlebarSeparatorStyle = .none
         window.backgroundColor = NSColor(srgbRed:17/255,green:17/255,blue:21/255,alpha:1)
         let config = WKWebViewConfiguration()
+        // WKWebView can report a reduced language list. Use the Mac's
+        // preferred language order on first launch, without changing it.
+        let locale: [String:Any] = ["languages":Locale.preferredLanguages,
+                                    "selection":test ? "system" : InterfaceLanguage.choice]
+        if let data = try? JSONSerialization.data(withJSONObject:locale),
+           let json = String(data:data,encoding:.utf8) {
+            config.userContentController.addUserScript(WKUserScript(
+                source:"window.NaBisLocale = " + json, injectionTime:.atDocumentStart, forMainFrameOnly:true))
+        }
         config.userContentController.add(self, name:"nabisWindow")
         config.mediaTypesRequiringUserActionForPlayback = []
         if test { config.websiteDataStore = .nonPersistent() }
@@ -293,11 +335,12 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         guard message.name == "nabisWindow", message.webView === web, message.frameInfo.isMainFrame,
               localPage(message.frameInfo.request.url), localPage(web.url) else { return }
         guard let command = message.body as? String else { return }
-        if command == "language:en" || command == "language:ru" {
+        if command.hasPrefix("language:") {
             guard !test else { return }
-            let language = String(command.suffix(2))
-            if language != UserDefaults.standard.string(forKey: "uiLanguage") {
-                UserDefaults.standard.set(language, forKey: "uiLanguage")
+            let language = String(command.dropFirst("language:".count))
+            guard language == "system" || InterfaceLanguage.supported.contains(language) else { return }
+            if language != InterfaceLanguage.choice {
+                InterfaceLanguage.choose(language)
                 window.title = sidebar ? product : localized("На бис", "NaBis")
                 installMenu()
             }
@@ -531,6 +574,16 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
     }
 }
 
+// AppKit updates undo/redo titles in its own language during validation.
+// Keep the app's chosen translations, while leaving command validation and
+// the responder chain to AppKit. A language change creates a fresh menu.
+private final class LocalizedEditItem: NSMenuItem {
+    override var title: String {
+        get { super.title }
+        set { if super.title.isEmpty { super.title = newValue } }
+    }
+}
+
 let app = NSApplication.shared
 let delegate = Host()
 app.setActivationPolicy(.regular)
@@ -543,6 +596,17 @@ app.delegate = delegate
     item.submenu = sub
     let edit = menu.addItem(withTitle:localized("Правка", "Edit"),action:nil,keyEquivalent:"")
     let em = NSMenu(title:localized("Правка", "Edit"))
+    if sidebar {
+        // Let the focused WebKit control manage its own native undo history.
+        let undo = LocalizedEditItem(title:localized("Отменить действие", "Undo"),
+                                     action:NSSelectorFromString("undo:"),keyEquivalent:"z")
+        let redo = LocalizedEditItem(title:localized("Повторить действие", "Redo"),
+                                     action:NSSelectorFromString("redo:"),keyEquivalent:"z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        em.addItem(undo)
+        em.addItem(redo)
+        em.addItem(.separator())
+    }
     for (name, action, key) in [(localized("Вырезать", "Cut"),"cut:","x"),(localized("Копировать", "Copy"),"copy:","c"),(localized("Вставить", "Paste"),"paste:","v"),(localized("Выделить всё", "Select All"),"selectAll:","a")] {
         em.addItem(withTitle:name,action:NSSelectorFromString(action),keyEquivalent:key)
     }

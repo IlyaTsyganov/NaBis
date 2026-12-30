@@ -40,7 +40,8 @@ document.querySelectorAll('[data-icon]').forEach((x) => {
   x.insertAdjacentHTML('afterbegin', icon(x.dataset.icon));
   if (x.ariaLabel) x.title = x.ariaLabel;
 });
-const client = Math.random().toString(36).slice(2) + Date.now();
+const newClient = () => Math.random().toString(36).slice(2) + Date.now();
+let client = newClient();
 let flags = {},
   data = { tracks: [], jobs: [], queue: [], tv: null },
   byId = {},
@@ -166,7 +167,7 @@ async function api(url, body, signal) {
     r = await fetch(
       '/api/' + url,
       body === undefined
-        ? {}
+        ? {signal}
         : {
             method: 'POST',
             signal,
@@ -363,19 +364,7 @@ function render() {
         tr('Новые песни доступны до закрытия программы. Нажми «Сохранить», чтобы оставить песню на компьютере.'),
       ),
   );
-  setIf(
-    'queue',
-    (window.NaBisLibrary?.queueRows() ?? data.queue
-      .map((id, i) => {
-        const track = byId[id] || data.jobs.find(j=>j.id===id);
-        const description = track
-          ? (window.NaBisDesk?.tiles(track) || '') + name(track, backingLabel(track))
-          : `<div class="stretch">${tr('Запись недоступна')}</div>`;
-        return `<div class="row"><span class="number">${i + 1}</span>${description}${round('close', 'remove', tr('Убрать из очереди'), id, i)}</div>`;
-      })
-      .join('')) ||
-      empty('list', tr('Очередь пуста'), tr('Нажми «+» у готовой песни, чтобы она прозвучала следующей.')),
-  );
+  renderQueue();
   window.NaBisDesk?.sync();
   window.NaBisSidebar?.sync();
   const status = $('connectState');
@@ -389,31 +378,24 @@ function render() {
   }
   window.NaBisLibrary?.sync();
   window.NaBisFinder?.sync();
-  $('remote').hidden = !(data.tv && !display);
-  if (!$('remote').hidden) {
-    const cur = byId[data.tv.id];
-    $('remoteTitle').textContent = cur ? cur.title + ' · ' + cur.artist : tr('Экран ТВ подключён');
-    $('remoteTime').textContent = cur
-      ? time(data.tv.time) + ' / ' + time(cur.duration)
-      : tr('Выбери песню для телевизора');
-    setIf('remoteToggle', icon(data.tv.playing ? 'pause' : 'play'));
-    if (!dragging) slider($('remoteSeek'), cur ? (1000 * data.tv.time) / cur.duration : 0);
-    if ($('remoteVol')) {
-      $('wordsShift').textContent = Number(data.tv.lyrics || 0).toFixed(2).replace('.', i18n.lang === 'en' ? '.' : ',') + tr(' с');
-      if ($('videoShift')) $('videoShift').textContent = Number(data.tv.video || 0).toFixed(1).replace('.', i18n.lang === 'en' ? '.' : ',') + tr(' с');
-      const remoteVoice = $('remoteVoice');
-      if ($('remoteVol').dataset.song !== (data.tv.id || '')) settings(true);
-      else if (remoteVoice && document.activeElement !== remoteVoice) {
-        const level = Math.round((data.tv.vocal || 0) * 100);
-        slider(remoteVoice, level);
-        $('remoteVoicePercent').textContent = level + '%';
-      }
-    }
-  }
-
+  renderRemote();
+}
+function renderQueue() {
+  const rows = window.NaBisLibrary?.queueRows() ?? data.queue
+    .map((id, i) => {
+      const track = byId[id] || data.jobs.find(j=>j.id===id);
+      const description = track
+        ? (window.NaBisDesk?.tiles(track) || '') + name(track, backingLabel(track))
+        : `<div class="stretch">${tr('Запись недоступна')}</div>`;
+      return `<div class="row"><span class="number">${i + 1}</span>${description}${round('close', 'remove', tr('Убрать из очереди'), id, i)}</div>`;
+    })
+    .join('');
+  const html = rows || empty('list', tr('Очередь пуста'), tr('Нажми «+» у готовой песни, чтобы она прозвучала следующей.'));
+  // During a drag, polls may replace data.queue while the rows stay frozen.
+  if (setIf('queue', html)) $('queue')._order = data.queue.slice();
 }
 const command = (op, id = '', value = null, extra = {}) =>
-  api('control', { op, id, value, client, ...extra });
+  api('control', { op, id, value, client, screen:data.tv?.screen, ...extra });
 async function control(op, id = '', value = null, extra = {}) {
   await command(op, id, value, extra);
   await poll();
@@ -538,44 +520,70 @@ async function singResult(b, background = false) {
     b.disabled = false;
   }
 }
-let polling = false;
+let pollSession = {};
+function setDisplay(enabled, screen) {
+  // A pending long poll from the old TV must not consume commands if
+  // this page immediately joins again.
+  if (display && !enabled) client = newClient();
+  pollSession.loading?.controller.abort();
+  display = enabled;
+  pollSession = {screen};
+  stopSong();
+}
 async function poll(wait = false) {
-  if (polling || !live) return;
-  polling = true;
+  const session = pollSession;
+  if (session.polling || !live) return;
+  session.polling = true;
   try {
-    const wasDisplay = display;
+    const loading = session.loading && session.loading.playback === loadNo && session.loading;
     const result = await api('poll', {
       client,
       display,
       wait: wait === true && display && !flags.host,
       status: {
-        id: song?.id || '',
-        time: audio.currentTime || 0,
-        playing: !audio.paused,
+        id: loading?.id || song?.id || '',
+        playback: loading?.playback ?? (song ? loadNo : null),
+        loading: !!loading,
+        time: loading ? 0 : audio.currentTime || 0,
+        playing: !loading && !audio.paused,
         lyrics: lyricsShift,
         video: videoShift,
         volume,
         vocal: vocalLevel,
       },
     });
-    // A reply requested before joining or leaving TV belongs to the old role.
-    if (!flags.host && display !== wasDisplay) return;
+    // Both desktop and browser can change roles while a reply is in flight.
+    if (session !== pollSession || !live) return;
     data = result;
     if (display && !data.display) {
-      display = false;
-      stopSong();
+      setDisplay(false);
       notify(tr('Экран отключён'));
     }
     render();
-    await followPreparation();
-    for (let event of data.events) await receive(event);
+    if (display) {
+      // Loading audio can take longer than the TV lease. Keep polling while
+      // running commands in delivery order, including across poll batches.
+      const enqueue = (run) => {
+        session.commands = (session.commands || Promise.resolve()).then(guard(() => {
+          if (session === pollSession) return run();
+        }));
+      };
+      if (preparation) enqueue(followPreparation);
+      for (const event of result.events) {
+        // A stop for this load must be able to interrupt the pending download.
+        // receive checks both the TV connection and the playback number.
+        if (event.op === 'stop' && session.loading) guard(receive)(event);
+        else enqueue(() => receive(event));
+      }
+    } else await followPreparation();
     return result.waited;
   } catch (e) {
+    if (session !== pollSession) return;
     $('connectState').className = 'error';
     $('connectState').textContent = e.message;
     console.warn(e);
   } finally {
-    polling = false;
+    session.polling = false;
   }
 }
 function showGate() {
@@ -585,8 +593,7 @@ function showGate() {
   $('gate').hidden = false;
   main.hidden = $('controls').hidden = true;
   if (song || display || loadingPair) {
-    display = false;
-    stopSong();
+    setDisplay(false);
   } else ++loadNo; // Invalidate any track metadata still in flight.
   dismiss();
 }
@@ -640,10 +647,7 @@ click('options', function showOptions() {
   present(
     window.NaBisDesk ? tr('Настройки') : tr('Поиск и подготовка'),
     window.NaBisLibrary?.settingsContent() ?? `<div class="stack" id="opts">
- <label><span>${tr('Язык интерфейса')}</span><select name="uiLanguage">
-   <option value="ru"${i18n.lang === 'ru' ? ' selected' : ''}>Русский</option>
-   <option value="en"${i18n.lang === 'en' ? ' selected' : ''}>English</option>
- </select></label>
+ <label><span>${tr('Язык интерфейса')}</span><select name="uiLanguage">${i18n.options()}</select></label>
  ${window.NaBisDesk?.viewSetting() || ''}
  ${modelSetting()}
  ${check('onlineHints', tr('Подсказки из интернета при вводе'), pref.get('onlineHints', true))}
@@ -659,14 +663,24 @@ click('options', function showOptions() {
     const {name, value, checked} = target;
     switch (name) {
       case 'uiLanguage': {
-        if (value === i18n.lang) return;
+        // Even reselecting the current locale cancels an earlier pending fetch.
         const scroll = window.NaBisSidebar ? $('preferences') : $('popup');
         const top = scroll.scrollTop;
-        i18n.set(value);
-        // Keep the active settings view and scroll position across translation.
-        showOptions();
-        scroll.scrollTop = top;
-        $('opts').querySelector('[name=uiLanguage]').focus({preventScroll:true});
+        const refresh = () => {
+          // A slow LAN reply must never reopen a closed settings view.
+          if (target.isConnected === false || value !== i18n.selection) return;
+          showOptions();
+          scroll.scrollTop = top;
+          $('opts').querySelector('[name=uiLanguage]').focus({preventScroll:true});
+        };
+        const pending = i18n.set(value);
+        if (pending) return pending.then(refresh, () => {
+          if (target.isConnected && target.value === value) {
+            target.value = i18n.selection;
+            notify(tr('Не удалось получить ответ от программы.'));
+          }
+        });
+        refresh();
         return;
       }
       case 'presentation': return window.NaBisDesk?.setPresentation(value);
@@ -724,6 +738,10 @@ function uploadRecording(dropped,recovery=false) {
     try {
       const payload = new FormData(form);
       window.NaBisLibrary?.fileNames(payload);
+      if (window.NaBisSidebar) {
+        payload.set('findVideo', options.video ? 'on' : 'off');
+        payload.set('findMinus', options.minus ? 'on' : 'off');
+      }
       if (options.separator) payload.set('separator', options.separator);
       let job;
       try {
@@ -794,8 +812,13 @@ async function network(action = 'status', ip = '') {
   }
 }
 click('network', () => window.NaBisLibrary ? window.NaBisLibrary.devices() : network());
+let infoRequest = 0;
 async function info(id, action) {
-  const t = await api('track/' + id);
+  const request = ++infoRequest;
+  const t = await api('track/' + id).catch(error => {
+    if (request === infoRequest) throw error;
+  });
+  if (request !== infoRequest) return;
   modal(
     t.title,
     `<h3>${esc(t.artist)}</h3><p>${esc(tr(t.source))} · ${time(t.duration)}<br>${esc(i18n.message(t.audio))}<br>${t.video.length ? tr('Клип без звука') : tr('Динамический фон')}</p>
@@ -811,63 +834,79 @@ async function info(id, action) {
   );
   if (t.temporary)
     click('saveInInfo', async () => {
+      const button = $('saveInInfo');
       await saveTrack(t.id);
-      dismiss();
+      if (button.isConnected) dismiss();
     });
   if (!flags.host) return;
-  function editWords(text, preview = null) {
+  function editWords({ text, revision, changed: preview, sync_base, syllables }) {
     modal(
       preview ? tr('Сверка с вокалом') : tr('Текст и время'),
-      `<p>${preview ? tr('Метки уточнены по отдельной дорожке голоса. Нажми «Сохранить», чтобы применить их, или закрой окно, чтобы оставить прежние.') : tr('В квадратных скобках — начало строки, в угловых — границы слов. Можно вставить свой LRC целиком.')}</p>
+      `<p>${preview ? tr('Метки уточнены по отдельной дорожке голоса. Нажми «Сохранить», чтобы применить их, или закрой окно, чтобы оставить прежние.') : tr('Измени только время в квадратных скобках, чтобы сдвинуть всю строку. Если меняешь и угловые метки, время слов задают они. Можно вставить свой LRC целиком.')}</p>
   <textarea id="words" spellcheck="false" aria-label="${tr('Метки LRC')}" placeholder="${tr('[00:01.00]Первая строка')}"></textarea>
   <button id="saveWords" class="accent">${tr('Сохранить')}</button>`,
     );
-    $('words').value = text;
+    const words = $('words'), button = $('saveWords');
+    words.value = text;
     click('saveWords', async () => {
-      const value = $('words').value;
-      const payload = {id, text: value};
-      if (preview?.sync_base && value === text) {
-        payload.sync_base = preview.sync_base;
-        payload.syllables = preview.syllables;
+      if (!button.isConnected || button.disabled) return;
+      const value = words.value;
+      const payload = { id, text: value, revision };
+      if (preview && sync_base && value === text) {
+        payload.sync_base = sync_base;
+        payload.syllables = syllables;
       }
-      const revised = await api('lyrics', payload);
-      if (song?.id === id) {
-        song = revised;
-        lineIndex = -1;
+      button.disabled = words.readOnly = true;
+      try {
+        const revised = await api('lyrics', payload);
+        window.NaBisFinder?.lyricsChanged();
+        // A dismissed editor may already have been replaced, even for
+        // the same song. Only the submitting form owns this response.
+        if (!button.isConnected || words.value !== value) return;
+        if (song?.id === id) {
+          song = revised;
+          lineIndex = -1;
+        }
+        dismiss();
+        notify(revised.temporary ? tr('Текст обновлён до закрытия программы') : tr('Текст сохранён'));
+        await poll();
+      } catch (error) {
+        if (button.isConnected) throw error;
+      } finally {
+        button.disabled = words.readOnly = false;
       }
-      dismiss();
-      await poll();
-      notify(t.temporary ? tr('Текст обновлён до закрытия программы') : tr('Текст сохранён'));
     });
   }
-  click('editText', async () => {
-    const button = $('editText');
-    const text = await (await fetch('/media/' + id + '/words.lrc')).text();
-    if (button.isConnected) editWords(text);
-  });
-  if ($('syncWords')) click('syncWords', async () => {
-    const button = $('syncWords');
+  let pending;
+  async function loadWords(sync) {
+    const button = $(sync ? 'syncWords' : 'editText');
+    pending = button;
     button.disabled = true;
-    button.textContent = tr('Сверяю слова с вокалом…');
+    if (sync) button.textContent = tr('Сверяю слова с вокалом…');
     try {
-      const result = await api('lyrics-sync', { id });
-      if (!button.isConnected) return;
-      if (result.changed) editWords(result.text, result);
+      const result = sync ? await api('lyrics-sync', { id }) : await api('lyrics/' + id);
+      if (!button.isConnected || pending !== button) return;
+      if (!sync || result.changed) editWords(result);
       else notify(tr('Уверенных поправок нет. Метки остались прежними.'));
+    } catch (error) {
+      if (button.isConnected && pending === button) throw error;
     } finally {
       button.disabled = false;
-      button.textContent = tr('Сверить с вокалом');
+      if (sync) button.textContent = tr('Сверить с вокалом');
     }
-  });
+  }
+  click('editText', () => loadWords(false));
+  if ($('syncWords')) click('syncWords', () => loadWords(true));
   click('delete', () => {
     modal(
       tr('Удалить песню?'),
       `<p>${tr('Минус, клип и текст «')}${esc(t.title)}${tr('» будут удалены из караоке. Исходный файл останется на месте.')}</p><button class="danger" id="confirmDelete">${tr('Удалить')}</button>`,
     );
     click('confirmDelete', async () => {
+      const button = $('confirmDelete');
       if (song?.id === id) stopSong();
       await control('delete', id);
-      dismiss();
+      if (button.isConnected) dismiss();
     });
   });
   if (['syncWords','editText','delete','saveInInfo'].includes(action)) $(action)?.click();
@@ -886,7 +925,12 @@ async function handleTrackAction(e) {
       return;
     }
     if (act === 'info') return window.NaBisLibrary ? window.NaBisLibrary.menu(id,b,e) : info(id);
-    if (act === 'front') return window.NaBisLibrary.move(+i,0);
+    if (act === 'front' || act === 'remove') {
+      const queue = $('queue');
+      if (!queue.contains(b)) return;
+      if (act === 'front') return window.NaBisLibrary.move(id,+i,0);
+      return control('remove', id, null, { index: +i, order: queue._order });
+    }
     if (act === 'retry' && window.NaBisLibrary) {
       b.disabled=true;
       try {
@@ -904,19 +948,83 @@ async function handleTrackAction(e) {
     if (act === 'add') notify(tr('Добавлено в очередь'));
 }
 click('guestTV', () => $('display').click());
-click('startQueue', () => (data.tv && !display ? command('skip') : advance()));
-click('remoteToggle', () => command('toggle'));
-click('remoteNext', () => command('skip'));
+click('startQueue', () => (data.tv && !display ? remoteAction('skip') : advance()));
+click('remoteToggle', () => remoteAction('toggle', data.tv, !data.tv?.playing));
+click('remoteNext', () => remoteAction('skip'));
 click('remoteSettings', () => settings(true));
-let dragging = false;
-$('remoteSeek').oninput = (e) => {
-  dragging = true;
-  slider(e.target, e.target.value);
-};
-$('remoteSeek').onchange = guard(async (e) => {
-  dragging = false;
-  await command('seek', '', e.target.value / 1000);
+const remoteSeek = $('remoteSeek');
+function samePlayback(target) {
+  return target && data.tv && target.screen === data.tv.screen &&
+    target.id === data.tv.id && target.playback === data.tv.playback;
+}
+function remoteAction(op, target = data.tv, value = null) {
+  if (!samePlayback(target) || (data.tv.loading && op !== 'stop')) return;
+  return command(op, target.id || '', value, {screen:target.screen, playback:target.playback ?? null});
+}
+function remoteRange(input, read, commit, output) {
+  let gesture;
+  function draw(value) {
+    slider(input, value);
+    if (output) output.textContent = Math.round(value) + '%';
+  }
+  const sync = () => {
+    // Keep rejecting a stale release even if disabling the range lost pointerup.
+    if (gesture && !samePlayback(gesture.target)) gesture.target = null;
+    if (!gesture?.target) draw(read());
+  };
+  // Capture before the first movement. A poll can replace data.tv mid-drag.
+  input.onpointerdown = () => { gesture = {target:data.tv, start:input.value}; };
+  input.oninput = () => {
+    gesture ??= {target:data.tv}; // keyboard and older touch controls
+    draw(input.value);
+  };
+  const cancel = () => { gesture = null; sync(); };
+  input.onpointercancel = input.ontouchcancel = cancel;
+  input.onpointerup = input.onlostpointercapture = input.ontouchend = input.onblur = () => {
+    // Let change run first. Returning to the starting value may omit it.
+    const active = gesture;
+    if (active) setTimeout(() => { if (gesture === active) cancel(); }, 0);
+  };
+  input.onchange = guard(() => {
+    const active = gesture;
+    gesture = null;
+    if (!samePlayback(active?.target) || active.start === input.value || input.isConnected === false)
+      return sync();
+    return commit(active.target, +input.value);
+  });
+  return sync;
+}
+const syncRemoteSeek = remoteRange(remoteSeek, () => {
+  const track = byId[data.tv?.id];
+  return track ? (1000 * data.tv.time) / track.duration : 0;
+}, (target, value) => {
+  if (target.id) return remoteAction('seek', target, value / 1000);
 });
+let refreshRemotePanel;
+function renderRemote() {
+  const devices = $('manageScreen') || $('disconnect');
+  if (devices && devices.screen !== data.tv?.screen) dismiss();
+  $('startQueue').disabled = !!data.tv?.loading;
+  const panel = $('remoteVol');
+  if (!$('remote').hidden && !data.tv) syncRemoteSeek();
+  $('remote').hidden = !data.tv || display;
+  if ($('remote').hidden) {
+    if (panel) dismiss();
+    refreshRemotePanel = null;
+    return;
+  }
+  const cur = byId[data.tv.id];
+  $('remoteTitle').textContent = cur ? cur.title + ' · ' + cur.artist : tr('Экран ТВ подключён');
+  $('remoteTime').textContent = data.tv.loading ? tr('Загрузка песни…') : cur
+    ? time(data.tv.time) + ' / ' + time(cur.duration)
+    : tr('Выбери песню для телевизора');
+  setIf('remoteToggle', icon(data.tv.playing ? 'pause' : 'play'));
+  $('remoteToggle').disabled = $('remoteNext').disabled = !!data.tv.loading;
+  remoteSeek.disabled = !cur || !!data.tv.loading;
+  syncRemoteSeek();
+  if (panel) refreshRemotePanel();
+  else refreshRemotePanel = null;
+}
 let song = null,
   lineIndex = -1,
   spans = [],
@@ -1105,6 +1213,11 @@ function enterPlayer() {
 function minimize(keepFullscreen = false) {
   if (display) return;
   window.NaBisSidebar?.leave();
+  // The audio clock keeps running. syncClip catches up on the first visible frame.
+  if (window.NaBisSidebar && song?.video.length) {
+    film.pause();
+    clipSync = 0;
+  }
   player.hidden = true;
   $('mini').hidden = !song;
   document.body.classList.remove('playing');
@@ -1133,21 +1246,45 @@ function stopSong(keepStage = false) {
     window.NaBisLibrary?.restoreOrigin();
   }
 }
+let advancing = false;
 async function advance() {
-  const result = await command('next');
-  if (result.id) {
-    await choose(result.id);
-    await poll();
-  } else if (!song || audio.ended) stopSong();
-  else notify(tr('В очереди пока нет песен'));
+  if (advancing) return;
+  advancing = true;
+  const version = loadNo;
+  try {
+    // Sidebar leaves the selected occurrence in place until the player
+    // accepts it. Older servers return just the ID as before.
+    const result = await command('next', '', null, {reserve:true});
+    let started = false;
+    try {
+      if (version !== loadNo) return;
+      if (result.id) {
+        const playback = await choose(result.id);
+        started = playback === loadNo && song?.id === result.id;
+      } else {
+        const finished = !song || audio.ended;
+        if (finished) stopSong();
+        if (result.pending) notify(tr('Песни в очереди ещё готовятся'));
+        else if (!finished) notify(tr('В очереди пока нет песен'));
+      }
+    } finally {
+      if (result.ticket)
+        await command('finish_next', result.id, null, {ticket:result.ticket, started});
+    }
+    if (result.id) await poll();
+  } finally {
+    advancing = false;
+  }
 }
 async function choose(id, scene, transition) {
   if (!display && !data.tv) window.NaBisLibrary?.rememberOrigin();
   if (data.tv && !display) {
-    if (song) stopSong();
+    const localSong = song;
     if (scene != null) window.Encore?.close(scene);
     transition?.fadeSound?.();
-    await command('play', id);
+    const sent = await command('play', id);
+    if (sent?.stale) return notify(tr('Экран отключён'));
+    if (localSong && song === localSong) stopSong();
     notify(tr('Отправлено на экран'));
     return;
   }
@@ -1163,7 +1300,7 @@ async function choose(id, scene, transition) {
     });
   }
   try {
-    await playSong(id, scene);
+    return await playSong(id, scene);
   } catch (error) {
     if (scene != null) window.Encore?.close(scene);
     throw error;
@@ -1175,13 +1312,23 @@ async function playSong(id, scene) {
     preparation = null;
   }
   const ver = ++loadNo;
+  if (!display) return loadSong(id, scene, ver);
+  const session = pollSession;
+  const loading = session.loading = {id, playback:ver, controller:new AbortController()};
+  try {
+    return await loadSong(id, scene, ver, loading.controller.signal);
+  } finally {
+    if (session.loading === loading) delete session.loading;
+  }
+}
+async function loadSong(id, scene, ver, signal) {
   clearVocal();
   audio.pause();
   film.pause();
   song = null;
   film.hidden = true;
   $('resume').hidden = true;
-  const meta = api('track/' + id);
+  const meta = api('track/' + id, undefined, signal);
   connectDesktopSound();
   const pairOnMac = macWindow && window.Encore && window.NaBisDesktop?.loadPair;
   // Unlock the right backend before awaiting metadata. Instrumental songs
@@ -1233,7 +1380,8 @@ async function playSong(id, scene) {
   try {
     track = await meta;
   } catch (e) {
-    if (ver === loadNo) stopSong();
+    if (ver !== loadNo) return;
+    stopSong();
     throw e;
   }
   if (ver !== loadNo) return;
@@ -1318,6 +1466,7 @@ async function playSong(id, scene) {
     notify(tr('Трек получен из ') + tr(song.source) + tr('. Подробнее в меню песни.'));
   if (!song.lines.length) notify(tr('Текст не найден. Можно добавить LRC в меню песни.'));
   if (start && !(await start) && ver === loadNo) $('resume').hidden = false;
+  return ver;
 }
 function updatePlay() {
   window.NaBisLibrary?.markCurrent();
@@ -1384,14 +1533,15 @@ function backdrop() {
   clipSync = 0;
 }
 function settings(remote = false) {
-  if (!remote && window.NaBisSidebar) return;
+  if (remote ? !data.tv || display : window.NaBisSidebar) return;
   const adjust = (k, title) =>
     `<div><small>${title}</small><div class="sync"><button data-shift="${k}" data-by="-0.1">${tr('−0,1 с')}</button><strong id="${k}Shift"></strong><button data-shift="${k}" data-by="0.1">${tr('+0,1 с')}</button></div></div>`;
   const hasVideo = remote ? byId[data.tv?.id]?.clip : song?.video.length;
-  const remoteSong = remote && data.tv?.id;
-  const hasVoice = remoteSong && byId[remoteSong]?.vocal;
-  modal(
-    remote ? tr('Пульт ТВ') : tr('Синхронизация'),
+  const target = remote && data.tv;
+  const hasVoice = target && !target.loading && byId[target.id]?.vocal;
+  const waiting = remote && !target.id;
+  const controls = waiting || target.loading
+    ? `<p>${tr(target.loading ? 'Загрузка песни…' : 'Выбери песню для телевизора')}</p>` :
     `${hasVoice ? `<div><label for="remoteVoice">${tr('Вокал на ТВ')}</label> <output id="remoteVoicePercent" for="remoteVoice"></output><input type="range" min="0" max="100" id="remoteVoice"></div>` : ''}
  ${adjust('words', tr('Текст'))}
  <div class="sync fine"><button data-shift="words" data-by="-0.02">${tr('−20 мс')}</button><small>${tr('Точная настройка')}</small><button data-shift="words" data-by="0.02">${tr('+20 мс')}</button></div>
@@ -1401,22 +1551,44 @@ function settings(remote = false) {
     ? '<small>' + (audio.paired ? tr('Вокал и минус синхронизированы по одним часам.') :
       tr('Вокал и минус воспроизводятся отдельно с коррекцией времени.')) + '</small>' : ''}
  <button id="resetShift">${tr('Сбросить сдвиг')}</button>
- ${hasVideo ? `<button id="backdrop">${tr('Переключить клип и фон')}</button>` : ''}
- ${remote ? `<label>${tr('Громкость ТВ')}<input style="width:100%" type="range" min="0" max="100" id="remoteVol"></label><button id="stopRemote">${tr('Остановить песню')}</button>` : ''}`,
-  );
+ ${hasVideo ? `<button id="backdrop">${tr('Переключить клип и фон')}</button>` : ''}`;
+  const levels = remote ? `<label>${tr('Громкость ТВ')}<input style="width:100%" type="range" min="0" max="100" id="remoteVol"></label>` : '';
+  const stop = remote && !waiting ? `<button id="stopRemote">${tr('Остановить песню')}</button>` : '';
+  modal(remote ? tr('Пульт ТВ') : tr('Синхронизация'), controls + levels + stop);
   const sync = () => {
     if (!$('wordsShift')) return;
     $('wordsShift').textContent = (remote ? data.tv?.lyrics || 0 : lyricsShift).toFixed(2).replace('.', i18n.lang === 'en' ? '.' : ',') + tr(' с');
     if ($('videoShift'))
       $('videoShift').textContent = (remote ? data.tv?.video || 0 : videoShift).toFixed(1).replace('.', i18n.lang === 'en' ? '.' : ',') + tr(' с');
   };
-  sync();
+  if (remote) {
+    const panel = $('remoteVol');
+    const syncVolume = remoteRange(panel, () => 100 * (data.tv?.volume ?? 0.9),
+      (tv, value) => command('volume', '', value / 100, {screen:tv.screen}));
+    const syncVoice = hasVoice && remoteRange($('remoteVoice'), () => 100 * (data.tv?.vocal || 0),
+      (tv, value) => remoteAction('vocal', tv, value / 100), $('remoteVoicePercent'));
+    refreshRemotePanel = () => {
+      if (!samePlayback(target) || !!target.loading !== !!data.tv.loading) return settings(true);
+      syncVolume();
+      if (syncVoice) syncVoice();
+      sync();
+    };
+    refreshRemotePanel();
+    if (waiting) return;
+    click('stopRemote', async () => {
+      if (panel !== $('remoteVol') || !samePlayback(target)) return;
+      await remoteAction('stop', target);
+      if (panel === $('remoteVol')) dismiss();
+    });
+    if (target.loading) return;
+  } else sync();
   function apply(k, v) {
     if (remote) {
+      if (!target.id || !samePlayback(target)) return;
       const key = k === 'words' ? 'lyrics' : 'video';
       data.tv[key] = v === null ? 0 : (data.tv[key] || 0) + v;
       sync();
-      return command('offset', '', [k, v]);
+      return remoteAction('offset', target, [k, v]);
     }
     changeOffset(k, v);
     sync();
@@ -1428,26 +1600,7 @@ function settings(remote = false) {
     await apply('words', null);
     await apply('video', null);
   });
-  if (hasVideo) click('backdrop', () => (remote ? command('backdrop') : backdrop()));
-  if (remote) {
-    $('remoteVol').dataset.song = remoteSong || '';
-    if (hasVoice) {
-      const renderLevel = (percent) => {
-        slider($('remoteVoice'), percent);
-        $('remoteVoicePercent').textContent = Math.round(percent) + '%';
-      };
-      renderLevel((data.tv?.vocal || 0) * 100);
-      $('remoteVoice').oninput = (e) => renderLevel(e.target.value);
-      $('remoteVoice').onchange = guard((e) => command('vocal', remoteSong, e.target.value / 100));
-    }
-    slider($('remoteVol'), 100 * (data.tv?.volume ?? 0.9));
-    $('remoteVol').oninput = (e) => slider(e.target, e.target.value);
-    $('remoteVol').onchange = guard((e) => command('volume', '', +e.target.value / 100));
-    click('stopRemote', async () => {
-      await command('stop');
-      dismiss();
-    });
-  }
+  if (hasVideo) click('backdrop', () => remote ? remoteAction('backdrop', target) : backdrop());
 }
 function fullscreen() {
   const root = document.documentElement;
@@ -1458,25 +1611,45 @@ function fullscreen() {
 }
 click('waitingFull', fullscreen);
 click('display', async () => {
-  if (data.tv && !display) {
+  const session = pollSession;
+  if (display || session.joining) return;
+  if (data.tv) {
     if (flags.host) {
       modal(
         tr('Экран уже подключён'),
         `<p>${tr('Можно управлять им с этой страницы или отключить его.')}</p><button id="disconnect">${tr('Отключить')}</button>`,
       );
+      const button = $('disconnect');
+      button.screen = data.tv.screen;
       click('disconnect', async () => {
-        await control('leave', '', null, { force: true });
-        dismiss();
+        if (button !== $('disconnect') || button.screen !== data.tv?.screen) return;
+        await control('leave', '', null, { force: true, screen:button.screen });
+        if (button === $('disconnect')) dismiss();
       });
     } else notify(tr('Другой экран уже подключён'));
     return;
   }
-  // Unlock audio from the click before receiving remote commands.
-  if (audio.paired || loadingPair) stopSong();
-  connectDesktopSound();
-  if (!window.NaBisDesktop) window.NaBisPair?.unlock();
-  audio.muted = true;
-  // One short, silent PCM buffer unlocks playback under the user's gesture.
+  session.joining = true;
+  const version = loadNo;
+  try {
+    // Keep the mobile unlock inside the gesture, but never borrow an active
+    // transport. Only the server can say whether the TV slot is available.
+    if (!song && !audio.paired && !loadingPair && !audio.hasAttribute('src')) {
+      connectDesktopSound();
+      if (!window.NaBisDesktop) window.NaBisPair?.unlock();
+      unlockDisplay(audio);
+    }
+    const result = await command('display');
+    if (session !== pollSession || !live) return;
+    if (version !== loadNo) return command('leave');
+    setDisplay(true, result.screen);
+    await pollLoop();
+  } finally {
+    session.joining = false;
+  }
+});
+function unlockDisplay(element) {
+  // One short, silent PCM buffer unlocks an idle media element.
   const pcm = new Uint8Array(44 + 800);
   const view = new DataView(pcm.buffer);
   for (const [at, text] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])
@@ -1485,59 +1658,72 @@ click('display', async () => {
     view.setUint32(at,n,true);
   for (const [at, n] of [[20,1],[22,1],[32,2],[34,16]]) view.setUint16(at,n,true);
   const silent = URL.createObjectURL(new Blob([pcm], {type:'audio/wav'}));
-  audio.src = silent;
-  const unlock = audio
-    .play()
-    .then(() => {
-      audio.pause();
-      audio.currentTime = 0;
-    })
-    .catch(() => {});
-  try {
-    await command('display');
-    await unlock;
-    audio.muted = false;
-    display = true;
-    stopSong();
-    // Replace the browser's idle timer so the first command uses TV cadence.
-    if (!flags.host) await pollLoop();
-    else await poll();
-  } finally {
+  element.src = silent;
+  element.play().catch(() => {}).finally(() => {
+    if (element.src === silent) {
+      element.pause();
+      element.removeAttribute('src');
+      element.load();
+    }
     URL.revokeObjectURL(silent);
-    audio.muted = false;
+  });
+}
+click('endTV', async () => {
+  if (!display) return;
+  // Send with the old client, but release the local player immediately even
+  // if the network is down or the request never finishes.
+  const leaving = command('leave');
+  setDisplay(false);
+  data.tv = null;
+  data.display = false;
+  const session = pollSession;
+  try {
+    await leaving;
+  } finally {
+    if (session === pollSession) await pollLoop();
   }
 });
-click('endTV', async () => {
-  await command('leave');
-  display = false;
-  stopSong();
-  await poll();
-});
-async function receive({ op, id, value }) {
+async function receive({ op, id, value, playback, screen }) {
+  if (screen !== pollSession.screen) return;
+  // A preceding command in this very batch may have started another song.
+  const loading = pollSession.loading?.playback === loadNo && pollSession.loading;
+  if (op !== 'play' && op !== 'volume') {
+    if (id !== (loading?.id || song?.id || '') ||
+        playback !== (loading || song ? loadNo : null) || (loading && op !== 'stop')) return;
+  }
   switch (op) {
     case 'play':
+      // The controller may still be showing the previous TV poll. A
+      // deliberate repeat from the queue goes through advance instead.
+      if (song?.id === id && !audio.ended) return;
       return playSong(id);
     case 'toggle':
+      if (song && value !== audio.paused) return;
       return toggle();
     case 'skip':
       return advance();
     case 'stop':
+      if (!id) return;
+      if (loading) loading.controller.abort();
       return stopSong();
     case 'seek':
-      return seek(+value * (song?.duration || 0));
+      if (song) return seek(+value * song.duration);
+      return;
     case 'volume':
       return setVolume(+value);
     case 'vocal':
-      if (id === song?.id) setVocal(value);
+      if (song) setVocal(value);
       return;
     case 'offset':
-      return changeOffset(...value);
+      if (song) return changeOffset(...value);
+      return;
     case 'backdrop':
-      return backdrop();
+      if (song) return backdrop();
   }
 }
 audio.onpause = audio.onplay = updatePlay;
 audio.onended = guard(async () => {
+  if (!song) return;
   if (data.tv && !display) {
     stopSong();
     return;
@@ -1833,6 +2019,7 @@ window.addEventListener('pagehide', () => {
 });
 window.addEventListener('keydown', (e) => {
   const k = e.key;
+  if (e.defaultPrevented || e.isComposing) return;
   if (window.NaBisGuide?.active()) return;
   if (document.body.classList.contains('encoreOpen')) return;
   if (!$('shade').hidden) {
@@ -1856,7 +2043,6 @@ window.addEventListener('keydown', (e) => {
   }
   if (window.NaBisSidebar?.key(e)) return;
   if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range') return;
-  if (e.target === $('vocal') && k.startsWith('Arrow')) return;
   if (active()) showHUD();
   if (
     display &&
@@ -1873,6 +2059,9 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (!active() && (!song || e.target.tagName === 'BUTTON')) return;
+  // Preserve native button activation and range steps, including on TV.
+  if ((k === ' ' || k.startsWith('Arrow')) &&
+      e.target.closest?.('button,input,select,textarea,summary,a[href],[contenteditable]')) return;
   if (k === ' ' || k === 'MediaPlayPause' || (k === 'Enter' && e.target === player)) {
     e.preventDefault();
     toggle();
@@ -1911,10 +2100,12 @@ async function init() {
   }
   pollLoop();
 }
-let pollTimer;
+let pollTimer, pollRun = 0;
 async function pollLoop() {
-  const waited = await poll(true);
+  const run = ++pollRun;
   if (pollTimer) clearTimeout(pollTimer);
+  const waited = await poll(true);
+  if (run !== pollRun) return;
   pollTimer = setTimeout(
     pollLoop,
     preparation ? 390 : display ? (waited ? 0 : 420) : data.tv ? 780 : data.jobs.some((x) => x.state === 'working') ? 1000 : 1850,
@@ -1922,7 +2113,8 @@ async function pollLoop() {
 }
 // Bind the static controls once, including all cloned desktop captions.
 // Dynamic rows are translated by their renderers.
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  if (i18n.ready) await i18n.ready;
   i18n.bind(document.body);
   if (!window.NaBisDesk) changeSearchTitle();
   i18n.onChange(() => {
