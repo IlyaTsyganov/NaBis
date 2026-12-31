@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 
 import lyrics
+from song_languages import HAN, HANGUL, KANA
 
 
 # Shared across jobs so a slow remote service cannot spawn unlimited threads.
@@ -123,6 +124,8 @@ class _Version:
     anchors: dict
     starts: list
     score: float
+    agreement_key: str
+    word_bonus: float
 
 
 def _strip_placeholder_times(text):
@@ -145,6 +148,15 @@ def _strip_placeholder_times(text):
     if len(unique) * 2 < len(starts) or unique[-1] <= 1 or counter:
         return "\n".join(bodies)
     return text
+
+
+def _agreement_key(lines):
+    """Match complete texts across line breaks and CJK segmentation styles."""
+    body = _key(" ".join(lines))
+    separator = "" if HAN.search(body) or KANA.search(body) or HANGUL.search(body) else " "
+    parts = ("".join(c for c in word if c.isalnum() or unicodedata.category(c).startswith("M"))
+             for word in body.split())
+    return separator.join(filter(None, parts))
 
 
 def _version(candidate, duration, require_times):
@@ -180,6 +192,7 @@ def _version(candidate, duration, require_times):
     starts = [row[0] for row in rows]
     anchors = {key: t for key, t in zip(keys, starts) if len(key) >= 2 and frequencies[key] == 1}
     phrases = Counter(zip(tokens, tokens[1:], tokens[2:]))
+    word_bonus = 0
     score = 16 if candidate.verified else 0
     if offset is not None:
         score += max(0, 22 - offset * 4)
@@ -187,7 +200,8 @@ def _version(candidate, duration, require_times):
         score += 5
     score += min(12, len(lines) / 3)
     if rows:
-        score += 60 + 22 * sum(bool(row[3]) for row in rows) / len(rows)
+        score += 60
+        word_bonus = 22 * sum(bool(row[3]) for row in rows) / len(rows)
         score += 12 * starts[-1] / duration
         if duration >= 60 and starts[-1] < duration * .45:
             score -= 38
@@ -196,7 +210,7 @@ def _version(candidate, duration, require_times):
             gaps = np.diff(starts)
             if np.mean(np.abs(gaps - 1) < .005) > .85 or np.median(gaps) < .35:
                 score -= 65
-    return _Version(candidate, tokens, phrases, anchors, starts, score)
+    return _Version(candidate, tokens, phrases, anchors, starts, score, _agreement_key(lines), word_bonus)
 
 
 def _agreement(a, b):
@@ -237,13 +251,19 @@ def _voice_score(starts, active):
 
 
 def _misplaced(starts, active):
-    """Check for a different intro/edit before trusting a rediscovered timeline."""
+    """Reject a timeline when many phrases begin entirely within vocal rests."""
     if active is None or len(starts) < 8:
         return False
     # A soft consonant or a breath isn't a sufficient reason to reject a line.
     frames = (round(t * 50) for t in starts)
     silent = sum(np.count_nonzero(active[max(0, i-3):i+25]) < 3 for i in frames)
     return silent >= 3 and 4 * silent >= len(starts)
+
+
+def cached_timing_fits(lines, samples):
+    """Check previously selected marks only when preparing another song."""
+    starts = [row[0][1] for row in lines if row]
+    return not _misplaced(starts, _activity(samples))
 
 
 def select(candidates, duration, *, require_times=False, samples=None, details=None,
@@ -253,6 +273,8 @@ def select(candidates, duration, *, require_times=False, samples=None, details=N
     seen = set()
     for candidate in candidates:
         try:
+            # A fingerprint may identify another cut. Only this extra identity
+            # check is specific to rediscovery. Both paths use the same ranking.
             if by_sound and (not candidate.verified or candidate.length is None
                              or abs(candidate.length - duration) > 4.5):
                 continue
@@ -267,21 +289,30 @@ def select(candidates, duration, *, require_times=False, samples=None, details=N
             versions.append(v)
     if not versions:
         return "", ""
-    active = _activity(samples) if by_sound or len(versions) > 1 else None
-    unreliable = set()
-    if by_sound:
-        # A match identifies the recording, not the edition of its lyrics.
-        # Count catalogues, never multiple uploads within the same catalogue.
-        support = {}
-        for v in versions:
-            support.setdefault(v.tokens, set()).add(v.candidate.source)
-        for v in versions:
-            if len(v.tokens) >= 12 and len(support[v.tokens]) >= 2:
-                v.score += 26  # Outweigh the 22-point word timing bonus.
-            if not require_times and _misplaced(v.starts, active):
-                unreliable.add(v.candidate)
-                v.score -= 30
-    longest = max(len(v.tokens) for v in versions)
+    active = None if require_times else _activity(samples)
+    unreliable = {v.candidate for v in versions if _misplaced(v.starts, active)}
+    # An unverified timed hint must never become trusted plain text.
+    versions = [v for v in versions if v.candidate.verified or v.candidate not in unreliable]
+    if not versions:
+        return "", ""
+
+    support, counts = {}, {}
+    for v in versions:
+        # Count independent catalogues, not the number of uploads. Identical
+        # lyrics split differently must also get the same completeness score.
+        key = v.agreement_key
+        counts[key] = max(counts.get(key, 0), len(v.tokens))
+        if v.candidate.verified:
+            support.setdefault(key, set()).add(v.candidate.source)
+    longest = max(counts.values())
+    for v in versions:
+        if v.candidate in unreliable:
+            # A discarded clock cannot earn points for fine granularity
+            # or for matching another catalogue with the same bad clock.
+            v.anchors.clear()
+            v.score -= 30
+        else:
+            v.score += v.word_bonus
     for v in versions:
         # Only one vote per source. Mirrored copies of a timeline never
         # accumulate votes, even if other providers attach different tags.
@@ -298,9 +329,18 @@ def select(candidates, duration, *, require_times=False, samples=None, details=N
             votes[source] = max(votes.get(source, -math.inf), _agreement(v, other))
         v.score += sum(sorted(votes.values(), reverse=True)[:3])
         v.score += _voice_score(v.starts, active)
-        if longest >= 25 and len(v.tokens) < longest * .4:
+        if longest >= 25 and counts[v.agreement_key] < longest * .4:
             v.score -= 76
     winner = max(versions, key=lambda v: v.score)
+    # Agreement already contributes to the regular ranking. Only break a
+    # disputed result with a stronger vote when the vocal cannot corroborate
+    # the leading clock. This preserves good word marks over mirrored edits.
+    if active is None or len(winner.starts) < 8 or winner.candidate in unreliable:
+        for v in versions:
+            if (v.candidate.verified and (counts[v.agreement_key] >= 12 or len(v.agreement_key) >= 48)
+                    and len(support[v.agreement_key]) >= 2):
+                v.score += 26  # Outweigh the 22-point word timing bonus.
+        winner = max(versions, key=lambda v: v.score)
     if details is not None:
         details["verified"] = winner.candidate.verified
     text = winner.candidate.text

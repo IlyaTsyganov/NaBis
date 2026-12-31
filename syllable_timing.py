@@ -447,7 +447,13 @@ def _recover_sparse(lines, words, samples, logits):
     joined = set()
     if logits is not None:
         for i, onset in pickups.items():
-            first, second = _peaks(words[i:i+2], logits, spelling=True)
+            pair = words[i:i+2]
+            # If the whole estimate precedes the detected attack, its old
+            # search window can cut off the very phones needed to confirm it.
+            # Probe the voiced interval without committing a move yet.
+            if onset >= pair[0][2]:
+                pair = [(pair[0][0], onset, pair[1][1]), pair[1]]
+            first, second = _peaks(pair, logits, spelling=True)
             if not first or first[0][0] != 0 or first[0][2] <= .5 or abs(first[0][1]-onset) > .24:
                 continue
             boundary = words[i+1][1]
@@ -458,7 +464,7 @@ def _recover_sparse(lines, words, samples, logits):
                     boundary = t
             elif len(first) < 2 or first[1][2] <= .5 or first[1][1]-first[0][1] > .24:
                 continue
-            if not .14 <= boundary-onset <= .85:
+            if not .14 <= boundary-onset <= .85 or first[0][1] >= boundary:
                 continue
             fixes[i] = [flat[i][0], onset, boundary]
             fixes[i+1] = [flat[i+1][0], boundary, flat[i+1][2]]

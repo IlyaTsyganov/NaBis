@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 test "$(uname -sm)" = "Darwin arm64"
 version="$(cat VERSION)"
-build=176
+build=177
 mode="${1:---dmg}"
 case "$mode" in
   --app|--dmg|--bootstrap|--offline-app) ;;

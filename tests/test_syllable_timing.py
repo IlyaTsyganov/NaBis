@@ -215,6 +215,23 @@ class SparseAlignment(unittest.TestCase):
             self.assertEqual(st.align(fixed, samples, "it", recover=True)[0], fixed)
             self.assertEqual(before, rows)
 
+    def test_pickup_far_beyond_estimate_must_still_match_phones(self):
+        rows = [[["tea", .2, 1.1]], [["cup", 3.48, 4.1]]]
+        words = [w for row in rows for w in row]
+        samples = np.zeros(72000, dtype="f")
+        samples[49280:65600] = .3*np.sin(np.arange(16320)*2*np.pi*210/16000)
+        logits = np.zeros((225, len(st.ALPHABET)), dtype="f")
+        logits[:, 0] = 9
+        logits[157, st.ALPHABET.index("t")] = 15
+        self.assertEqual(st._recover_sparse(rows, words, samples, logits), rows)
+        # Second phone falls outside the window centred on the incorrect mark.
+        logits[164, st.ALPHABET.index("e")] = 15
+        fixed = st._recover_sparse(rows, words, samples, logits)
+        self.assertEqual(len(fixed), 1)
+        self.assertAlmostEqual(fixed[0][0][1], 3.08, delta=.03)
+        self.assertEqual(fixed[0][0][2], 3.48)
+        self.assertEqual(fixed[0][1], rows[1][0])
+
     def test_lone_word_in_rest_requires_phone_and_voice_confirmation(self):
         rows = [[["tea", .2, 1.1]], [["cup", 1.65, 2.5]]]
         words = [w for row in rows for w in row]

@@ -178,7 +178,7 @@ class Preparation(unittest.TestCase):
         self.assertTrue(self.prepare(unknown=True)["lyrics_recognized"])
         self.catalogue.assert_called_once()
 
-    def test_consensus_and_silent_cues_only_affect_rediscovery(self):
+    def test_matching_rules_on_primary_and_rediscovery(self):
         def timed(offset):
             return "\n".join(f"[00:{t+offset:02}.00]part {t}" for t in range(1, 32, 3))
         voice = np.zeros(36*16000, "f")
@@ -186,8 +186,8 @@ class Preparation(unittest.TestCase):
             voice[t*16000:t*16000+12000] = .2
         texts = [sources.Candidate(name, timed(1), 36) for name in ("a","b")]
         texts += [sources.Candidate("c", timed(1).replace("part", "different"), 36)]
-        self.assertEqual(sources.select(texts, 36, samples=voice)[0], timed(1))
-        text = sources.select(texts, 36, samples=voice, by_sound=True)[0]
+        text, source = sources.select(texts, 36, samples=voice)
+        self.assertEqual((text, source), sources.select(texts, 36, samples=voice, by_sound=True))
         self.assertNotIn("[", text)
         self.assertEqual(text.splitlines(), [f"part {t}" for t in range(1,32,3)])
         good = [sources.Candidate("aligned", timed(0), 36)]

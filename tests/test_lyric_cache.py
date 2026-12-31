@@ -102,6 +102,20 @@ class LocalLyrics(unittest.TestCase):
         self.assertFalse(own.get("lyrics_recognized"))
         self.assertEqual(self.cache.find(self.sig, 42)["lines"], SONG["lines"])
 
+    def test_silent_cached_timeline_realigns_and_prefers_fresh_catalogues(self):
+        voice = np.zeros(42*16000, "f")
+        for i in range(1, 39, 3):
+            voice[i*16000:i*16000+12000] = .1
+        self.source = voice
+        cache = Mock(spec=LyricCache)
+        self.cache = cache
+        stale = [[["old", t, t+.5]] for t in range(2, 40, 3)]
+        cache.find.return_value = dict(SONG, lines=stale, notes=[])
+        self.assertEqual(self.prepare()["lyrics_source"], "LRCLIB")
+        self.assertEqual(self.prepare(online=True, candidates=[
+            lyric_sources.Candidate("New", "new", 42)])["lyrics_source"], "New")
+        self.assertEqual(cache.remember.call_count, 2)
+
     def test_no_text_warns_only_for_transcription_and_never_caches_it(self):
         result = self.prepare(online=True)
         self.assertTrue(result["lyrics_recognized"])

@@ -16,6 +16,7 @@ import lyric_providers as providers
 import lyric_sources as sources
 import lyrics
 import prepare
+import song_languages
 from lyric_sources import Candidate
 
 
@@ -210,6 +211,98 @@ class Selection(unittest.TestCase):
         text, label = sources.select([other, one, base], 100)
         self.assertEqual(text, TIMED.replace("тра", "три"))
         self.assertIn("сверка вариантов", label)
+
+    @staticmethod
+    def _vocal_fixture():
+        voice = np.zeros(36*16000, "f")
+        for t in range(1, 32, 3):
+            voice[t*16000:t*16000+12000] = .2
+        return voice
+
+    def test_all_catalogues_discard_a_lone_shifted_timeline_but_keep_repeats(self):
+        voice = self._vocal_fixture()
+        phrases = {
+            "ru": "первое окно", "en": "a small test", "uk": "тихі води", "es": "uno más",
+            "pt": "pão e água", "de": "weiße Tür", "fr": "une école", "it": "una città",
+            "pl": "środek łodzi", "ja": "おはよう", "ko": "좋아요", "zh": "不问",
+            "tr": "küçük bir ev", "nl": "één huis", "sv": "blå dörr", "fi": "hyvää yötä",
+            "ar": "صوت", "hi": "चाँद", "el": "ένα σπίτι", "he": "שני חלונות",
+            "id": "pintu biru", "vi": "cửa sổ", "cs": "malé město", "ro": "ușă albă",
+            "hu": "zöld erdő", "da": "rød dør", "no": "små hus",
+        }
+        self.assertEqual(set(phrases), song_languages.LANGUAGES)
+        for source in ("LRCLIB", "lrc.red", "YouTube Music", "Unison", "KuGou", "LyricsPlus"):
+            for lang, phrase in phrases.items():
+                with self.subTest(source=source, lang=lang):
+                    raw = "\n".join(f"[00:{t+1:02}.00]<00:{t+1:02}.00>{phrase}<00:{t+1:02}.80>"
+                                    for t in range(1, 32, 3))
+                    versions = [Candidate(source, raw, 36)]
+                    for by_sound in (False, True):
+                        selected = sources.select(versions, 36, samples=voice, by_sound=by_sound)
+                        self.assertEqual(selected, ("\n".join([phrase] * 11), source))
+                    for opts in (dict(samples=None), dict(samples=voice, require_times=True),
+                                 dict(samples=np.zeros_like(voice))):
+                        self.assertEqual(sources.select(versions, 36, **opts), (raw, source))
+
+    def test_verified_text_consensus_beats_shifted_word_marks(self):
+        voice = self._vocal_fixture()
+        ticks = range(2, 33, 3)
+        def lines(body):
+            return "\n".join(f"[00:{t:02}.00]{body(t)}" for t in ticks)
+        conflicting = Candidate("fine", lines(lambda t: f"<00:{t:02}.00>other {t}"), 36)
+        same = Candidate("one", lines(lambda t: f"little light {t}"), 38)
+        # Several uploads cannot outweigh the closer duration on their own.
+        duplicates = [Candidate("one", same.text.replace(".00]", f".{i}0]"), 38) for i in range(3)]
+        self.assertEqual(sources.select([*duplicates, conflicting], 36, samples=voice)[1], "fine")
+        two = Candidate("two", lines(lambda t: f"Little light {t}!"), 38)
+        for pool in ([same, two, conflicting], [conflicting, two, same]):
+            text, source = sources.select(pool, 36, samples=voice)
+            self.assertIn(source, ("one","two"))
+            self.assertNotIn("<", text)
+            self.assertEqual(text.casefold().count("light"), 11)
+
+    def test_discarded_word_timing_cannot_break_a_tie_between_two_catalogue_pairs(self):
+        def version(source, body, length, offset, marked=False):
+            lines = []
+            for t in range(2, 33, 3):
+                tag = f"00:{t + offset:05.2f}"
+                mark = f"<{tag}>" if marked else ""
+                lines.append(f"[{tag}]{mark}{body} {t}")
+            return Candidate(source, "\n".join(lines), length)
+
+        first = version("a", "small rooms", 36, 0)
+        second = version("b", "small rooms", 36, .12)
+        detailed = version("c", "large rooms", 38, 0, True)
+        mirror = version("d", "large rooms", 38, .08)
+        for pool in ([first, second, detailed], [first, second, detailed, mirror],
+                     [mirror, detailed, second, first]):
+            for by_sound in (False, True):
+                text, source = sources.select(pool, 36, samples=self._vocal_fixture(), by_sound=by_sound)
+                self.assertIn(source, ("a", "b"))
+                self.assertEqual(text.count("small rooms"), 11)
+                self.assertNotIn("[", text)
+
+    def test_consensus_compares_unspaced_scripts_without_changing_display_text(self):
+        compact = "星光散落在山谷里"
+        first = Candidate("one", "\n".join([compact]*8), 36)
+        second = Candidate("two", "\n".join([" ".join(compact)]*8), 36)
+        self.assertEqual(sources._version(first,36,False).agreement_key,
+                         sources._version(second,36,False).agreement_key)
+        self.assertEqual(sources.select([first,second],36)[0],first.text)
+
+    def test_unverified_shifted_marks_do_not_turn_into_trusted_plain_text(self):
+        raw = "\n".join(f"[00:{t:02}]word {t}" for t in range(2,33,3))
+        self.assertEqual(sources.select([Candidate("unknown", raw, 36, False)], 36,
+                                        samples=self._vocal_fixture()), ("",""))
+
+    def test_voice_confirmed_word_marks_survive_competing_transcriptions(self):
+        def version(source,marked):
+            body = "\n".join(f"[00:{t:02}]" + (f"<00:{t:02}>one word {t}" if marked else f"two words {t}")
+                             for t in range(1,32,3))
+            return Candidate(source,body,36)
+        good = version("marked", True)
+        pool = [version("copy",False), version("other",False), good]
+        self.assertEqual(sources.select(pool,36,samples=self._vocal_fixture()), (good.text,good.source))
 
     def test_ready_instrumental_needs_timestamps(self):
         versions = [Candidate("trusted", PRIMARY, 100), Candidate("other", TIMED, 120),

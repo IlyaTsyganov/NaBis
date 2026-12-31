@@ -467,12 +467,21 @@ def prepare(work, dest, item, files, options, report):
                 and not ready and vocal_ref is not None):
             signature = lyric_cache.Signature.from_vocal(samples)
             cached = cache.find(signature, duration)
+            if cached and not lyric_sources.cached_timing_fits(cached["lines"], samples):
+                # Old versions could remember a different edit's timestamps.
+                # Keep the verified words available offline if no catalogue wins.
+                text = "\n".join(" ".join(w[0] for w in row) for row in cached["lines"])
+                origin = cached["lyrics_source"]
+                cached = None
+                details["verified"] = True
         if words_task and not cached:
             report(65, "Сравниваю варианты текста и метки времени")
-            text, origin = lyric_sources.select(
+            selected, source = lyric_sources.select(
                 words_task.result(), duration, require_times=ready,
                 samples=samples if vocal_ref is not None else None, details=details,
             )
+            if selected:
+                text, origin = selected, source
         recognizer = options.get("_recognizer")
         if (online and not cached and not files.get("lyrics") and not text
                 and isinstance(recognizer, SongRecognizer)):
