@@ -2,7 +2,9 @@
 
 При работе над NaBis Sidebar соблюдай [порядок обновления гида и проверки связанных функций](SIDEBAR.md#как-обновлять-и-согласовывать-гид). До внедрения каждого изменения гида покажи владельцу новые шаги с текстами и подсветкой и получи его одобрение.
 
-Рабочая ветка [feature/macos-pre-release](https://github.com/IlyaTsyganov/NaBis/tree/feature/macos-pre-release). Основа — `a763db5` из `feature/youtube-music-covers`.
+Текущая ветка [investigation/vocal-sync-180](https://github.com/IlyaTsyganov/NaBis/tree/investigation/vocal-sync-180). **Сначала прочитай [аудит заливки и вокала](VOCAL_SYNC_AUDIT.md).** В нём разобраны разные версии Chop Suey!, прошлые изменения и план проверки. Следующие записи исторические. Статусы менялись после повторных прослушиваний.
+
+Ранняя ветка [feature/macos-pre-release](https://github.com/IlyaTsyganov/NaBis/tree/feature/macos-pre-release). Основа — `a763db5` из `feature/youtube-music-covers`.
 
 ## Послоговая заливка текста латиницей
 
