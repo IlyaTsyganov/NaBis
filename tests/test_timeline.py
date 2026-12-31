@@ -217,6 +217,50 @@ class Timeline(unittest.TestCase):
         self.assertEqual([w for r in rows for w in r], words)
         self.assertTrue(all(r[-1][2]-r[0][1] > .85 for r in rows))
 
+    @staticmethod
+    def repeated_phrase():
+        # Six takes on the same clock, wrapped across arbitrary line breaks.
+        # The quiet first entrance has no CTC peaks. The next one is squeezed.
+        cycle, count = 80, 6
+        tokens = ["ветер", "дует", "тихо"]
+        scores = np.zeros((600, len(wt.ALPHABET)), dtype="f")
+        samples = np.zeros(len(scores)*wt.HOP, dtype="f")
+        seed = np.random.default_rng(42).standard_normal(cycle*wt.HOP).astype("f")*.1
+        starts = [31, 70, 95, 174, 185, 196, 210, 230, 253, 290, 310, 333,
+                  370, 390, 413, 450, 470, 493, 530]
+        for i in range(count):
+            a = 50+i*cycle
+            samples[a*wt.HOP:(a+cycle)*wt.HOP] = seed*(.3 if i == 0 else .7)
+            if not i:
+                continue
+            for word, offset in zip(tokens, (0, 20, 43)):
+                scores[a+offset+1, 4] = 9
+                for j, char in enumerate(word):
+                    scores[a+offset+3+j*3, wt.ALPHABET.index(char)] = 9
+        words = [[tokens[i%3], a/50, b/50] for i, (a, b) in enumerate(zip(starts, starts[1:]))]
+        words[6][0] = "Ветер,"
+        return [words[:4], words[4:11], words[11:]], samples, scores
+
+    def test_repeated_phrase_can_cross_rows_and_start_under_a_held_note(self):
+        rows, samples, scores = self.repeated_phrase()
+        result = wt.sync_phrases(rows, samples, scores)
+        words = [word for row in result for word in row]
+        self.assertEqual([word[0] for word in words], [w[0] for row in rows for w in row])
+        self.assertEqual([word[1] for word in words[::3]], [1., 2.6, 4.2, 5.8, 7.4, 9.])
+        self.assertEqual([word[1] for word in words[:6]], [1., 1.4, 1.86, 2.6, 3., 3.46])
+        self.assertTrue(all(left[2] == right[1] for left, right in zip(words, words[1:])))
+        self.assertEqual(wt.sync_phrases(result, samples, scores), result)
+        self.assertEqual(rows[0][0][1], .62)
+
+    def test_identical_text_and_a_beat_are_insufficient_without_voice_matches(self):
+        rows, samples, scores = self.repeated_phrase()
+        self.assertEqual(wt.sync_phrases(rows, samples, scores*0), rows)
+        # The remaining five takes still align. Never invent one in a rest
+        # or on another voice that doesn't match the repeated recording.
+        for replacement in (0, np.random.default_rng(23).standard_normal(80*wt.HOP)*.2):
+            samples[50*wt.HOP:130*wt.HOP] = replacement
+            self.assertEqual(wt.sync_phrases(rows, samples, scores)[0][0][1], .62)
+
     def test_two_omitted_repeats_need_matching_vocals_on_adjacent_lines(self):
         s = 16000
         voice = np.zeros(32*s, dtype='f')

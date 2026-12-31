@@ -12,7 +12,8 @@ root = Path(__file__).resolve().parents[1]
 base = Path(sys.base_prefix)
 site = Path(sys.prefix) / "Lib/site-packages"
 version = f"{sys.version_info.major}{sys.version_info.minor}"
-output = root / "dist/NaBis-1.6.0-Windows-x64.zip"
+app_version = (root / "VERSION").read_text(encoding="ascii").strip()
+output = root / f"dist/NaBis-{app_version}-Windows-x64.zip"
 
 
 def build(dst):
@@ -20,7 +21,7 @@ def build(dst):
     app = dst / "app"
     app.mkdir(parents=True)
     runtime.mkdir()
-    for path in (root / "tools/smoke.py", *root.glob("*.py")):
+    for path in (root / "tools/smoke.py", root / "VERSION", *root.glob("*.py")):
         shutil.copy2(path, app)
     shutil.copytree(root / "web", app / "web", ignore=shutil.ignore_patterns("demo.mp3"))
     shutil.copy2(root / "README.md", dst)

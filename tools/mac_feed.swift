@@ -5,11 +5,13 @@ import Network
 enum SidebarFeed {
     enum Failure: Error { case invalid, noSpace, badSignature }
     typealias Update = (version: String, dmg: URL)
+    typealias Progress = @Sendable (String, Int) -> Void
     private static let prefix = "NaBis-"
     private static let suffix = "-macOS-arm64.dmg"
 
     private struct Release: Decodable {
         let draft, prerelease: Bool
+        let tag_name: String?
         let assets: [Asset]
     }
 
@@ -18,7 +20,7 @@ enum SidebarFeed {
         let size: Int
         let state, digest: String?
 
-        func url(in repository: String) -> URL? {
+        func url(in repository: String, tag: String) -> URL? {
             let prefix = "/\(repository)/releases/download/"
             guard state == nil || state == "uploaded",
                   let url = URL(string: browser_download_url), trustedHTTPS(url),
@@ -26,9 +28,7 @@ enum SidebarFeed {
                   let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   parts.percentEncodedPath.hasPrefix(prefix) else { return nil }
             let path = parts.percentEncodedPath.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
-            guard path.count == 2, path[1] == name, let tag = String(path[0]).removingPercentEncoding,
-                  !tag.contains("\\"), tag.split(separator: "/", omittingEmptySubsequences: false)
-                    .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+            guard path.count == 2, path[1] == name, path[0] == tag else { return nil }
             return url
         }
     }
@@ -53,11 +53,14 @@ enum SidebarFeed {
         for release in try JSONDecoder().decode([Release].self, from: data) where !release.draft && !release.prerelease {
             for image in release.assets where image.name.hasPrefix(prefix) && image.name.hasSuffix(suffix) {
                 let text = String(image.name.dropFirst(prefix.count).dropLast(suffix.count))
+                // Public numbering restarted at 1.0.0. Earlier tags use an unrelated sequence.
+                let tag = "nabis-v" + text
                 guard let order = version(text), (best?.order ?? current).lexicographicallyPrecedes(order),
+                      release.tag_name == tag,
                       image.size > 0, image.size <= 2 * 1024 * 1024 * 1024,
-                      let url = image.url(in: repository),
+                      let url = image.url(in: repository, tag: tag),
                       let signature = release.assets.first(where: { $0.name == image.name + ".sig" }),
-                      signature.size == 64, let sigURL = signature.url(in: repository),
+                      signature.size == 64, let sigURL = signature.url(in: repository, tag: tag),
                       sigURL.absoluteString == url.absoluteString + ".sig" else { continue }
                 best = Candidate(version: text, order: order, image: image, signature: signature, url: url, signatureURL: sigURL)
             }
@@ -84,15 +87,16 @@ enum SidebarFeed {
     }
 
     static func fetch(current: String, repository: String, publicKey: Data, into folder: URL,
-                      excluding rejected: String?) async throws -> Update? {
+                      excluding rejected: String?, progress: Progress? = nil) async throws -> Update? {
         guard !Task.isCancelled, await reachable() else { return nil }
         return try await resolve(current: current, repository: repository, publicKey: publicKey,
-                                 into: folder, excluding: rejected, configuration: .ephemeral)
+                                 into: folder, excluding: rejected, configuration: .ephemeral, progress: progress)
     }
 
     // The test harness substitutes a local URLProtocol for all three requests.
     static func resolve(current: String, repository: String, publicKey: Data, into folder: URL,
-                        excluding rejected: String?, configuration: URLSessionConfiguration) async throws -> Update? {
+                        excluding rejected: String?, configuration: URLSessionConfiguration,
+                        progress: Progress? = nil) async throws -> Update? {
         let components = repository.split(separator: "/", omittingEmptySubsequences: false)
         guard components.count == 2, components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               repository.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
@@ -121,7 +125,10 @@ enum SidebarFeed {
         try Data().write(to: partial, options: .withoutOverwriting)
         defer { try? FileManager.default.removeItem(at: partial) }
         let output = try FileHandle(forWritingTo: partial)
-        let (_, digest) = try await Transfer(url: candidate.url, asset: image, file: output).run(configuration)
+        progress?(candidate.version, 0)
+        let (_, digest) = try await Transfer(url: candidate.url, asset: image, file: output) { percent in
+            progress?(candidate.version, percent)
+        }.run(configuration)
         try output.synchronize()
         try output.close()
         try Task.checkCancellation()
@@ -147,6 +154,7 @@ enum SidebarFeed {
         private let url: URL
         private let asset: Asset?
         private let file: FileHandle?
+        private let progress: (@Sendable (Int) -> Void)?
         private var size = 0, hops = 0
         private var received = false
         private var bytes = Data()
@@ -154,10 +162,12 @@ enum SidebarFeed {
         private var limit: Int { asset?.size ?? 8 * 1024 * 1024 }
         private let result = AsyncThrowingStream<(Data, String), Error>.makeStream()
 
-        init(url: URL, asset: Asset? = nil, file: FileHandle? = nil) {
+        init(url: URL, asset: Asset? = nil, file: FileHandle? = nil,
+             progress: (@Sendable (Int) -> Void)? = nil) {
             self.url = url
             self.asset = asset
             self.file = file
+            self.progress = progress
         }
 
         func run(_ configuration: URLSessionConfiguration) async throws -> (Data, String) {
@@ -166,15 +176,14 @@ enum SidebarFeed {
             configuration.httpCookieStorage = nil
             configuration.urlCredentialStorage = nil
             configuration.waitsForConnectivity = false
-            configuration.timeoutIntervalForRequest = file == nil ? 7 : 30
-            configuration.timeoutIntervalForResource = file == nil ? 12 : 3600
+            configuration.timeoutIntervalForRequest = file == nil ? 3 : 20
+            configuration.timeoutIntervalForResource = file == nil ? 4 : 3600
             let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
             defer { session.invalidateAndCancel() }
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
             request.setValue("NaBis-macOS", forHTTPHeaderField: "User-Agent")
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             let task = session.dataTask(with: request)
-            task.priority = URLSessionTask.lowPriority
             task.resume()
             for try await value in result.stream { return value }
             throw CancellationError()
@@ -207,8 +216,12 @@ enum SidebarFeed {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             do {
                 guard received, data.count <= limit - size else { throw Failure.invalid }
+                let previous = size
                 size += data.count
-                if let file { try file.write(contentsOf: data) } else { bytes.append(data) }
+                if let file {
+                    try file.write(contentsOf: data)
+                    if previous * 100 / limit != size * 100 / limit { progress?(size * 100 / limit) }
+                } else { bytes.append(data) }
                 hasher.update(data: data)
             } catch {
                 result.continuation.finish(throwing: error)

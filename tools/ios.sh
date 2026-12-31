@@ -1,18 +1,19 @@
 #!/bin/bash
 set -euo pipefail
 tmp="$RUNNER_TEMP/nabis"
+version="$(cat VERSION)"
 mkdir -p "$tmp/Payload" dist
 xcodebuild -version
 build() {
   xcodebuild -project ios/NaBis.xcodeproj -target NaBis -configuration Release -sdk "$1" -quiet \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-    CONFIGURATION_BUILD_DIR="$tmp/$2" build
+    MARKETING_VERSION="$version" CONFIGURATION_BUILD_DIR="$tmp/$2" build
   plutil -lint "$tmp/$2/NaBis.app/Info.plist"
   test -s "$tmp/$2/NaBis.app/demo.mp3"
   test -s "$tmp/$2/NaBis.app/demo.lrc"
 }
 build iphoneos phone
-ipa="$PWD/dist/NaBis-1.6.0-iPhone-15-Pro-Max-unsigned.ipa"
+ipa="$PWD/dist/NaBis-$version-iPhone-15-Pro-Max-unsigned.ipa"
 ditto "$tmp/phone/NaBis.app" "$tmp/Payload/NaBis.app"
 ditto -c -k --keepParent "$tmp/Payload" "$ipa"
 unzip -tq "$ipa"

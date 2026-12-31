@@ -7,6 +7,7 @@ private final class Stub: URLProtocol, @unchecked Sendable {
     static let lock = NSLock()
     static var replies = [String: Data]()
     static var requests = [String]()
+    static var percentages = [Int]()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -34,7 +35,8 @@ private final class Stub: URLProtocol, @unchecked Sendable {
 @main private struct CheckFeed {
     typealias JSON = [String: Any]
     static let repo = "IlyaTsyganov/NaBis"
-    static let host = "https://github.com/" + repo + "/releases/download/mac-test/"
+    static let base = "https://github.com/" + repo + "/releases/download/"
+    static let host = base + "nabis-v1.10.0/"
     static let api = "https://api.github.com/repos/" + repo + "/releases?per_page=100"
     static let key = Curve25519.Signing.PrivateKey()
     static let image = Data(repeating: 71, count: 650031)
@@ -44,14 +46,16 @@ private final class Stub: URLProtocol, @unchecked Sendable {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
     static func release(_ number: String, draft: Bool = false, beta: Bool = false, signed: Bool = true,
-                        origin: String = host, size: Int = image.count, digest: String? = nil,
+                        tag: String? = nil, origin: String? = nil, size: Int = image.count, digest: String? = nil,
                         sigDigest: String? = nil) -> JSON {
         let name = "NaBis-\(number)-macOS-arm64.dmg"
+        let tag = tag ?? "nabis-v" + number
+        let origin = origin ?? base + tag + "/"
         var file: JSON = ["name": name, "browser_download_url": origin + name, "size": size]
         var sig: JSON = ["name": name + ".sig", "browser_download_url": origin + name + ".sig", "size": 64]
         file["digest"] = digest
         sig["digest"] = sigDigest
-        return ["draft": draft, "prerelease": beta, "tag_name": "mac-test", "assets": signed ? [file, sig] : [file]]
+        return ["draft": draft, "prerelease": beta, "tag_name": tag, "assets": signed ? [file, sig] : [file]]
     }
 
     static func main() async throws {
@@ -60,22 +64,35 @@ private final class Stub: URLProtocol, @unchecked Sendable {
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? manager.removeItem(at: folder) }
         let signature = try key.signature(for: Data("\(filename)\n\(image.count)\n\(hex(image))\n".utf8))
-        func check(_ feed: [JSON], downloads: Int, succeeds: Bool = false, fails: Bool = false,
+        func check(_ feed: [JSON], current: String = "1.9.9", expected: String = "1.10.0",
+                   downloads: Int, succeeds: Bool = false, fails: Bool = false,
                    rejected: String? = nil, sig: Data? = nil, bytes: Data? = nil) async throws {
             let body = try JSONSerialization.data(withJSONObject: feed)
+            let filename = "NaBis-\(expected)-macOS-arm64.dmg"
+            let host = base + "nabis-v" + expected + "/"
+            // Reuse the exact signature whose bytes are hashed in the digest fixture.
+            let signed = filename == Self.filename ? signature :
+                try key.signature(for: Data("\(filename)\n\(image.count)\n\(hex(image))\n".utf8))
             Stub.lock.withLock {
                 Stub.requests = []
-                Stub.replies = [api: body, host + filename + ".sig": sig ?? signature, host + filename: bytes ?? image]
+                Stub.percentages = []
+                Stub.replies = [api: body, host + filename + ".sig": sig ?? signed, host + filename: bytes ?? image]
             }
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [Stub.self]
             do {
-                let result = try await SidebarFeed.resolve(current: "1.9.9", repository: repo,
-                    publicKey: key.publicKey.rawRepresentation, into: folder, excluding: rejected, configuration: config)
+                let result = try await SidebarFeed.resolve(current: current, repository: repo,
+                    publicKey: key.publicKey.rawRepresentation, into: folder, excluding: rejected, configuration: config) {
+                    version, percent in
+                    precondition(version == expected)
+                    Stub.lock.withLock { Stub.percentages.append(percent) }
+                }
                 precondition(!fails && (result != nil) == succeeds)
                 if let result {
                     let stored = try Data(contentsOf: result.dmg)
-                    precondition(result.version == "1.10.0" && result.dmg.lastPathComponent == filename && stored == image)
+                    precondition(result.version == expected && result.dmg.lastPathComponent == filename && stored == image)
+                    let values = Stub.lock.withLock { Stub.percentages }
+                    precondition(values.first == 0 && values.last == 100 && values == Set(values).sorted())
                     try manager.removeItem(at: result.dmg)
                 }
             } catch {
@@ -86,6 +103,12 @@ private final class Stub: URLProtocol, @unchecked Sendable {
             precondition(files.isEmpty && requests.count == downloads + 1, "Leftovers or unexpected requests: \(files), \(requests)")
         }
         let latest = release("1.10.0")
+        try await check([release("1.6.0", tag: "v1.6.0"), release("1.6.0", tag: "mac-test"),
+                         release("1.0.0"), release("1.6.0", origin: base + "v1.6.0/"),
+                         release("1.6.0", tag: "nabis-v1.0.1")], current: "1.0.0", downloads: 0)
+        try await check([release("1.6.0", tag: "v1.6.0"), latest], current: "1.0.0", downloads: 2, succeeds: true)
+        try await check([release("1.6.0", tag: "v1.6.0"), release("1.0.1")],
+                        current:"1.0.0", expected:"1.0.1", downloads:2, succeeds:true)
         try await check([release("1.9.9"), release("1.9.8"), release("2.0.0", draft: true),
                          release("2.0.0", beta: true), release("2.0.0", signed: false), release("v2.0.1"),
                          release("1.10.0-beta.1"), release("02.0.0"), release("1.9.10.8"),

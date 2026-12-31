@@ -7,6 +7,7 @@ import tempfile
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
+app_version = (root / "VERSION").read_text(encoding="ascii").strip()
 sdk = Path(os.environ.get("ANDROID_HOME",root/".work"))
 tools = sdk/("build-tools/35.0.0" if (sdk/"build-tools/35.0.0").is_dir() else "build-tools/android-15")
 jar = sdk/"platforms/android-35/android.jar"
@@ -38,6 +39,7 @@ with tempfile.TemporaryDirectory() as td:
     dex.mkdir()
     run("aapt2","compile","--dir",tmp/"res","-o",tmp/"res.zip")
     run("aapt2","link","-o",tmp/"app.apk","--manifest",root/"android/AndroidManifest.xml",
+        "--version-name",app_version,
         "-I",jar,"-A",assets,"-0","mp3",tmp/"res.zip")
     run("javac","-encoding","UTF-8","--release","8","-classpath",jar,"-d",classes,*sorted((root/"android/src").glob("*.java")))
     run("java","-cp",tools/"lib/d8.jar","com.android.tools.r8.D8","--release","--min-api","26",

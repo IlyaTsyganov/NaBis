@@ -1,0 +1,27 @@
+/* The controller stays silent even when the host is on the same desk. */
+body[data-sidebar] dialog.remotePrep {
+  position:fixed;inset:var(--caption-height,0px) 0 0;margin:0;
+  width:100%;height:calc(100% - var(--caption-height,0px));max-width:none;max-height:none;
+  color:var(--ink);border:0;overflow:auto;overscroll-behavior:contain;
+  padding:max(16px,env(safe-area-inset-top)) max(18px,var(--safe-x,0px)) max(16px,env(safe-area-inset-bottom));
+  background:radial-gradient(ellipse at 2% 110%,#ff996a3b,transparent 58%),
+    radial-gradient(ellipse at 107% -4%,#a387ee35,transparent 56%),var(--paper);
+  z-index:40;
+}
+.remotePrep::backdrop {background:transparent}
+.remotePrepBody {display:flex;align-items:center;justify-content:center;text-align:center;flex-direction:column;
+  min-height:100%;gap:14px;max-width:480px;margin:auto;overflow-wrap:anywhere}
+.remotePrepBody h2,.remotePrepBody p {margin:0;max-width:100%}
+.remotePrepBody .prepTrack,.remotePrepBody [role=status] {color:var(--soft)}
+.remotePrepBody .sub {color:var(--ink)}
+.remotePrepBody .sub:hover {background:var(--tone)}
+.remotePrepBody .dismissPrep {align-self:flex-end;margin-bottom:auto}
+.remotePrepBody .cancelPrep {margin-bottom:auto;min-width:min(212px,100%)}
+.remotePrepBody .failureActions {display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
+.remotePrepBody progress {height:6px;max-width:100%;width:255px;border:0;border-radius:8px;
+  overflow:hidden;background:var(--tone);accent-color:var(--mark)}
+.remotePrepBody progress::-webkit-progress-bar {background:var(--tone)}
+.remotePrepBody progress::-webkit-progress-value {background:var(--mark)}
+@media(prefers-reduced-motion:no-preference) {
+  .remotePrepBody progress::-webkit-progress-value {transition:width .3s}
+}

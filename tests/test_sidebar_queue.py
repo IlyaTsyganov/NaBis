@@ -14,6 +14,7 @@ from unittest.mock import patch
 from starlette.datastructures import FormData, UploadFile
 
 import prepare
+import media_transfer
 import server
 from audio_engine import UserError
 from storage import Storage
@@ -68,6 +69,47 @@ class SidebarQueue(unittest.TestCase):
             server.worker()
         self.assertEqual(server.jobs.unfinished_tasks, 0)
 
+    def test_progress_retry_keeps_only_private_verified_transfer_folder(self):
+        selected = dict(demo(), key="test-id", service="yt", auto_audio=True)
+        paths = []
+
+        def fake_prepare(source, dest, item, files, options, report):
+            self.assertTrue(options["fallback"])
+            self.assertFalse(options["studio"])
+            report(6, "Получаю аудиорелиз")
+            notify = prepare.transfer_status(report, 6)
+            notify(42)
+            current = server.tasks[source.name]
+            self.assertEqual((current["progress"], current["download_percent"], current["msg"]),
+                             (6, 42, "Получаю аудиорелиз"))
+            paths.append(notify.resume_dir)
+            self.assertTrue(notify.resume_dir.is_relative_to(self.store.root))
+            if len(paths) == 1:
+                notify.resume_dir.mkdir(parents=True)
+                raise media_transfer.TransferError("TIMEOUT", "Сервис не ответил")
+            self.assertTrue(notify.resume_dir.is_dir())
+            report(9, "Проверяю минусовку")
+            self.assertNotIn("download_percent", current)
+            dest.mkdir()
+            return dict(item, id=source.name, vocal=True, video=[])
+
+        get = server.jobs.get
+        with (patch.dict(server.found, {"hit":selected}),
+              patch.object(server.jobs, "get", side_effect=lambda: get(block=False)),
+              patch.object(prepare, "prepare", side_effect=fake_prepare)):
+            for attempt in range(2):
+                job = server.process(dict(id="hit", fallback=False, studio=True))
+                with self.assertRaises(queue.Empty):
+                    server.worker()
+                state = server.tasks[job["id"]]
+                self.assertNotIn("download_percent", state)
+                if attempt == 0:
+                    self.assertEqual(state["reason"], "NETWORK_ERROR")
+                else:
+                    self.assertEqual(state["state"], "done")
+        self.assertEqual(paths[0], paths[1])
+        self.assertFalse(paths[0].exists())
+
     def test_reserved_slot_keeps_position_and_does_not_duplicate_on_completion(self):
         server.songs["ready"] = dict(demo(), id="ready")
         self.submit("first")
@@ -91,6 +133,59 @@ class SidebarQueue(unittest.TestCase):
         self.finish()
         self.assertEqual(command("next"), {"id": "pending"})
         self.assertEqual(command("next"), {"id": ""})
+
+    def test_wait_capable_screen_resumes_exact_row_after_move_and_preparation(self):
+        self.submit("first")
+        server.songs["ready"] = dict(demo(), id="ready")
+        command("add", id="ready")
+        command("display", GUEST, client="tv")
+        opts = dict(client="tv", reserve=True, waitForJob=True)
+        wait = command("next", GUEST, **opts)
+        self.assertEqual(wait["waiting"], "first")
+        self.assertFalse(wait["id"])
+        resume = dict(client="tv", id="first", resume=wait["token"], reserve=True)
+        self.assertTrue(command("next", GUEST, **resume)["stale"])
+        command("finish_next", GUEST, id="first", ticket=wait["token"], started=True)
+        self.assertEqual(server.poll({}, GUEST)["queue"], ["first", "ready"])
+        command("move", id="first", index=0, to=1, order=["first", "ready"])
+        self.finish()
+        claim = command("next", GUEST, **resume)
+        self.assertEqual(claim["id"], "first")
+        self.assertTrue(command("next", GUEST, **resume)["stale"])
+        command("finish_next", GUEST, **claim, started=True)
+        self.assertEqual(server.playlist, ["ready"])
+        self.assertEqual(command("next", GUEST, **opts)["id"], "ready")
+
+    def test_shuffle_can_wait_and_never_resurrects_a_removed_slot(self):
+        self.submit("pending")
+        server.songs["ready"] = dict(demo(), id="ready")
+        command("add", id="ready")
+        opts = dict(reserve=True, waitForJob=True, shuffle=True, seen=["ready"])
+        wait = command("next", **opts)
+        self.assertEqual(wait["waiting"], "pending")
+        other = command("next", **opts, skipWaiting="pending")
+        self.assertEqual(other["id"], "ready")
+        command("finish_next", **other, started=False)
+        command("remove", id="pending", index=0)
+        self.finish()
+        command("add", id="pending")
+        self.assertTrue(command("next", id="pending", reserve=True, resume=wait["token"])["stale"])
+        self.assertEqual(server.playlist, ["ready", "pending"])
+
+    def test_waiting_cancellation_and_failure_never_consume_the_next_song(self):
+        self.submit("cancelled")
+        self.submit("failed")
+        server.songs["ready"] = dict(demo(), id="ready")
+        command("add", id="ready")
+        for uid in ("cancelled", "failed"):
+            wait = command("next", reserve=True, waitForJob=True)
+            self.assertEqual(wait["waiting"], uid)
+            if uid == "cancelled":
+                command("dismiss", id=uid)
+            else:
+                self.finish(fail=uid)
+            self.assertTrue(command("next", id=uid, reserve=True, resume=wait["token"])["stale"])
+        self.assertEqual(server.playlist, ["ready"])
 
     def test_next_waits_for_playback_and_tracks_the_exact_copy(self):
         self.submit("waiting")

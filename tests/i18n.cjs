@@ -63,7 +63,7 @@ assert.equal(message('Повтор 1 из 3 · YouTube Music'), 'Retry 1 of 3 ·
 assert.match(message('Временный сбой YouTube Music. Повтор 2 из 3 через 2,10 с.'), /2 of 3 in 2\.10 s/);
 assert.match(message('Получение AAC, байты 123–456. YouTube Music отказал в доступе к аудиопотоку (HTTP 403). По оценке NaBis, до истечения ссылки оставалось 80 с.'), /^Fetching AAC, bytes 123–456\. YouTube Music denied .*HTTP 403.*80 s\.$/);
 assert.equal(message('NaBis | reason=LOGIN_REQUIRED | hint=HUMAN_CHECK'),'NaBis | reason=LOGIN_REQUIRED | hint=HUMAN_CHECK');
-for (const file of ['main.js','search.js','motion/desk.js','motion/library.js','motion/finder.js','motion/guide.js','window.js','encore.js','desktop.js']) {
+for (const file of ['main.js','search.js','motion/desk.js','motion/library.js','motion/finder.js','motion/remote.js','motion/remote-prep.js','motion/guide.js','window.js','encore.js','desktop.js']) {
   for (const [,label] of source(file).matchAll(/\btr\('([^']+)'\)/g))
     assert.notEqual(p.translate(label),label, file + ' missing translation: ' + label);
 }

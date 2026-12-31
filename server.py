@@ -27,17 +27,20 @@ import album_art
 import audio_engine
 import discovery
 import external
+import identify
 import lyric_editor
 import lyrics
 import lan_audio
 import readings
 import song_languages
 import music_stream
+import media_transfer
 import prepare
 import qrcode
 import qrcode.image.svg
 import uvicorn
 import videos
+from app_version import VERSION
 from audio_engine import UserError
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -57,10 +60,14 @@ MOTION_SCRIPTS = (
     "trumpet.js", "accordion.js", "dj.js", "studio.js", "sound.js",
 )
 MOTION_SOUNDS = ("press.wav", "boom.wav", "glass.wav")
-PANEL_SCRIPTS = ("sidebar.js", "library.js", "finder.js", "guide-effects.js", "guide.js", "tips.js")
-# Only the shared interface is needed to render the PIN screen. Native window
-# controls, sound effects and the 3D instrument engine stay on the host.
-LAN_UI = ("stage.css", "desk.css", "sidebar.css", "lan.css", "desk.js", *PANEL_SCRIPTS)
+PANEL_SCRIPTS = ("sidebar.js", "library.js", "finder.js", "remote.js", "remote-prep.js",
+                 "guide-effects.js", "guide.js", "tips.js")
+# The theme wave needs only the clock and canvas geometry. The display loads
+# instrument models on demand after pairing. Audio effects stay on the host.
+LAN_WAVE = ("turn.js", "studio.js")
+LAN_INSTRUMENTS = tuple(name for name in MOTION_SCRIPTS if name not in (*LAN_WAVE, "sound.js"))
+REMOTE_STYLES = ("remote.css", "remote-prep.css")
+LAN_UI = ("stage.css", "desk.css", "sidebar.css", "lan.css", *LAN_WAVE, *REMOTE_STYLES, "desk.js", *PANEL_SCRIPTS)
 LAN_PATHS = frozenset(["/desktop.js", *(f"/motion/{name}" for name in LAN_UI)])
 
 
@@ -129,6 +136,11 @@ def bootstrap():
             if (data.parent / "music.mp3").is_file() and record.get("id") == data.parent.name:
                 record["temporary"] = False
                 record["vocal"] = bool(record.get("vocal") and (data.parent / "vocal.mp3").is_file())
+                # Older releases didn't store the transcription flag. Infer it
+                # in memory only for an unambiguous speech-to-text result.
+                if (record.get("lines") and not record.get("lyrics_source")
+                        and str(record.get("timing", "")).startswith("Whisper")):
+                    record.setdefault("lyrics_recognized", True)
                 if record.get("lyrics_source") == "KuGou" and record.get("lines"):
                     record["lines"] = lyrics.without_kugou_credits(record["lines"])
                 songs[record["id"]] = record
@@ -157,7 +169,7 @@ def auth(req):
 
 
 def public_song(song, *, omit=()):
-    private = ("cover_url", "syllables", "sync_base", "lyrics_revision")
+    private = ("cover_url", "cover_urls", "artwork_lookup", "syllables", "sync_base", "lyrics_revision")
     fields = {k: v for k, v in song.items() if k not in private and k not in omit}
     if fields.get("lines"):
         pairs = readings.display_lines(fields["lines"], song.get("language", "auto"), song.get("syllables"))
@@ -182,6 +194,8 @@ def get_song(key):
 
 
 def worker():
+    from song_recognition import SongRecognizer
+    recognizer = SongRecognizer(STORE.library.parent) if SIDEBAR else None
     while True:
         job, item, files, options = jobs.get()
         uid = job["id"]
@@ -192,13 +206,26 @@ def worker():
             with LOCK:
                 if job.get("cancel") or STORE.closed:
                     raise UserError("Подготовка отменена.")
+                if type(msg) is int:
+                    job.update(state="working", progress=p, download_percent=max(0, min(100, msg)))
+                    return
+                job.pop("download_percent", None)
                 job.update(state="working", progress=p, msg=msg)
 
+        resume_dir = None
         try:
             with LOCK:
                 if SIDEBAR and job.get("cancel"):
                     tasks.pop(uid, None)
                     continue
+            if item.get("key") and item.get("service") != "local":
+                resume_dir = media_transfer.resume_folder(STORE.root, item)
+                report.resume_dir = resume_dir
+            if SIDEBAR:
+                # Only the host decides where local fingerprints may be read/written.
+                from lyric_cache import LyricCache
+                options = dict(options, _lyric_cache=LyricCache(STORE.library.parent),
+                               _recognizer=recognizer)
             song = prepare.prepare(source, dest, item, files, options, report)
             with LOCK:
                 report(100, "Готово")
@@ -220,10 +247,16 @@ def worker():
             if not job.get("cancel") and isinstance(exc, music_stream.StreamError):
                 diagnostic = playback_log.record(exc)
             with LOCK:
+                job.pop("download_percent", None)
+                reason = media_transfer.failure_reason(exc)
+                if reason:
+                    job["reason"] = reason
                 if SIDEBAR and uid in playlist:
                     playlist.remove(uid)
                 if SIDEBAR and job.get("cancel"):
                     tasks.pop(uid, None)
+                elif reason == "NO_SPACE":
+                    job.update(state="error", msg="Не хватает места на диске.")
                 elif isinstance(exc, UserError):
                     job.update(state="error", msg=str(exc))
                     if diagnostic:
@@ -236,6 +269,9 @@ def worker():
                     )
             shutil.rmtree(dest, ignore_errors=True)
         finally:
+            if resume_dir is not None and (job.get("cancel") or job.get("state") != "error"
+                    or job.get("reason") not in {"RATE_LIMIT", "NETWORK_ERROR", "INCOMPLETE"}):
+                shutil.rmtree(resume_dir, ignore_errors=True)
             shutil.rmtree(source, ignore_errors=True)
             jobs.task_done()
 
@@ -269,28 +305,34 @@ def start_job(uid, item, files, opts):
 
 
 def addresses():
-    ips = []
+    # Prefer the default route among active LAN adapters. A VPN can own
+    # that route, so don't blindly publish its address or bind to 0.0.0.0.
+    preferred = None
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         try:
             s.connect(("192.0.2.1", 80))
-            ips.append(s.getsockname()[0])
+            preferred = s.getsockname()[0]
         except OSError:
             pass
     try:
-        ips.extend(socket.gethostbyname_ex(socket.gethostname())[2])
-    except OSError:
-        pass
-    try:
         import psutil
 
-        ips.extend(
+        stats = psutil.net_if_stats()
+        ips = [
             addr.address
-            for iface in psutil.net_if_addrs().values()
-            for addr in iface
+            for name, entries in psutil.net_if_addrs().items()
+            if (name not in stats or stats[name].isup)
+            and not name.lower().startswith(("utun", "tun", "tap", "wg", "tailscale", "docker", "veth", "vmnet"))
+            for addr in entries
             if addr.family == socket.AF_INET
-        )
+        ]
     except (ImportError, OSError):
-        pass
+        ips = [preferred] if preferred else []
+        try:
+            ips.extend(socket.gethostbyname_ex(socket.gethostname())[2])
+        except OSError:
+            pass
+    ips.sort(key=lambda ip: ip != preferred)
     return list(
         dict.fromkeys(
             ip
@@ -354,12 +396,14 @@ def watch_launcher(server):
     threading.Thread(target=wait_for_exit, daemon=True).start()
 
 
-def share(host):
+def share():
     with LOCK:
         if lan:
             return
-        if host not in addresses():
+        candidates = addresses()
+        if not candidates:
             raise UserError("Не найден адрес домашней сети. Проверь подключение к Wi-Fi.")
+        host = candidates[0]
         listener = serve(host, port)
         th = threading.Thread(target=listener.run, daemon=True)
         th.start()
@@ -466,11 +510,19 @@ def page(req: Request):
             scripts = ["window.js", *scripts, *(f"motion/{path}" for path in MOTION_SCRIPTS), "encore.js"]
         if SIDEBAR:
             page = page.replace('<body>', '<body data-sidebar>' if host else '<body data-sidebar data-lan>')
+            # Both selectors belong to the legacy search form. In Sidebar the
+            # service is automatic and only the host's settings select a model.
+            page = re.sub(r'<label class="source(?: modelChoice)?"[^>]*>.*?</label>', '', page)
+            page = page.replace('</header>', f'<small dir="ltr" id="appVersion">{VERSION}</small></header>', 1)
             page = page.replace('<script src="/search.js"></script>', '')
             styles.append("motion/sidebar.css")
             views.extend(PANEL_SCRIPTS)
             if not host:
                 styles.append("motion/lan.css")
+                scripts.extend([*(f"motion/{name}" for name in LAN_WAVE), "encore.js"])
+            else:
+                styles.append("motion/pairing.css")
+            styles.extend(f"motion/{name}" for name in REMOTE_STYLES)
         head = ''.join(f'<link rel="stylesheet" href="/{path}">' for path in styles)
         before = ''.join(f'<script src="/{path}"></script>' for path in scripts)
         after = ''.join(f'<script src="/motion/{path}"></script>' for path in views)
@@ -514,10 +566,10 @@ def login(req: Request, body: dict):
 def network(req: Request, body: dict):
     require_host(req)
     if body.get("action") == "start":
-        share(body.get("ip", ""))
+        share()
     if body.get("action") == "stop":
         unshare()
-    return {"ips": addresses(), "url": lan.get("url"), "pin": lan.get("code")}
+    return {"available": bool(lan) or bool(addresses()), "url": lan.get("url"), "pin": lan.get("code")}
 
 
 @app.get("/api/qr")
@@ -549,7 +601,7 @@ def library_search(body: dict):
                 target = external.url(*ref)
                 hits = [r for r in records if r.get("external_url") == target]
             else:
-                hits = [r for r in records if video_id in (r.get("youtube_id"), r.get("music_id"))]
+                hits = [r for r in records if video_id in (r.get("youtube_id"), r.get("music_id"), r.get("youtube_audio_id"))]
             hits.sort(key=lambda r: r.get("created", 0), reverse=True)
             return [discovery.local_result(r) for r in hits]
     return discovery.local_search(query, records, full=full)
@@ -592,6 +644,29 @@ def matches_backing(song, body):
                 and song.get("audio", "").startswith("Готовый минус"))
 
 
+def pool_recording(pool, scope, row):
+    """One stable handle across parallel search responses, isolated per query."""
+    order = {"yt": 0, "youtube": 1, "sc": 2}
+    for key, previous in pool.items():
+        versions = previous["_versions"]
+        if any((v["service"], v["key"]) == (row["service"], row["key"]) for v in versions):
+            return key, previous
+        if len(versions) < 36 and all(identify.same_release(v, row, display=True) for v in versions):
+            break
+    else:
+        key, versions = ids(), ()
+    versions = tuple(sorted((*versions, row), key=lambda v: order.get(v["service"], 3)))
+    # A started job keeps its original audio choices. It can still use a
+    # sleeve that arrived in another batch while it was processing audio.
+    artwork = pool[key]["_artwork"] if key in pool else {}
+    artwork["urls"] = album_art.candidates(*versions)
+    result = dict(versions[0], auto_audio=True, _scope=scope, _versions=versions, _artwork=artwork,
+                  aliases=[f'{v["service"]}:{v["key"]}' for v in versions
+                           if identify.same_release(versions[0], v)])
+    pool[key] = result
+    return key, result
+
+
 @app.post("/api/search")
 def search(body: dict):
     # Older, already-open clients send separate artist and title fields.
@@ -624,8 +699,9 @@ def search(body: dict):
     if video_id:
         # Reopening a link works offline if that exact upload was already prepared.
         with LOCK:
-            saved = [s for s in songs.values() if s.get("youtube_id") == video_id
-                     and s.get("studio", True) == body.get("studio", True)
+            saved = [s for s in songs.values() if (s.get("youtube_id") == video_id
+                     or (SIDEBAR and video_id in (s.get("youtube_audio_id"), s.get("music_id"))))
+                     and (SIDEBAR or s.get("studio", True) == body.get("studio", True))
                      and matches_backing(s, body)]
             if saved:
                 song = max(saved, key=lambda s: s.get("created", 0))
@@ -653,35 +729,50 @@ def search(body: dict):
             q, service, selected=selected, service_only=SIDEBAR and body.get("serviceOnly") is True
         )
     result = []
+    search_id = body.get("searchId")
+    scope = None
+    if (SIDEBAR and not (video_id or ref) and isinstance(search_id, str)
+            and re.fullmatch("[a-zA-Z0-9]{12,48}", search_id)):
+        scope = (q, search_id)
     with LOCK:
+        pool = {k: v for k, v in found.items() if scope and v.get("_scope") == scope}
+        positions = {}
         for item in rows:
             if item.get("unavailable"):
                 result.append(item)
                 continue
-            key = ids()
-            found[key] = item
-            cover_key = album_art.register(item.get("cover_url"))
-            if not cover_key and item["service"] == "sc":
-                cover_key = key
-            result.append(
-                {
-                    "id": key,
-                    **({"cover": cover_key} if cover_key else {}),
-                    "artist": item.get("display_artist", item["artist"]),
-                    "title": item.get("display_title", item["title"]),
-                    "album": item.get("album", ""),
-                    "duration": item["duration"],
-                    "source": discovery.SOURCES.get(item["service"]) or external.SITES[item["service"]],
-                    "externalUrl": item.get("external_url", ""),
-                    "reference": item["service"] in external.SITES,
-                    "service": item["service"],
-                    **({"recording": item["key"]} if SIDEBAR and item["service"] == "sc" else {}),
-                    "videoId": item["key"] if item["service"] in ("youtube", "yt") else None,
-                    "caption": item.get("caption", ""),
-                    "uploader": item.get("uploader", ""),
-                    "why": item["why"],
-                }
-            )
+            if scope and item.get("key") and item["service"] in ("yt", "youtube", "sc"):
+                key, item = pool_recording(pool, scope, item)
+                found[key] = item
+                cover_key = album_art.register_many(item["_artwork"]["urls"])
+            else:
+                key = ids()
+                found[key] = dict(item, auto_audio=True) if SIDEBAR and not (video_id or ref) else item
+                cover_key = album_art.register(item.get("cover_url"))
+                if not cover_key and item["service"] == "sc":
+                    cover_key = key
+            if key not in positions:
+                positions[key] = len(result)
+                result.append(None)
+            result[positions[key]] = {
+                "id": key,
+                **({"aliases": item["aliases"], "versionCount": len(item["_versions"])}
+                   if item.get("aliases") else {}),
+                **({"cover": cover_key} if cover_key else {}),
+                "artist": item.get("display_artist", item["artist"]),
+                "title": item.get("display_title", item["title"]),
+                "album": item.get("album", ""),
+                "duration": item["duration"],
+                "source": discovery.SOURCES.get(item["service"]) or external.SITES[item["service"]],
+                "externalUrl": item.get("external_url", ""),
+                "reference": item["service"] in external.SITES,
+                "service": item["service"],
+                **({"recording": item["key"]} if SIDEBAR and item["service"] == "sc" else {}),
+                "videoId": item["key"] if item["service"] in ("youtube", "yt") else None,
+                "caption": item.get("caption", ""),
+                "uploader": item.get("uploader", ""),
+                "why": item["why"],
+            }
         while len(found) > 400:
             found.pop(next(iter(found)))
     return result
@@ -694,7 +785,10 @@ def process(body: dict):
         raise UserError("Выполни поиск ещё раз.")
     uid = ids()
     (TEMP / uid).mkdir(exist_ok=True)
-    return start_job(uid, item, {}, {"studio": True, **body})
+    opts = {"studio": True, **body}
+    if SIDEBAR:
+        opts.update(fallback=True, studio=False)
+    return start_job(uid, item, {}, opts)
 
 
 def recording_tags(path):
@@ -891,7 +985,10 @@ def preview_sync(req: Request, body: dict):
                     result = vocal_timing.refine(result, samples, lang)
             response = {"revision": _lyrics_revision(uid, song)}
             prior = result
-            result, syllables = syllable_timing.align(prior, samples, lang, previous=song if base else None)
+            result, syllables = syllable_timing.align(
+                prior, samples, lang, previous=song if base else None,
+                recover=not song.get("has_source_marks") and "Whisper" in song.get("timing", "")
+            )
             if result != prior or syllables or base or lang in song_languages.EAST_ASIAN:
                 response["sync_base"] = syllable_timing.anchors(prior)
             if syllables:
@@ -948,7 +1045,8 @@ def control(req: Request, body: dict):
                 # Playback numbers are local to a page. Give each TV connection
                 # a separate public identifier, distinct from its polling client.
                 room.clear()
-                room.update(client=cid, screen=secrets.token_urlsafe(16), seen=time.monotonic(), status={})
+                room.update(client=cid, screen=secrets.token_urlsafe(16), seen=time.monotonic(),
+                            host=local(req), status={})
                 commands.clear()
             return {"ok": True, "screen": room["screen"]}
         elif op == "leave":
@@ -1018,12 +1116,44 @@ def control(req: Request, body: dict):
         elif op == "next":
             if connected() and room["client"] != cid:
                 raise UserError("Очередь уже играет на экране ТВ.")
+            if SIDEBAR and body.get("resume"):
+                # Resume only this occurrence. Its position can change while
+                # preparing, and removal + re-add must invalidate the wait.
+                for idx, item in enumerate(playlist):
+                    if (isinstance(item, QueueStart) and item == uid and not item.deadline
+                            and item.ticket == body["resume"] and item in songs):
+                        start = playlist[idx] = QueueStart(item)
+                        return {"id": str(start), "ticket": start.ticket}
+                return {"id": "", "stale": True}
             if SIDEBAR and playlist:
-                # Do not consume a pending job or block a later ready song.
-                idx = next((i for i, key in enumerate(playlist) if key in songs), None)
-                if idx is None:
+                # Older screens cannot follow a pending job. They still
+                # reserve the first ready entry as before.
+                wait = body.get("waitForJob") is True and body.get("reserve") is True
+                choices = [i for i, key in enumerate(playlist)
+                           if (key in songs or wait and key in tasks) and key != body.get("skipWaiting")]
+                if not choices:
                     return {"id": "", "pending": True}
+                idx = choices[0]
+                if body.get("shuffle") is True:
+                    # Select an occurrence in place. Reserve and acknowledge it
+                    # exactly like an ordered start, without moving other rows.
+                    if any(isinstance(item, QueueStart) and item.deadline > time.monotonic() for item in playlist):
+                        raise UserError("Очередь уже изменилась. Повтори действие.")
+                    seen = body.get("seen")
+                    if not isinstance(seen, list) or len(seen) > 80 or not all(isinstance(s, str) for s in seen):
+                        raise UserError("Команда недоступна.")
+                    fresh = [i for i in choices if playlist[i] not in seen]
+                    pool = fresh or choices
+                    others = [i for i in pool if playlist[i] != body.get("current")]
+                    idx = secrets.choice(others or pool)
                 item = playlist[idx]
+                if item not in songs:
+                    # A marker identifies the slot without locking it. Only a
+                    # ready track gets a playback lease and can be consumed.
+                    if not isinstance(item, QueueStart):
+                        item = playlist[idx] = QueueStart(item)
+                        item.deadline = 0
+                    return {"id": "", "pending": True, "waiting": str(item), "token": item.ticket}
                 if isinstance(item, QueueStart) and item.deadline > time.monotonic():
                     raise UserError("Очередь уже изменилась. Повтори действие.")
                 if body.get("reserve") is True:
@@ -1035,29 +1165,63 @@ def control(req: Request, body: dict):
             # The row may have moved or been explicitly removed. Never pop a
             # second copy of the same song, or put a deleted row back.
             for idx, item in enumerate(playlist):
-                if isinstance(item, QueueStart) and item == uid and item.ticket == body.get("ticket"):
+                if (isinstance(item, QueueStart) and item.deadline and item == uid
+                        and item.ticket == body.get("ticket")):
                     if body.get("started") is True:
                         playlist.pop(idx)
                     else:
                         playlist[idx] = str(item)
                     break
-        elif op in ("play", "toggle", "seek", "skip", "volume", "vocal", "offset", "backdrop", "stop"):
+        elif (op in ("play", "toggle", "seek", "skip", "volume", "vocal", "offset", "backdrop", "stop")
+              or SIDEBAR and op in ("jump", "previous", "mode", "stage_prepare", "stage_hide")):
+            if SIDEBAR and op == "offset":
+                raise UserError("Команда недоступна.")
             if not connected():
                 raise UserError("Сначала включи режим экрана на телевизоре или компьютере.")
             if body.get("screen") != room["screen"]:
                 return {"ok": True, "stale": True}
             status = room["status"]
             event = {"op": op, "id": uid, "value": body.get("value"), "screen": room["screen"]}
-            if op == "play":
+            # Share only a normalized point and a short model key. The screen
+            # resolves the key against its own models, never an external path.
+            instrument = body.get("instrument")
+            if (SIDEBAR and op in ("play", "stage_prepare") and isinstance(instrument, str)
+                    and re.fullmatch("[a-z]{1,24}", instrument)):
+                event["instrument"] = instrument
+            point = body.get("origin")
+            if (SIDEBAR and op in ("play", "stage_prepare") and isinstance(point, dict)
+                    and all(type(point.get(k)) in (int, float) and 0 <= point[k] <= 1 for k in ("x", "y"))):
+                event["origin"] = {"x": point["x"], "y": point["y"]}
+            # A preview and its automatic play must both yield to playback
+            # selected in the meantime, even from a second browser.
+            if (op == "stage_prepare" or (op == "play" and body.get("ifIdle"))) and (
+                    status.get("id") or status.get("loading") or
+                    any(c["op"] in ("play", "skip", "toggle") for c in commands)):
+                return {"ok": True, "stale": True}
+            if op in ("stage_prepare", "stage_hide"):
+                job = tasks.get(uid) if isinstance(uid, str) else None
+                if not job or (op == "stage_prepare" and (
+                        job.get("cancel") or job.get("state") not in ("pending", "working"))):
+                    return {"ok": True, "stale": True}
+                # The TV reads only the server's own job metadata from poll.
+                event["value"] = None
+            elif op == "play":
                 get_song(uid)
+                if body.get("ifIdle"):
+                    event["ifIdle"] = True
             elif op != "volume":
                 # A button on an idle TV may start the queue, but must never
                 # pause or skip a track that started after the button was shown.
                 if (uid != status.get("id", "") or body.get("playback") != status.get("playback")
                         or (not uid and op not in ("toggle", "skip"))
+                        or (op == "previous" and not status.get("hasPrevious"))
                         or (status.get("loading") and op != "stop")):
                     return {"ok": True, "stale": True}
                 event["playback"] = status.get("playback")
+            if op == "jump" and event["value"] not in (-10, 10):
+                raise UserError("Команда недоступна.")
+            if op == "mode" and event["value"] not in ("order", "shuffle", "repeat", "stop"):
+                raise UserError("Команда недоступна.")
             if op == "vocal":
                 value = body.get("value")
                 if not isinstance(value, (int, float)) or not 0 <= value <= 1:
@@ -1131,6 +1295,10 @@ async def poll_request(body: dict, req: Request):
 
 def poll(body: dict, req: Request):
     with LOCK:
+        status = body.get("status")
+        if (isinstance(status, dict) and status.get("playing") is True
+                and isinstance(status.get("id"), str) and status["id"] in songs):
+            media_transfer.playback_tick()
         events = []
         is_tv = bool(room and body.get("client") == room["client"] and body.get("display"))
         if is_tv:
@@ -1146,7 +1314,7 @@ def poll(body: dict, req: Request):
             "jobs": visible_jobs,
             "queue": list(map(str, playlist)),
             "events": events,
-            "tv": dict(room["status"], screen=room["screen"]) if connected() else None,
+            "tv": dict(room["status"], screen=room["screen"], host=room.get("host", False)) if connected() else None,
             "display": is_tv,
             "network": bool(lan),
         }
@@ -1154,12 +1322,16 @@ def poll(body: dict, req: Request):
 
 @app.get("/motion/{asset}")
 def motion_asset(req: Request, asset: str):
+    if DESKTOP_PLAYER and SIDEBAR and asset == "instruments.js" and auth(req):
+        # Fixed asset list, in dependency order, in a single LAN request.
+        return Response(b"\n;\n".join((WEB / "motion" / name).read_bytes()
+                                    for name in LAN_INSTRUMENTS), media_type="text/javascript")
     if DESKTOP_PLAYER and SIDEBAR and asset in LAN_UI:
         kind = "text/css" if asset.endswith(".css") else "text/javascript"
         return FileResponse(WEB / "motion" / asset, media_type=kind)
     if not DESKTOP_PLAYER or not local(req):
         return Response(status_code=404)
-    if asset in ("stage.css", "desk.css"):
+    if asset in ("stage.css", "desk.css") or (SIDEBAR and asset == "pairing.css"):
         return FileResponse(WEB / "motion" / asset, media_type="text/css")
     if asset in MOTION_SOUNDS:
         return FileResponse(WEB / "motion" / asset, media_type="audio/wav")
@@ -1181,7 +1353,7 @@ def interface_locale(code: str):
 
 @app.get("/{asset}")
 def asset_file(asset: str, req: Request):
-    if DESKTOP_PLAYER and SIDEBAR and asset == "desktop.js":
+    if DESKTOP_PLAYER and SIDEBAR and asset in ("desktop.js", "encore.js"):
         return FileResponse(WEB / asset, media_type="text/javascript")
     if DESKTOP_PLAYER and local(req) and asset in ("desktop.js", "bass.js", "limiter.js", "encore.js", "window.js"):
         return FileResponse(WEB / asset, media_type="text/javascript")

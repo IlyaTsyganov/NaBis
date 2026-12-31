@@ -9,7 +9,8 @@ if ($env:ANDROID_HOME) { $signer = Join-Path $env:ANDROID_HOME 'build-tools\35.0
 $java = Join-Path $env:JAVA_HOME 'bin\java.exe'
 $keytool = Join-Path $env:JAVA_HOME 'bin\keytool.exe'
 $unsigned = Join-Path $root 'dist\unsigned.apk'
-$output = Join-Path $root 'dist\NaBis-1.6.0-Android-TV.apk'
+$appVersion = (Get-Content -Raw (Join-Path $root 'VERSION')).Trim()
+$output = Join-Path $root "dist\NaBis-$appVersion-Android-TV.apk"
 if (!(Test-Path -LiteralPath $unsigned) -or !(Test-Path -LiteralPath $signer)) { throw 'Build Android first' }
 if (!(Test-Path -LiteralPath $keys)) { New-Item -ItemType Directory -Path $keys | Out-Null }
 if (!(Test-Path -LiteralPath $secret)) {

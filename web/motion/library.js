@@ -22,49 +22,77 @@ window.NaBisLibrary = (() => {
   }
   function settingsContent() {
     const open = $('moreSettings')?.open;
+    const level = window.EncoreSound?.level;
     return `<div class="stack" id="opts">
       <h3>${tr('Внешний вид')}</h3>
       <label><span>${tr('Язык интерфейса')}</span><select name="uiLanguage">${i18n.options()}</select></label>
       <h3>${tr('Караоке')}</h3>
+      ${!guest && level != null ? `<label class="effectsSetting">
+        <span>${tr('Громкость эффектов')}</span>
+        <span class="effectsLevel" dir="ltr">
+          <input id="effectsVolume" type="range" min="0" max="100" step="1"
+            value="${level}" aria-valuetext="${level}%" style="--ratio:${level}%">
+          <span id="effectsPercent" aria-hidden="true">${level}%</span>
+        </span></label>` : ''}
       ${modelSetting()}${languagesHTML()}
       ${check('video',tr('Показывать клип, если доступен'), options.video)}
       ${check('queue',tr('Добавлять готовые песни в очередь'),options.queue)}
       <details id="moreSettings"${open?' open':''}><summary>${tr('Дополнительно')}</summary>
       ${check('onlineHints',tr('Подсказки из интернета при вводе'),pref.get('onlineHints',true))}
       ${check('minus',tr('Сначала искать готовый минус'),options.minus)}
-      ${check('studio',tr('Для ссылок и роликов YouTube искать студийный звук отдельно'), options.studio!==false)}
-      ${check('fallback',tr('При ошибке искать ту же песню в другом сервисе'),options.fallback!==false)}
       </details></div>`;
   }
   function devices() {
     if (guest) return;
-    modal(tr('Устройства'),`<div class="stack devices">
-      <button id="manageNetwork">${icon('wifi')} ${tr(data.network?'Доступ в домашней сети включён':'Подключить устройство')}</button>
-      <small>${tr('Телефон или телевизор в той же сети Wi-Fi.')}</small>
-      <button id="manageScreen">${icon('tv')} ${tr(data.tv?'Экран ТВ подключён':'Экран ТВ')}</button>
-      <small>${tr(data.tv?'Управляй подключённым экраном или отключи его.':'Использовать это окно как экран караоке.')}</small>
-      </div>`);
-    click('manageNetwork', () => network());
+    const choice = (screen, title, caption) => `<button type="button" class="pairChoice" id="${screen?'manageScreen':'manageNetwork'}">
+      ${pairPicture(data.tv ? !screen : screen)}<span><b>${tr(title)}</b><small>${tr(caption)}</small></span>${icon('down')}</button>`;
+    modal(tr('Где показывать караоке?'),`<div class="pairing">
+      ${data.tv ? choice(true,'Экран ТВ подключён','Управляй подключённым экраном или отключи его.')
+        : choice(true,'На этом компьютере','Музыка и слова будут здесь. Управляй с телефона или другого компьютера.')}
+      ${data.tv ? choice(false,'Подключить устройство','Телефон или телевизор в той же сети Wi-Fi.')
+        : choice(false,'На другом устройстве','Открой караоке на телевизоре, телефоне или другом компьютере.')}
+      <small class="pairWifi">${icon('wifi')}${tr('Все устройства должны быть в одной сети Wi-Fi.')}</small>
+      ${data.network ? unshareButton() : ''}
+    </div>`);
     const button = $('manageScreen');
     button.screen = data.tv?.screen;
     click('manageScreen', () => {
       // Managing another device must never turn into starting this display.
       if (button !== $('manageScreen') || button.screen !== data.tv?.screen) return;
+      if (!data.tv) return setupPairing(true,button);
       dismiss();
       $('display').click();
     });
+    click('manageNetwork', function () {
+      if (this !== $('manageNetwork') || button.screen !== data.tv?.screen) return;
+      return setupPairing(false,this);
+    });
+    if (data.network) bindUnshare();
   }
 
+  // The system picker may use a different language from the app.
+  function attachment(name,label,accept) {
+    return `<label><span>${label}</span>
+      <span class="filePicker"><b>${tr('Выбрать файл')}</b>
+        <span id="${name}File" dir="auto" aria-hidden="true">${tr('Файл не выбран')}</span>
+        <input type="file" name="${name}" accept="${accept}">
+      </span></label>`;
+  }
   function fileForm(aud) {
     return `<form class="stack" id="files">
-      <div id="dropSong">${icon('upload')}${fileInput('audio',tr('Выбери или перетащи аудио или видео'),aud+',.m4v,.mkv,.mov,.avi',true)}</div>
+      <div id="dropSong">${icon('upload')}<div>
+        <label class="btn filePicker">${tr('Выбрать трек на компьютере')}
+          <input type="file" name="audio" accept="${aud},.m4v,.mkv,.mov,.avi" required aria-describedby="trackFile">
+        </label>
+        <small id="trackFile" dir="auto">${tr('Или перетащи сюда аудио или видео')}</small>
+      </div></div>
       <div class="split"><label><span>${tr('Исполнитель')}</span><input name="artist" maxlength="120"></label>
       <label><span>${tr('Название')}</span><input name="title" maxlength="140"></label></div>
       <details><summary>${tr('Дополнительно')}</summary><div class="stack">
         ${check('ready',tr('Это уже минус'))}
-        ${fileInput('lyrics',tr('Текст с метками LRC или обычный TXT · по желанию'),'.lrc,.txt')}
-        ${fileInput('video',tr('Клип · звук будет отключён'),'.mp4,.m4v,.mkv,.webm,.mov,.avi')}
-        ${fileInput('minus',tr('Отдельный минус к студийной записи'),aud)}${languagesHTML()}
+        ${attachment('lyrics',tr('Текст с метками LRC или обычный TXT · по желанию'),'.lrc,.txt')}
+        ${attachment('video',tr('Клип · звук будет отключён'),'.mp4,.m4v,.mkv,.webm,.mov,.avi')}
+        ${attachment('minus',tr('Отдельный минус к студийной записи'),aud)}${languagesHTML()}
         ${check('online',tr('Искать недостающие материалы в сети'),true)}
         ${check('queue',tr('Добавить в очередь после подготовки'),options.queue)}
         <small>${tr('До 12 минут и 650 МБ в сумме. Для готового минуса без голоса нужен LRC.')}</small>
@@ -81,8 +109,13 @@ window.NaBisLibrary = (() => {
   }
   function selectFile(dropped,recovery) {
     const fields=$('files').elements;
+    for (const name of ['lyrics','video','minus']) {
+      const field=fields[name];
+      field.onchange=()=>{ $(name+'File').textContent=field.files[0]?.name || tr('Файл не выбран'); };
+    }
     fields.audio.onchange=()=>{
       const file=fields.audio.files[0];
+      $('trackFile').textContent=file?.name || tr('Или перетащи сюда аудио или видео');
       if (!file) return;
       const names = guess(file.name);
       [fields.artist,fields.title].forEach((el,i)=>{
@@ -94,7 +127,6 @@ window.NaBisLibrary = (() => {
     };
     if (recovery) $('files').querySelector('details').open=true;
     if (dropped) assignFile(dropped);
-    else if (!recovery) fields.audio.click();
   }
   function fileNames(payload) {
     for (const k of ['artist','title']) {
@@ -106,9 +138,10 @@ window.NaBisLibrary = (() => {
     }
   }
   function assignFile(file,input=$('files').elements.audio) {
+    if (input.disabled) return;
     const name=file.name.toLowerCase();
     if (!input.accept.split(',').some(ext=>name.endsWith(ext.trim()))) {
-      notify(input.labels[0].querySelector('span').textContent);
+      notify(input.name==='audio' ? tr('Выбери или перетащи аудио или видео') : input.labels[0].querySelector('span').textContent);
       return;
     }
     const transfer=new DataTransfer();
@@ -162,7 +195,7 @@ window.NaBisLibrary = (() => {
     if (!track || (guest && (!live || display))) return;
     const selected=desk.isFavorite(track);
     const actions=[
-      ['play',panel.current({id,ready:true})?'Вернуться':'Спеть',()=>chooseFromMenu(track)],
+      ['play',panel.current({id,ready:true})?'Вернуться':'Спеть',origin=>chooseFromMenu(track,origin)],
       ['add','В очередь',async()=>{await control('add',id); notify(tr('Добавлено в очередь'));}],
       ['heart',selected?'Убрать из избранного':'В избранное',()=>desk.setFavorite(byId[id],!selected)],
       ['disk','Сохранить песню',()=>saveTrack(id),!!track.temporary],
@@ -176,9 +209,11 @@ window.NaBisLibrary = (() => {
     popup.onclick=guard(async e=>{
       const button=e.target.closest('button');
       if(!button)return;
+      const [action,,run]=actions[button.dataset.choice];
+      const point=action==='play' ? launchOrigin(button,e) : undefined;
       closeMenu();
       if (guest && (!live || display || !byId[id])) return;
-      await actions[button.dataset.choice][2]();
+      await run(point);
     });
     const pos=trigger.getBoundingClientRect();
     const context=event.type==='contextmenu' && event.clientX;
@@ -204,10 +239,10 @@ window.NaBisLibrary = (() => {
     }
   };
   window.addEventListener('resize',()=>{if(menuOpen())closeMenu()});
-  function chooseFromMenu(track) {
+  function chooseFromMenu(track,origin) {
     if (panel.returnToSong({id:track.id,ready:true})) return;
-    const fadeSound=window.EncoreSound?.release();
-    return choose(track.id,null,{fadeSound});
+    const fadeSound=!song&&!data.tv ? window.EncoreSound?.release() : null;
+    return choose(track.id,null,{fadeSound,origin});
   }
   // Only the submitting window owns a retry. FormData holds the selected
   // File handles without reading their contents into JS or browser storage.
@@ -248,6 +283,21 @@ window.NaBisLibrary = (() => {
       if (msg.includes('В очереди уже')) return [tr('Очередь заполнена'),tr('Убери одну песню из очереди и попробуй ещё раз.')];
       return [tr('Не удалось начать подготовку'),/файл|аудио|видео/i.test(msg) ? tr('Проверь формат и размер файла.') : ''];
     }
+    // Prefer the server's structured reason to a guess from the last stage.
+    // Guests can retry a job, but only the host can supply a local file.
+    const alternative = guest ? tr('Выбери другую запись.') : tr('Выбери другую версию песни или добавь свой файл.');
+    switch (job.reason) {
+      case 'HTML_RESPONSE': return [tr('Сервис вернул веб-страницу вместо записи.'),alternative];
+      case 'NO_AUDIO': return [tr('В записи нет звуковой дорожки.'),alternative];
+      case 'INCOMPLETE': return [tr('Запись загружена не полностью.'),tr('Проверь подключение к интернету и попробуй ещё раз.')];
+      case 'RATE_LIMIT': return [tr('Сервис временно ограничил запросы'),tr('Подожди несколько минут и попробуй ещё раз.')];
+      case 'NETWORK_ERROR': return [tr('Сервис не ответил'),tr('Проверь подключение к интернету и попробуй ещё раз.')];
+      case 'ACCESS_DENIED': return [tr('Запись недоступна'),alternative];
+      case 'NO_FORMAT': return [tr('Нет подходящего формата аудио.'),alternative];
+      case 'NO_SPACE': return [tr('Не хватает места на диске.'),guest ?
+        tr('Попроси освободить место на компьютере с NaBis.') : tr('Освободи место на диске и повтори попытку.')];
+      case 'WRONG_RECORDING': return [tr('Найдена другая версия песни.'),alternative];
+    }
     // Both vocal and lyric models can fail to download. Their details already
     // include recovery advice, not a diagnosis of a full disk.
     if (msg.startsWith('Не удалось загрузить модель с ') || msg.startsWith('Файл модели загружен не полностью.'))
@@ -273,14 +323,14 @@ window.NaBisLibrary = (() => {
 
   function failure(job,mode='task') {
     const [title,hint]=failureInfo(job);
-    const detail=i18n.message(job.msg);
+    const detail=guest && job.reason && hint ? '' : i18n.message(job.msg || '');
     const request=requests.get(job.id);
     const tag=mode==='stage'?'h2':'p';
     const again=request ? `<button type="button" class="accent" data-act="retry" data-id="${esc(job.id)}" ${request.busy?'disabled':''}>${tr('Попробовать ещё раз')}</button>` : '';
     return `<${tag} class="failureTitle">${esc(title)}</${tag}>
       <details class="failureDetails" data-failure="${esc(job.id || '')}">
         <summary>${tr('Подробнее')}</summary>
-        <p>${esc(detail)}</p>
+        ${detail && detail!==title?`<p>${esc(detail)}</p>`:''}
         ${!hint || detail.includes(hint)?'':`<p>${esc(hint)}</p>`}
         ${mode==='task' && job.youtube?`<button class="sub" data-videos="${esc(job.id)}">${tr('Другие ролики')}</button>`:''}
         ${mode==='task' && flags.host && (job.youtube || job.music)?`<button class="sub" data-act="recover" data-id="${esc(job.id)}">${tr('Выбрать свой файл')}</button>`:''}
@@ -288,8 +338,8 @@ window.NaBisLibrary = (() => {
       ${mode==='stage'?`<div class="failureActions">${again}<button type="button" class="failureReturn">${tr('Вернуться')}</button></div>`:again}`;
   }
   let origin;
-  function rememberOrigin() {
-    if (origin && (panel.playing() || preparation || !song)) return;
+  function rememberOrigin(fromDrawer=false) {
+    if (!fromDrawer && origin && (panel.playing() || preparation || !song)) return;
     origin={restoreView:desk.rememberView(), filter:$('sideFilter').value,
       restoreSearch:desk.view==='search' ? window.NaBisSearchSnapshot?.() : null,
       positions:['library','matches','queue'].map(id=>[id,$(id).scrollTop])};

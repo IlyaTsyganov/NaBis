@@ -27,7 +27,7 @@ function desktop() {
   const $ = id => elements[id] ||= new Element();
   $('searchTitle').firstChild = {nodeValue:'Что споём'};
   $('searchTitle').lastElementChild = {textContent:'?'};
-  for (const [id,label] of Object.entries({network:'Подключить устройство',display:'Экран ТВ',upload:'Выбрать файл'}))
+  for (const [id,label] of Object.entries({network:'Подключить устройство',display:'Использовать как экран караоке',upload:'Выбрать файл'}))
     $(id).textContent=label;
   for (const id of ['queue','library']) $(id).parentElement = new Element();
   const dark = new Element(), nativeThemes = [];

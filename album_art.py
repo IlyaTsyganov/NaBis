@@ -1,4 +1,4 @@
-"""Optional YouTube Music album art. Only known public image URLs are fetched."""
+"""Optional release artwork, independent of the audio provider."""
 from __future__ import annotations
 
 import hashlib
@@ -12,6 +12,8 @@ import requests
 MAX_IMAGE = 1024 * 1024
 CACHE_FILE = "cover.img"
 _CDN = re.compile(r"https://(?:(?:lh[3-6]|yt3)\.googleusercontent\.com|lh3\.ggpht\.com)/[A-Za-z0-9_./=+-]+")
+_SOUND = re.compile(r"https://i[1-4]\.sndcdn\.com/artworks-[\w-]{1,250}\.(?:jpg|png|webp)", re.ASCII)
+_YOUTUBE = re.compile(r"https://i\.ytimg\.com/(?:vi|vi_webp)/[\w-]{11}/[\w-]+\.(?:jpg|webp)", re.ASCII)
 _SIZE = re.compile(r"=w\d+-h\d+(?=-|$)")
 _lock = threading.Lock()
 _urls = OrderedDict()
@@ -21,8 +23,17 @@ _lanes = [threading.Lock() for _ in range(4)]
 
 
 def allowed(url):
-    return (isinstance(url, str) and len(url) <= 2048 and _CDN.fullmatch(url) is not None
+    return (isinstance(url, str) and len(url) <= 2048 and any(pattern.fullmatch(url) for pattern in (_CDN, _SOUND, _YOUTUBE))
             and ".." not in url)
+
+
+def soundcloud_thumbnails(info):
+    # Read the track artwork only. The default extractor also requests
+    # every original and substitutes the publisher's avatar for missing art.
+    url = info.get("artwork_url")
+    if not isinstance(url, str) or not _SOUND.fullmatch(url):
+        return []
+    return [{"url": url, "width": 500, "height": 500}]
 
 
 def thumbnail(items):
@@ -38,9 +49,28 @@ def register(url):
     """Give the UI a stable local key, never a general-purpose URL proxy."""
     if not allowed(url):
         return ""
-    key = hashlib.sha256(url.encode()).hexdigest()[:32]
+    return register_many([url])
+
+
+def candidates(*items):
+    """Prefer a sleeve to video artwork and bound the number of fetches."""
+    buckets = {key: [] for key in ("yt", "sc", "youtube")}
+    for item in items:
+        url = item.get("cover_url")
+        bucket = buckets.get(item.get("service"))
+        if bucket is not None and len(bucket) < 2 and allowed(url) and url not in bucket:
+            bucket.append(url)
+    # Try each provider once before trying a second image from any of them.
+    return tuple(dict.fromkeys(b[i] for i in range(2) for b in buckets.values() if i < len(b)))[:5]
+
+
+def register_many(urls):
+    urls = tuple(dict.fromkeys(u for u in urls if allowed(u)))[:5]
+    if not urls:
+        return ""
+    key = hashlib.sha256("\n".join(urls).encode()).hexdigest()[:32]
     with _lock:
-        _urls[key] = url
+        _urls[key] = urls
         _urls.move_to_end(key)
         while len(_urls) > 768:
             _urls.popitem(last=False)
@@ -49,7 +79,8 @@ def register(url):
 
 def library_key(song):
     # Never search online for private file names or uploads.
-    if song.get("source") in ("YouTube Music", "SoundCloud") and song.get("id"):
+    if song.get("id") and (song.get("source") in ("YouTube Music", "SoundCloud")
+                           or song.get("source") == "YouTube" and song.get("artwork_lookup")):
         return {"cover": song["id"]}
     return {}
 
@@ -69,7 +100,9 @@ def _fetch(url):
         return None
     # The small thumbnails in suggestions use the same CDN resize syntax.
     # Use a Retina-sized sleeve when available, then the provider's exact URL.
-    for target in dict.fromkeys((_SIZE.sub("=w544-h544", url), url)):
+    large = (re.sub(r"-large(?=\.(?:jpg|png)$)", "-t500x500", url)
+             if _SOUND.fullmatch(url) else _SIZE.sub("=w544-h544", url))
+    for target in dict.fromkeys((large, url)):
         with requests.get(target, stream=True, timeout=(3, 5), allow_redirects=False,
                           headers={"Accept": "image/jpeg,image/webp,image/png"}) as response:
             if response.status_code in (400, 404):
@@ -171,30 +204,37 @@ def _remember(key, data):
             _recent.popitem(last=False)
 
 
-def resolve(key, song=None):
-    """Saved covers stay beside the audio. Unsaved searches use only a bounded RAM cache."""
-    with _lock:
-        url = song.get("cover_url") if song else _urls.get(key)
-    if not song and not url:
-        return None
-    cache_key = register(url) or key
-    if song and not url and song.get("source") == "SoundCloud":
-        # A result and a saved copy have different IDs but can share a lookup.
-        cache_key = ("sc", song.get("artist"), song.get("title"), song.get("album"),
-                     round(song.get("duration") or 0))
+def _load(cache_key, fetch):
     with _lanes[hash(cache_key) % len(_lanes)]:
         hit, data = _cached(cache_key)
-        if hit:
-            return data
-        try:
-            if song and not allowed(url):
-                url = _lookup(song)
-            data = _fetch(url)
-        except Exception:
-            # A provider outage or a changed search response is never a playback error.
-            data = None
-        _remember(cache_key, data)
+        if not hit:
+            try:
+                data = fetch()
+            except Exception:
+                # A provider failure is never a reason to interrupt playback.
+                data = None
+            _remember(cache_key, data)
         return data
+
+
+def resolve(key, song=None):
+    """Try all known sleeves before a catalogue lookup. Cache each URL independently."""
+    if song:
+        urls = [song.get("cover_url"), *song.get("cover_urls", ())]
+    else:
+        with _lock:
+            urls = _urls.get(key, ())
+    for url in dict.fromkeys(urls):
+        ref = register(url)
+        if ref:
+            data = _load(ref, lambda: _fetch(url))
+            if data:
+                return data
+    if not song:
+        return None
+    cache_key = ("lookup", song.get("artist"), song.get("title"), song.get("album"),
+                 round(song.get("duration") or 0), song.get("music_id"))
+    return _load(cache_key, lambda: _fetch(_lookup(song)))
 
 
 def read(folder):

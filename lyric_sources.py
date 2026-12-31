@@ -236,12 +236,26 @@ def _voice_score(starts, active):
     return 40 * (sum(votes) / len(votes) - .5 * active.mean()) if votes else 0
 
 
-def select(candidates, duration, *, require_times=False, samples=None):
+def _misplaced(starts, active):
+    """Check for a different intro/edit before trusting a rediscovered timeline."""
+    if active is None or len(starts) < 8:
+        return False
+    # A soft consonant or a breath isn't a sufficient reason to reject a line.
+    frames = (round(t * 50) for t in starts)
+    silent = sum(np.count_nonzero(active[max(0, i-3):i+25]) < 3 for i in frames)
+    return silent >= 3 and 4 * silent >= len(starts)
+
+
+def select(candidates, duration, *, require_times=False, samples=None, details=None,
+           by_sound=False):
     """Choose one timeline, never splice together unrelated editions."""
     versions = []
     seen = set()
     for candidate in candidates:
         try:
+            if by_sound and (not candidate.verified or candidate.length is None
+                             or abs(candidate.length - duration) > 4.5):
+                continue
             v = _version(candidate, duration, require_times)
         except (ValueError, TypeError, OverflowError):
             continue
@@ -253,7 +267,20 @@ def select(candidates, duration, *, require_times=False, samples=None):
             versions.append(v)
     if not versions:
         return "", ""
-    active = _activity(samples) if len(versions) > 1 else None
+    active = _activity(samples) if by_sound or len(versions) > 1 else None
+    unreliable = set()
+    if by_sound:
+        # A match identifies the recording, not the edition of its lyrics.
+        # Count catalogues, never multiple uploads within the same catalogue.
+        support = {}
+        for v in versions:
+            support.setdefault(v.tokens, set()).add(v.candidate.source)
+        for v in versions:
+            if len(v.tokens) >= 12 and len(support[v.tokens]) >= 2:
+                v.score += 26  # Outweigh the 22-point word timing bonus.
+            if not require_times and _misplaced(v.starts, active):
+                unreliable.add(v.candidate)
+                v.score -= 30
     longest = max(len(v.tokens) for v in versions)
     for v in versions:
         # Only one vote per source. Mirrored copies of a timeline never
@@ -274,8 +301,15 @@ def select(candidates, duration, *, require_times=False, samples=None):
         if longest >= 25 and len(v.tokens) < longest * .4:
             v.score -= 76
     winner = max(versions, key=lambda v: v.score)
+    if details is not None:
+        details["verified"] = winner.candidate.verified
     text = winner.candidate.text
     source = winner.candidate.source
+    if winner.candidate in unreliable:
+        # Preserve the chosen words, including repeats. Align from scratch
+        # against this vocal instead of shifting a possibly different cut.
+        rows, _ = lyrics.parse(text, duration)
+        text = "\n".join(row[2] for row in rows)
     alternatives = [v.candidate.text for v in versions
                     if v.candidate.verified and (v.candidate.length is None
                                                  or abs(v.candidate.length - duration) <= 4.5)]

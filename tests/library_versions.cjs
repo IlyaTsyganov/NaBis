@@ -19,17 +19,24 @@ class Element {
   focus() {}
 }
 
-function sidebar(storage, tracks) {
+function sidebar(storage, tracks, guest=false) {
   const elements = {};
   const $ = id => elements[id] ||= new Element();
   for (const id of ['library', 'queue']) $(id).parentElement = new Element();
   $('body').dataset.sidebar = '';
+  if (guest) {
+    $('body').dataset.lan = '';
+    $('body').classList = {toggle() {}};
+  }
   const ctx = {
-    $, document: {body:$('body'), documentElement:new Element()},
+    $, document: {body:$('body'), documentElement:new Element(),
+      querySelector:query=>query==='meta[name="theme-color"]' ? $('themeColor') : null},
+    getComputedStyle:node=>({getPropertyValue:key=>key==='--paper' ?
+      (node.dataset.theme==='dark'?' #111115 ':' #f9f6f0 '):''}),
     window: {scrollTo() {}, NaBisSidebar:{open:()=>false, playing:()=>false, inSettings:()=>false}},
     icons:{}, icon:()=>'', empty:()=>'', round:()=>'', keepButton:()=>'', name:s=>s.title,
     esc:v=>String(v).replaceAll('"','&quot;'), time:String, tr:String, i18n:{lang:'ru'},
-    main:$('main'), audio:$('sound'), matchMedia:()=>new Element(),
+    main:$('main'), audio:$('sound'), matchMedia:()=>new Element(), display:false, song:null,
     changeSearchTitle() {}, live:false, render:()=>ctx.window.NaBisDesk.sync(),
     byId:Object.fromEntries(tracks.map(track=>[track.id,track])), data:{tracks,queue:[]},
     pref:{
@@ -39,9 +46,25 @@ function sidebar(storage, tracks) {
   };
   vm.runInNewContext(source,ctx);
   const desk=ctx.window.NaBisDesk;
+  if (guest) assert.equal($('themeColor').content,$('body').dataset.theme==='dark'?'#111115':'#f9f6f0');
   const rows=view=>{ desk.navigate(view); return desk.libraryRows(tracks); };
   return {
-    rows,
+    rows, desk,
+    poll(tv) {
+      ctx.live=true;
+      ctx.data.tv=tv;
+      const body=desk.libraryRows(tracks);
+      desk.sync();
+      return body;
+    },
+    failCover() {
+      const parentElement={};
+      const target={classList:{contains:name=>name==='albumCover'},parentElement,dataset:{fallback:'vinyl'},
+        remove(){this.parentElement=null;}};
+      $('body').events.error({target});
+      assert.equal(target.parentElement,null);
+      return parentElement.innerHTML;
+    },
     count:()=>Number($('size').textContent),
     refresh(next) {
       ctx.data.tracks=tracks=next;
@@ -80,6 +103,40 @@ const common={artist:'Группа',title:'Песня',duration:180};
 const studio={...common,id:'studio',music_id:'recording01'};
 const live={...common,id:'live',music_id:'recording02'};
 const otherMix={...studio,id:'otherMix'};
+// Only show the fallback when the album image is missing or fails. The
+// controller starts with a compact list but remembers an explicit view.
+{
+  const storage=new Map(), cover={...studio,cover:'a'.repeat(20)};
+  const page=sidebar(storage,[cover,live],true), desk=page.desk;
+  const idle={screen:'room',playback:null,id:''};
+  assert.match(page.poll(idle),/<table/);
+  assert.equal(desk.view,'mine');
+  assert.match(desk.remoteArt(cover),/src="\/covers\/a{20}"/);
+  assert.doesNotMatch(desk.remoteArt(cover),/remoteVinyl/);
+  assert.doesNotMatch(desk.remoteArt(live),/<img/);
+  assert.match(desk.remoteArt(live),/remoteVinyl/);
+  assert.match(page.failCover(),/remoteVinyl/);
+  assert(!storage.has('presentation'));
+  desk.navigate('search');
+  desk.setPresentation('grid');
+  page.poll(null);
+  assert.doesNotMatch(page.poll(idle),/<table/);
+  assert.equal(desk.view,'search');
+  assert.doesNotMatch(sidebar(storage,[live],true).poll(idle),/<table/);
+  // Joining a room, a failed load or a different screen is not a play.
+  const playing={...idle,id:'live',playback:1,playing:true};
+  page.poll(playing);
+  assert(!storage.has('played'));
+  desk.sentToScreen('studio');
+  page.poll({...playing,id:'studio',playback:2,loading:true});
+  assert(!storage.has('played'));
+  page.poll({...playing,id:'studio',playback:2});
+  assert.deepEqual(page.ids('history'),['studio']);
+  desk.sentToScreen('live');
+  page.poll({...playing,screen:'another'});
+  page.poll(playing);
+  assert.deepEqual(page.ids('history'),['studio']);
+}
 // Two separate provider bookmarks may be satisfied by one prepared track.
 // Retain the source bookmarks on disk until the user actually removes them.
 for (const reverse of [false,true]) {
@@ -159,6 +216,7 @@ for (const reverse of [false,true]) {
 for (const [result,prepared] of [
   [{service:'yt',videoId:'recording01'}, {music_id:'recording01'}],
   [{service:'youtube',videoId:'recording01'}, {youtube_id:'recording01'}],
+  [{service:'youtube',videoId:'recording01'}, {youtube_id:'clip01',youtube_audio_id:'recording01'}],
   [{service:'youtube',videoId:'clip01'}, {youtube_id:'clip01',music_id:'recording01'}],
   [{service:'yt',videoId:'recording01'}, {youtube_id:'clip01',music_id:'recording01'}],
   [{service:'sc',recording:'123'}, {recording:'123'}],

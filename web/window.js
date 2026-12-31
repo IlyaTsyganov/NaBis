@@ -34,11 +34,13 @@
   document.body.append(startup);
   // The Mac title bar, controls, zoom, drag and resize belong to AppKit.
   // Reserve the same strip in the page, including during WebGL warmup.
+  const version = document.getElementById?.('appVersion');
   if (mac) {
     document.documentElement.classList.add('mac-window');
     const strip = document.createElement('div');
     strip.id = 'windowBar';
-    strip.setAttribute('aria-hidden', 'true');
+    if (version) strip.append(version);
+    else strip.setAttribute('aria-hidden', 'true');
     document.body.prepend(strip);
     let nativeFull = false;
     const sync = () => document.documentElement.classList.toggle(
@@ -59,6 +61,7 @@
   drag.className = 'windowDrag';
   drag.setAttribute('aria-hidden', 'true');
   bar.append(drag);
+  if (version) bar.append(version);
   const paths = {minimize:'M5 12h14', maximize:'M5 5h14v14H5Z',
     restore:'M8 5V3h13v13h-2M3 8h13v13H3Z', close:'M5 5l14 14M5 19 19 5'};
   function button(action, label) {

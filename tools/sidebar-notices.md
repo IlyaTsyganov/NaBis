@@ -15,6 +15,10 @@ is for noncommercial use. The license of each component remains its own.
 - Kim Vocal 2 by Kimberley Jensen. [Permission for use and redistribution](https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/18). See `app/weights/Kim-SOURCE.txt` and `app/weights/Mel-LICENSE.txt`.
 - [Mel-Band RoFormer](https://huggingface.co/audiojs/mel-roformer) and [URKTV Fast V2](https://huggingface.co/urktv/urktv-separation). MIT notices are included in `app/weights`.
 
+## Optional song identification
+
+[ShazamIO](https://github.com/shazamio/ShazamIO) and [shazamio-core](https://github.com/shazamio/shazamio-core) are MIT-licensed third-party packages. Their copyright notices, licenses and Rust dependency notices are included under the corresponding *.dist-info/licenses directories in the bundled Python runtime. When online lyric lookup fails, this unofficial client may send Shazam a short acoustic signature and request metadata. It does not upload the recording.
+
 ## Runtime and media
 
 NaBis uses Python, Node.js, yt-dlp, FFmpeg, ONNX Runtime, CTranslate2 and other components. Package metadata and bundled notices are in `runtime/lib/python3.12/site-packages`. The standalone FFmpeg binary distributed by [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) uses GPL features including x264. See [FFmpeg licensing](https://ffmpeg.org/legal.html), [source](https://ffmpeg.org/download.html) and [GPL](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html). Three.js notices are in `app/web/motion/THREE-LICENSE.txt` and [Manrope](https://github.com/sharanda/manrope) uses the SIL Open Font License.

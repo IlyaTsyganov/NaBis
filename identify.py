@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+import unicodedata
 from difflib import SequenceMatcher
 
 import catalog
@@ -155,6 +156,138 @@ def same_recording(row, artist, title):
         return True
     lead, simple = studio_names(artist, title)
     return identity(a, t) in (identity(artist, title), identity(lead, simple), identity(lead, title))
+
+
+# A description such as "(official audio)" is harmless, but video title
+# parsing can discard everything after it, including "live" or "remix".
+_ALTERNATE = re.compile(
+    r"\b(?:acoustic|акустик\w*|demo|демо|remaster(?:ed)?|ремастер\w*|radio edit|"
+    r"extended|reverb|spedup|speed up|pitch(?:ed)?|reworked|remake|medley|"
+    r"performance|piano version|studio session|tribute|parody|soundalike|"
+    r"in the style of|en vivo|en directo|ao vivo|dal vivo|version live|ライブ|라이브)\b"
+)
+_VIDEO_LABEL = re.compile(r"\b(?:official video|music video|клип)\b")
+
+
+def studio_edition(row):
+    """Conservative guard for automatic replacements, not explicit choices."""
+    for key in ("title", "album", "caption", "uploader"):
+        text = _VIDEO_LABEL.sub(" ", norm(row.get(key, "")))
+        if catalog.BAD.search(text) or catalog.INST.search(text) or _ALTERNATE.search(text):
+            return False
+    return True
+
+
+def studio_tolerance(seconds):
+    """Shared by catalogue filters and the final check on decoded audio."""
+    # Keep the existing allowance for short tracks. Slightly different lead-ins
+    # and fades on longer releases are common, but never allow a long intro.
+    return min(3.0, max(2.0, seconds * 0.012))
+
+
+def audio_artist(row):
+    """Use the release credit, not a display alias or channel suffix."""
+    label = row["artist"]
+    if row.get("service") == "youtube":
+        # Auto-generated Topic channels and VEVO uploads often omit the
+        # artist from the title. Strip only these well-defined suffixes.
+        label = re.sub(r"(?:\s+[-–—]\s+Topic|\s*VEVO)$", "", label, flags=re.I)
+    return label
+
+
+def _guest(text):
+    hit = re.search(r"[\[(](?:feat\.?|ft\.?|при уч\.?)\s+([^\])]+)[\])]\s*$", text, re.I)
+    return artist_key(hit[1]) if hit else ""
+
+
+_SUBTITLE = re.compile(r"(.+?)\s*(?:\(([^()]+)\)|\[([^\[\]]+)\])")
+_CJK_SPACE = re.compile(r"(?<=[ぁ-ヿ㐀-鿿가-힣])\s+(?=[ぁ-ヿ㐀-鿿가-힣])")
+
+
+def _scripts(text):
+    return {unicodedata.name(c, "").partition(" ")[0] for c in text if c.isalpha()}
+
+
+def _parallel_names(first, second):
+    # Require distinct writing systems. In particular, never reorder the
+    # words of a single title or discard a subtitle just because it is short.
+    a, b = _scripts(first), _scripts(second)
+    return bool(a and b and a.isdisjoint(b))
+
+
+def audio_title(title, artist):
+    """Remove only a repeated, independently credited artist at the end."""
+    text = unicodedata.normalize("NFKC", title).strip()
+    pair = re.fullmatch(r"(.+)\s+[-–—|]\s+(.+)", text)
+    if not pair:
+        return text
+    credit = pair[2]
+    alias = _SUBTITLE.fullmatch(credit)
+    if alias and not _guest(credit):
+        name = alias[2] or alias[3]
+        if _parallel_names(alias[1], name) and all(c.isalpha() or c.isspace() for c in name):
+            credit = alias[1]
+    if norm(credit) and norm(credit) == norm(artist):
+        return pair[1].rstrip()
+    return text
+
+
+def _audio_title_key(text):
+    # Metadata frequently drops apostrophes inside contractions.
+    text = re.sub(r"(?<=\w)['’ʼ](?=\w)", "", base_title(text))
+    pair = _SUBTITLE.fullmatch(text)
+    parts = (pair[1], pair[2] or pair[3]) if pair else re.split(r"\s*[|/]\s*|\s+[-–—]\s+", text)
+    if len(parts) == 2 and _parallel_names(*parts):
+        return tuple(sorted(_CJK_SPACE.sub("", norm(p)) for p in parts))
+    return (_CJK_SPACE.sub("", norm(text)),)
+
+
+def compatible_credits(row, artist, title):
+    """Match full credits consistently across audio and lyric catalogues."""
+    label = audio_artist(row)
+    song = catalog.clean_title(row["title"], label)
+    if not norm(label) or not norm(song) or artist_key(label) != artist_key(artist):
+        return False
+    # Do not collapse "Artist, Guest" into "Artist" when choosing an
+    # alternative. Unlike a search hint this choice is not reviewed first.
+    if _guest(song) == _guest(title) and spelling(base_title(song)) == spelling(base_title(title)):
+        return True
+    song, title = audio_title(song, label), audio_title(title, artist)
+    return bool(norm(song) and _guest(song) == _guest(title)
+                and _audio_title_key(song) == _audio_title_key(title))
+
+
+def compatible_audio(row, artist, title):
+    """Automatic audio replacements must also be studio editions."""
+    return studio_edition(row) and compatible_credits(row, artist, title)
+
+
+def music_video(row):
+    """Positive clip evidence, separate from artist and edition checks."""
+    if row.get("service") != "youtube":
+        return False
+    text = norm(row.get("caption"))
+    return bool(re.search(r"\b(?:official (?:music |hd )?video|music video|официальн(?:ый|ое) (?:клип|видео)|клип)\b", text)
+                and not re.search(r"\b(?:trailer|shorts?|teaser|preview|excerpt|fragment|тизер|фрагмент)\b", text))
+
+
+def same_release(first, second, *, display=False):
+    """Only pool interchangeable recordings. Never match by display title alone."""
+    if first.get("key") and (first["service"], first["key"]) == (second["service"], second.get("key")):
+        return True
+    a, b = first.get("duration") or 0, second.get("duration") or 0
+    if min(a, b) <= 31 or not studio_edition(first):
+        return False
+    if abs(a-b) > studio_tolerance(min(a, b)):
+        # A music video with a different edit is usable on its own
+        # timeline. Never treat arbitrary longer audio as the same song.
+        clip = music_video(first) != music_video(second) and min(a, b) >= .65*max(a, b)
+        # A minor difference in a listing can hide a duplicate card, but
+        # never grants permission to substitute that audio or match a file.
+        if not clip and not (display and abs(a-b) <= .06*min(a, b)):
+            return False
+    artist = audio_artist(first)
+    return compatible_audio(second, artist, catalog.clean_title(first["title"], artist))
 
 
 def title_score(q, title, artist):

@@ -128,7 +128,7 @@ class Sites(unittest.TestCase):
                 self.assertFalse(opts.get("nocheckcertificate"))
             with (TemporaryDirectory() as folder, patch("catalog.node_path", return_value="node"),
                   patch("catalog.ffmpeg", return_value="ffmpeg"),
-                  patch("catalog.subprocess.run", return_value=Mock(returncode=1, stderr=b"")) as run):
+                  patch("catalog._run_downloader", return_value=Mock(returncode=1, stderr=b"")) as run):
                 self.assertIsNone(prepare.video_for("Автор", "Песня", 239, Path(folder), item))
                 self.assertEqual(run.call_count, 2)
                 for call in run.call_args_list:

@@ -9,11 +9,13 @@ import sys
 import tempfile
 import threading
 
+from app_version import VERSION
 from music_stream import PLAYABILITY, StreamError
 
 REASONS = set(PLAYABILITY) | {
     "INVALID_RESPONSE", "PLAYABILITY_UNKNOWN", "SESSION_MISSING", "NETWORK_ERROR", "TIMEOUT",
     "WRONG_RECORDING", "NO_AAC", "INVALID_LENGTH", "INVALID_RANGE", "AUDIO_CHANGED", "EXPIRED",
+    "NO_AUDIO_FORMAT", "HTML_RESPONSE", "TOO_LARGE",
 }
 
 
@@ -27,7 +29,7 @@ def describe(error: StreamError) -> str:
     arch = platform.machine().lower()
     if arch not in ("arm64", "aarch64", "x86_64", "amd64", "x86", "i386"):
         arch = "other"
-    parts = ["NaBis 1.6.0", f"{system} {arch}", f"stage={stage}", f"reason={reason}",
+    parts = [f"NaBis {VERSION}", f"{system} {arch}", f"stage={stage}", f"reason={reason}",
              "action=sing", "session=guest"]
     if stage == "delivery":
         parts.append("source=OK")
@@ -36,9 +38,12 @@ def describe(error: StreamError) -> str:
         parts.append(f"hint={hint}")
     if re.fullmatch(r"[0-9]{1,19}-[0-9]{1,19}", fields.get("range", "")):
         parts.append("range=" + fields["range"])
-    for key in ("received", "itag", "ttl_s", "redirects", "initial_wait_ms", "retries", "retry_wait_ms"):
+    for key in ("received", "itag", "ttl_s", "redirects", "initial_wait_ms", "retries", "retry_wait_ms",
+                "retry_after", "resumed"):
         if type(fields.get(key)) is int:
             parts.append(f"{key}={fields[key]}")
+    if fields.get("codec") in ("AAC", "Opus", "MP3", "FLAC", "Vorbis", "Ogg", "WebM"):
+        parts.append("codec=" + fields["codec"])
     if fields.get("renewal") in ("EXPIRED", "HTTP_410", "HTTP_403"):
         parts.append("renewal=" + fields["renewal"])
     parts.append(datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"))

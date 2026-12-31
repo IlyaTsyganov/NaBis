@@ -44,6 +44,18 @@ class Editor(unittest.TestCase):
         self.before = deepcopy(song)
         self.text = server.media("demo", "words.lrc").body.decode()
 
+    def test_recognition_warning_survives_time_changes_only(self):
+        from lyric_editor import revise
+        original = dict(self.before, lyrics_source="", lyrics_recognized=True)
+        changed = deepcopy(original["lines"])
+        changed[-1][-1][2] += .1
+        updated = revise(original, {"text": lyrics.lrc(changed, exact_gaps=True)})
+        self.assertTrue(updated["lyrics_recognized"])
+        self.assertIn("Возможны ошибки", updated["notes"][-1])
+        changed[-1][-1][0] = "maree"
+        corrected = revise(updated, {"text": lyrics.lrc(changed, exact_gaps=True)})
+        self.assertFalse(corrected.get("lyrics_recognized"))
+
     def draft(self):
         return server.lyrics_draft(HOST, "demo")
 

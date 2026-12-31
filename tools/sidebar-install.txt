@@ -15,13 +15,15 @@ Apple Silicon, macOS 15 или новее
 без обращения в сеть, в разделе «Дополнительно» отключи поиск
 недостающих материалов. Сохранённые песни работают офлайн.
 
-Программа проверяет стабильные обновления на GitHub в фоне, если
-подключение позволяет. Проверенная версия устанавливается
-автоматически при обычном выходе. При сбое загрузки остаётся текущая.
+Проверка и установка обновлений с GitHub выполняются автоматически
+только при запуске, до открытия библиотеки. Без сети или при ошибке
+откроется текущая версия. Во время сеанса обновлений нет.
 
 Телефон, другой компьютер и ТВ подключаются через браузер в той же домашней
-сети. На Mac открой «Устройства» → «Подключить устройство». Не закрывай
-приложение на Mac. После сеанса отключи сетевой доступ.
+сети. В «Устройствах» выбери, где петь. Выбери «На этом компьютере»,
+чтобы управлять с телефона, или «На другом устройстве», чтобы открыть
+караоке на ТВ. Включи доступ и следуй подсказкам на экране.
+Оставь NaBis открытым на Mac. После сеанса отключи доступ.
 
 NaBis for Mac
 Apple Silicon, macOS 15 or later
@@ -31,8 +33,9 @@ from Applications. All models are bundled. No compiler or setup is required.
 This preview has no Apple notarization. Verify the download source first.
 If macOS cannot verify the developer, see https://support.apple.com/102445
 Online catalogs require internet access. Saved songs work offline.
-The app checks GitHub for stable releases on eligible connections and
-installs verified updates automatically on quit. If the download fails,
-the installed app remains in place.
-For a phone, computer or TV, keep NaBis open and connect a browser on the
-same trusted network through Devices. Turn off sharing after the session.
+NaBis checks GitHub and installs verified updates only at startup,
+before opening your library. If offline or an update fails, NaBis opens
+the current version. Updates never interrupt your session.
+In Devices, choose On this computer to control the Mac from your phone,
+or On another device to sing on a TV. Enable access and follow the prompts.
+Keep NaBis open, use the same trusted network, and turn off sharing when done.

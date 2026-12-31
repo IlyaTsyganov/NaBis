@@ -65,7 +65,16 @@ with tempfile.TemporaryDirectory() as home:
                 assert len(list((root / "weights").glob("*.onnx"))) == 3
                 page = opener.open(url + "/", timeout=4).read()
                 assert b'wordLine' not in page and b'songProgress' in page
-                assert b'/desktop.js' in page and b'modelChoice' in page and b'id="demo"' not in page
+                assert b'/desktop.js' in page and b'id="demo"' not in page
+                sidebar = os.getenv("NABIS_SIDEBAR") == "1"
+                assert (b'id="modelChoice"' in page) == (not sidebar)
+                assert (b'id="source"' in page) == (not sidebar)
+                assert (b'/motion/guide.js' in page) == sidebar
+                if sidebar:
+                    from shazamio import Shazam
+                    assert callable(Shazam.recognize) and (root / "song_recognition.py").is_file()
+                for module in ("download_worker.py", "media_transfer.py"):
+                    assert (root / module).is_file()
                 for path in ("/desktop.js", "/window.js", "/window.css", "/bass.js", "/limiter.js",
                              "/encore.js", "/motion/three.min.js", "/motion/stage.css",
                              "/motion/turn.js", "/motion/scores.js", "/motion/phrases.js",

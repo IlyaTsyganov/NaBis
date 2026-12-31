@@ -42,8 +42,7 @@ const ctx = {
 vm.runInNewContext(part('function slider(', 'let toastTimer') +
   part("click('startQueue',", 'let song = null') +
   part('function settings(remote', 'function fullscreen(') +
-  part('async function receive(', 'audio.onpause =') +
-  library.slice(library.indexOf('function devices()'),library.indexOf('function fileForm(')),ctx);
+  part('async function receive(', 'audio.onpause ='),ctx);
 const status = tv => { ctx.data.tv = tv; ctx.renderRemote(); };
 const flush = () => timers.splice(0).forEach(fn=>fn());
 const input = (control,value) => {control.value=value;control.oninput();};
@@ -80,24 +79,127 @@ function songActions(){
   assert.match(popup.innerHTML,/Изменить текст.*Сверить с вокалом.*Удалить песню/);
 }
 
+async function fullController() {
+  const source=fs.readFileSync(require.resolve('../web/motion/remote.js'),'utf8');
+  const make=()=>{
+    const names=new Set();
+    return {...node(),hidden:false,firstElementChild:{},
+      append(child){child.parentNode=this;},prepend(){},replaceChildren(){this.innerHTML='';},
+      classList:{toggle(name,on){if(on)names.add(name);else names.delete(name);},contains:name=>names.has(name)},
+      addEventListener(event,listener){this['on'+event]=listener;},
+      setAttribute(){},removeAttribute(){},querySelector:()=>controls.summary};
+  };
+  for(const id of ['summary','mini','miniStop','remote','remoteSeek','remoteNext','remoteToggle','remoteVoice','remoteVol',
+      'remoteVoiceMute','remoteVolMute','remoteVoicePercent','remoteVolPercent','remoteVoiceRow',
+      'shade','sideJobs',...[...source.matchAll(/ id="(\w+)"/g)].map(m=>m[1])]) controls[id]=make();
+  $('remoteSeek').max=1000;
+  $('shade').hidden=$('sideJobs').hidden=$('remote').hidden=true;
+  let assignments=0;
+  const toasts=[];
+  Object.assign(ctx,{
+    live:true,song:null,document:{body:make(),addEventListener(){}},main:make(),
+    window:{addEventListener(){},NaBisDesk:{guest:true,remoteArt(t){assignments++;return t.cover?'image':'vinyl';}}},
+    clearTimeout(){},performance:{now:()=>0},notify:message=>toasts.push(message),
+  });
+  ctx.byId.a={id:'a',duration:211,artist:'Artist',title:'A',cover:'one',vocal:true};
+  ctx.byId.b={id:'b',duration:200,artist:'Singer',title:'B'};
+  vm.runInNewContext(source,ctx);
+  const remote=ctx.window.NaBisRemote, panel=$('remote');
+  const full=()=>panel.classList.contains('isFull');
+  const swipe=(bar,dx,dy=0,finish='pointerup',change=()=>{})=>{
+    bar.offsetWidth=360;
+    bar.setPointerCapture=()=>{};
+    const start={pointerType:'touch',pointerId:1,isPrimary:true,clientX:180,clientY:100};
+    const end={...start,clientX:180+dx,clientY:100+dy};
+    bar.onpointerdown(start);
+    bar.onpointermove(end);
+    change();
+    bar['on'+finish]({...end,type:finish,target:bar});
+  };
+  $('stopRemote').click=()=>$('stopRemote').onclick();
+  const previous={...a,time:65,playing:true,host:true};
+  status(previous);
+  assert(full()&&panel.parentNode===ctx.document.body);
+  assert.equal($('remoteScreen').textContent,'Караоке на основном компьютере');
+  assert.equal($('remoteArt').innerHTML,'image');
+  assert.equal($('remoteTime').textContent,'65','clock uses seconds, not a rounded slider step');
+  const pause=$('remoteToggle').onclick();
+  status(previous); // Poll still reports playing, as it did before pause.
+  const resume=$('remoteToggle').onclick();
+  await Promise.all([pause,resume]);
+  assert.deepEqual(sent.splice(0),[['toggle','a',false,11,'first'],['toggle','a',true,11,'first']]);
+  status(previous);
+  assert.equal($('remoteVoicePercent').textContent,'25%');
+  await $('remoteVoiceMute').onclick();
+  assert.equal($('remoteVoicePercent').textContent,'0%');
+  status(previous);
+  assert.equal($('remoteVoicePercent').textContent,'0%','a delayed poll must not undo mute');
+  status({...previous,vocal:0});
+  await $('remoteVoiceMute').onclick();
+  assert.deepEqual(sent.splice(0),[['vocal','a',0,11,'first'],['vocal','a',.25,11,'first']]);
+  assert($('remotePrev').disabled);
+  status({...previous,hasPrevious:true});
+  await $('remotePrev').onclick();
+  assert.deepEqual(sent.splice(0),[['previous','a',null,11,'first']]);
+  for(const [mode,name] of [['shuffle','Вперемешку'],['repeat','Повтор песни'],
+      ['stop','Остановиться после песни'],['order','По порядку']]) {
+    await $('remoteMode').onclick();
+    assert.deepEqual(sent.splice(0),[['mode','a',mode,11,'first']]);
+    assert.equal($('remoteModeHint').textContent,name);
+    status({...previous,mode});
+    assert.equal($('remoteModeHint').textContent,name);
+  }
+  assert.deepEqual(toasts,[],'mode feedback never covers the remote buttons');
+  $('remoteFold').onclick();
+  assert.equal($('remoteModeHint').textContent,'');
+  status(previous);
+  assert(!full()&&panel.parentNode===ctx.main,'poll must not expand a minimized remote');
+  swipe(panel,38);
+  swipe(panel,-138,0,'pointercancel');
+  swipe(panel,132,165);
+  swipe(panel,136,0,'pointerup',()=>status({...previous,playback:12}));
+  assert.deepEqual(sent,[],'short, cancelled, diagonal and stale gestures cannot stop a song');
+  status(previous);
+  swipe(panel,-138);
+  assert.deepEqual(sent.splice(0),[['stop','a',null,11,'first']]);
+  $('summary').onclick();
+  assert(full());
+  swipe(panel,150);
+  assert.equal(assignments,1,'same cover survives polls and expand/minimize');
+  assert.deepEqual(sent,[],'opening a controller must not replay the song');
+  remote.request('b');
+  assert.equal($('remoteArt').innerHTML,'vinyl');
+  assert($('remoteToggle').disabled&&$('stopRemote').disabled);
+  await $('stopRemote').onclick();
+  assert.deepEqual(sent,[],'a pending request cannot stop the previous playback');
+  remote.minimize();
+  swipe(panel,135);
+  assert.deepEqual(sent,[],'swiping a pending selection cannot stop the prior song');
+  status({...a,id:'b',playback:12,loading:true});
+  assert(!full());
+  assert($('remoteVoiceRow').hidden);
+  assert($('remoteToggle').disabled&&!$('stopRemote').disabled);
+  status({...a,id:'b',playback:12});
+  assert(!full()&&!$('remoteToggle').disabled);
+  remote.open();
+  await Promise.all([$('remoteForward').onclick(),$('remoteForward').onclick(),$('remoteBack').onclick()]);
+  assert.deepEqual(sent.splice(0),[10,10,-10].map(delta=>['jump','b',delta,12,'first']));
+  status(null);
+  assert(!full()&&panel.hidden&&!ctx.document.body.classList.contains('remoteExpanded'));
+  assert.equal($('remoteArt').innerHTML,'');
+  ctx.song=ctx.byId.a;
+  $('miniStop').click=()=>sent.push('stop');
+  swipe($('mini'),132,0,'pointerup',()=>{ctx.loadNo++;});
+  assert.deepEqual(sent,[],'a different local playback must survive');
+  swipe($('mini'),132);
+  assert.deepEqual(sent.splice(0),['stop']);
+}
+
 async function check() {
   songActions();
-  status({id:'', screen:'first', volume:.4});
-  ctx.devices();
-  const staleScreen = $('manageScreen');
-  status(null);
-  assert.equal($('manageScreen'),undefined);
-  staleScreen.onclick();
-  assert.deepEqual(applied,[], 'a stale Devices button cannot start the local TV');
-  ctx.devices();
-  $('manageScreen').onclick();
-  assert.deepEqual(applied.splice(0),['display']);
+  // Pairing and stale device rows are exercised separately in devices.cjs.
   ctx.guest=true;
-  ctx.devices();
-  assert.equal($('manageNetwork'),undefined,'guest cannot configure access');
   status({id:'', screen:'first', volume:.4});
-  ctx.devices();
-  assert.equal($('manageScreen'),undefined,'guest cannot disconnect another display');
   assert.equal($('remote').hidden,false,'the paired remote is still available');
   $('remoteToggle').onclick();
   assert.deepEqual(sent.splice(0),[['toggle','',true,null,'first']]);
@@ -146,17 +248,15 @@ async function check() {
   flush();
   assert.deepEqual(sent.splice(0),[['seek','a',.35,11,'first']]);
 
-  const plus = shifts().find(b=>b.dataset.shift==='words' && b.dataset.by==='0.1');
-  await plus.onclick();
-  const [offset] = sent.splice(0);
-  assert.equal(offset[0],'offset');
-  assert.equal(offset[1],'a');
-  assert.equal(offset[3],11);
+  assert.equal(shifts().length,0,'a ready song never exposes timing adjustments on the remote');
+  assert.equal($('resetShift'),undefined);
+  // An old client can still have an earlier command in the same batch.
+  const offset = ['words',.1];
   ctx.song={id:'a'};
   ctx.loadNo=12;
-  await ctx.receive({op:'offset',id:'a',playback:11,value:offset[2],screen:'first'});
+  await ctx.receive({op:'offset',id:'a',playback:11,value:offset,screen:'first'});
   assert.deepEqual(applied,[],'earlier commands in the batch can change playback');
-  await ctx.receive({op:'offset',id:'a',playback:12,value:offset[2],screen:'first'});
+  await ctx.receive({op:'offset',id:'a',playback:12,value:offset,screen:'first'});
   assert.deepEqual(applied.splice(0),[['words',.1]]);
   for (const op of ['stop','skip','toggle']) {
     const event = {op,id:'a',playback:12,screen:'first',value:false};
@@ -196,8 +296,7 @@ async function check() {
   assert.equal(seek.value,30);
   await seek.onchange();
   assert.equal($('remoteVoice'),undefined);
-  await plus.onclick();
-  const old = shifts()[0];
+  const old = $('stopRemote');
   status(null);
   assert($('remote').hidden);
   assert.equal($('content'),undefined);
@@ -208,6 +307,7 @@ async function check() {
   controls.content = {};
   status(null);
   assert($('content'),'other dialogs stay open');
+  await fullController();
   console.log('Remote waits for songs, mirrors volume, releases gestures and retires stale controls');
 }
 check().catch(error=>{console.error(error);process.exitCode=1;});

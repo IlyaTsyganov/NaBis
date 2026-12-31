@@ -3,6 +3,7 @@
 // The same locally rendered stage microphone travels from the home screen to
 // the preparation screen. Generate its mesh once, animate only the composition.
 window.Encore = (() => {
+  const web = !!window.NaBisLyrics;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const tau = Math.PI * 2;
   const canvas = document.createElement('canvas');
@@ -129,7 +130,7 @@ window.Encore = (() => {
     band(-126, 128, 5, steel, 13);
     return true;
   }
-  const hasMic = buildMicrophone();
+  let hasMic = !web && buildMicrophone();
   function microphone() {
     const img = canvas.cloneNode();
     img.className = 'encoreMic';
@@ -161,12 +162,34 @@ window.Encore = (() => {
     sleeve.append(group);
     sleeve.classList.add('encoreArt');
   }
-  artwork();
+  if (!web) artwork();
+
+  // Fetch models on demand for playback or a tap on an idle remote.
+  // Simply pairing, browsing and changing theme need no 3D library.
+  let models;
+  function prime() {
+    if (!web || reduced.matches || document.hidden || !window.WebGL2RenderingContext)
+      return Promise.resolve(false);
+    if (window.makeDJ) return Promise.resolve(true);
+    if (!models) {
+      const script = document.createElement('script');
+      script.src = '/motion/instruments.js';
+      models = new Promise(resolve => {
+        script.onload = script.onerror = () => {
+          script.remove();
+          models = null;
+          resolve(!!window.makeDJ);
+        };
+        document.head.append(script);
+      });
+    }
+    return models;
+  }
 
   // A native dialog gives the cancellable loading state a focus boundary.
   // Each transition owns its animations and callbacks, including during seeks.
   let session = null, serial = 0;
-  function progress(percent, message, id) {
+  function progress(percent, message, id, download = '') {
     const s = session;
     if (!s || (id != null && id !== s.id) || s.releasing || s.failed) return;
     const value = Math.min(100, Math.max(0, Math.round(Number(percent) || 0)));
@@ -177,6 +200,7 @@ window.Encore = (() => {
       s.frame.style.setProperty('--ready',value+'%');
     }
     if (message && message !== s.text.textContent) s.text.textContent = message;
+    if (download !== s.download.textContent) s.download.textContent = download;
   }
 
   function close(id) {
@@ -189,6 +213,10 @@ window.Encore = (() => {
     s.abort.abort();
     if (s.layer.open && s.layer.close) s.layer.close();
     s.layer.remove();
+    if (web) {
+      window.OrbitStudio.release();
+      s.canvas.width=s.canvas.height=s.ribbon.width=s.ribbon.height=1;
+    }
     document.body.classList.remove('encoreOpen');
     if (s.resolve) s.resolve(false);
   }
@@ -209,12 +237,13 @@ window.Encore = (() => {
           '<div class="encoreInfo"><h2></h2><p></p></div>'+
         '</div>'+
         `<div class="encoreFoot"><div class="encoreProgress"><span class="encoreNumber" role="progressbar" aria-label="${tr('Подготовка')}" aria-valuemin="0" aria-valuemax="100"></span>`+
-          '<div class="encoreSummary"><span class="encoreMessage" role="status" aria-live="polite"></span><small></small></div></div>'+
+          '<div class="encoreSummary"><span class="encoreMessage" role="status" aria-live="polite"></span><small></small><small data-download></small></div></div>'+
           `<button class="encoreCancel" type="button">${tr('Отменить')}</button></div>`+
       '</div>';
     const get = selector => layer.querySelector(selector);
     s.number = get('.encoreNumber');
     s.text = get('.encoreMessage');
+    s.download = get('[data-download]');
     s.frame = get('.encoreFrame');
     const minimize = get('.encoreHide'), cancel = get('.encoreCancel');
     get('h2').textContent = title || tr('Подготовка караоке');
@@ -248,7 +277,7 @@ window.Encore = (() => {
     return s;
   }
 
-// Stage motion follows preparation events. Only the initiating client owns the transition.
+// Only the output screen owns the transition, even for remote commands.
   const unit=x=>Math.max(0,Math.min(1,x));
   function ramp(x,a,b){const u=unit((x-a)/(b-a));return u*u*(3-2*u)}
   const looks={
@@ -262,6 +291,13 @@ window.Encore = (() => {
     violin:{color:'#ffd79b',ink:'#ffc796',span:830,height:940,cy:.36},
     trumpet:{color:'#ffe699',ink:'#ffd270',span:850},
     accordion:{color:'#9bffdf',ink:'#8fffee',span:793}
+  };
+  // The model lighting stays the same. Only the line art and tap rings
+  // need darker pigments over the light paper, including in a live theme change.
+  const paperInk={
+    dj:'#146ca2', vinyl:'#7147b5', tape:'#bd502a', keys:'#007d76',
+    guitar:'#c4492b', drums:'#8543b0', mic:'#9a6011', violin:'#aa4f21',
+    trumpet:'#95610e', accordion:'#087869',
   };
   const time=()=>performance.now();
   const surfaces={canvas:document.createElement('canvas'),ribbon:document.createElement('canvas')};
@@ -281,19 +317,19 @@ window.Encore = (() => {
   }
   function atmosphere(g,s,seconds,open,away){
     const t=seconds*.42;
-    const c=s.look.ink, move=Math.sin(t*.84), k=s.variant;
+    const light=!!s.paperInk, c=s.paperInk || s.look.ink, move=Math.sin(t*.84), k=s.variant;
     g.save();g.globalAlpha*=open*(1-away);
     // Each object gets a different way of tracing its motion in space.
-    g.lineWidth=1.1;
+    g.lineWidth=light?1.7:1.1;
     if(k==='vinyl'||k==='trumpet'){
       g.rotate((k==='trumpet'?-.12:-.255)+.045*move);
       for(let j=0;j<7;j++){
         g.beginPath();g.ellipse(0,0,525+j*19,155+j*9,0,0,tau);
-        g.strokeStyle=c+(j===0?'5a':'22');g.stroke();
+        g.strokeStyle=c+(light ? (j===0?'a6':'60') : (j===0?'5a':'22'));g.stroke();
       }
       for(let j=0;j<5;j++){
         let a=t*.35+1.66*j;
-        star(g,(525+j*19)*Math.cos(a),(155+j*9)*Math.sin(a),6+(j%3)*3,j%2?c:'#f0ffb3');
+        star(g,(525+j*19)*Math.cos(a),(155+j*9)*Math.sin(a),6+(j%3)*3,j%2?c:light?'#bd6720':'#f0ffb3');
       }
     }else if(k==='tape'){
       g.rotate(.20);
@@ -305,7 +341,7 @@ window.Encore = (() => {
         }
         const band=g.createLinearGradient(-680,0,680,0);['#09020a21','#09020ada','#09020ae7','#09020ada','#09020a21'].forEach((col,i)=>band.addColorStop(i/4,col));
         g.strokeStyle=band;g.lineWidth=14;g.stroke();
-        g.translate(0,-6);g.lineWidth=1.3;g.strokeStyle='#ffa16a82';g.stroke();g.translate(0,6);
+        g.translate(0,-6);g.lineWidth=1.3;g.strokeStyle=light?c:'#ffa16a82';g.stroke();g.translate(0,6);
       }
     }else if(k==='mic'){
       const choir=s.actor?EncorePhrases.frame('mic',seconds):null;
@@ -314,14 +350,17 @@ window.Encore = (() => {
           (.69+.31*Math.cos(j*.19)+.2*Math.sin(j*.33+1.9*t)+.18*Math.sin(j*.8-2.6*t));
         const h=Math.abs(amp)*(.5+.51*Math.sin(j/67*Math.PI));
         const x=(j-33.5)*20;
-        g.fillStyle=c+(j%4?'22':'38');
-        g.beginPath();g.roundRect(x-2,-h,4,h*2,2);g.fill();
+        g.fillStyle=c+(light ? (j%4?'57':'83') : (j%4?'22':'38'));
+        g.beginPath();
+        if(g.roundRect)g.roundRect(x-2,-h,4,h*2,2);
+        else g.rect(x-2,-h,4,h*2);
+        g.fill();
       }
     }else if(k==='drums'){
       for(let j=0;j<8;j++){
         const p=(j/8+t*.133)%1;
         g.beginPath();g.ellipse(0,0,180+610*p,57+199*p,-.14,0,tau);
-        g.globalAlpha=open*(1-away)*Math.sin(Math.PI*p)*.31;
+        g.globalAlpha=open*(1-away)*Math.sin(Math.PI*p)*(light ? .64 : .31);
         g.strokeStyle=c;g.stroke();
       }
     }else if(k==='guitar'||k==='violin'){
@@ -332,7 +371,7 @@ window.Encore = (() => {
           const y=(j-2.5)*25+Math.cos(x*.004)*Math.sin(j*.753+2.7*t)*Math.sin(x*.022+t*4)*22;
           g.lineTo(x,y);
         }
-        g.strokeStyle=c+(j%3===0?'79':'47');g.lineWidth=1.65-j*.16;g.stroke();
+        g.strokeStyle=c+(light ? (j%3===0?'b8':'7d') : (j%3===0?'79':'47'));g.lineWidth=(light?2.12:1.65)-j*.16;g.stroke();
       }
 
     }else {
@@ -342,7 +381,7 @@ window.Encore = (() => {
           const y=68*Math.sin(x*.006+t*.7+j*.32)-x*.21+34*Math.cos(x*.012-t*1.3)+j*21;
           g.lineTo(x,y-38);
         }
-        g.strokeStyle=c+(j===2?'5a':'26');g.stroke();
+        g.strokeStyle=c+(light ? (j===2?'a6':'68') : (j===2?'5a':'26'));g.stroke();
       }
     }
     for(let j=0;j<32;j++){
@@ -350,10 +389,10 @@ window.Encore = (() => {
       const r=300+(j%8)*41;
       let x=Math.cos(angle)*r,y=Math.sin(angle)*r*.47;
       let glow=.44+.38*Math.cos(t*2.5+j);
-      g.globalAlpha=open*(1-away)*glow;
+      g.globalAlpha=open*(1-away)*(light ? .26+.74*glow : glow);
       if(j%5===1)star(g,x,y,6+glow*6,c);
       else{
-        g.fillStyle=j%2===0?c:'#fff';
+        g.fillStyle=j%2===0?c:light?'#cf6837':'#fff';
         g.beginPath();g.arc(x,y+7*Math.sin(t*.9+j),1.25,0,tau);g.fill();
       }
     }
@@ -401,10 +440,27 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
 
     const y=s.look.cy??(a/b<.94?.425:.392);
     g.setTransform(density*size,0,0,density*size,W/2,H*y);
+    s.paperInk=document.body.dataset.theme==='light'?paperInk[s.variant]:null;
     atmosphere(g,s,reduced.matches?0:t,visible,0);
-    if(s.actor)OrbitStudio.draw(s,reduced.matches?EncoreTurn.arrival+EncoreTurn.coast:t,enter,exit,(s.value||0)/100,a,b,size,y,density);
-    else {
-      s.sheet.style.clipPath='inset(0 0 0 '+(100*exit*exit)+'%)';
+    if(s.actor) {
+      try {
+        OrbitStudio.draw(s,reduced.matches?EncoreTurn.arrival+EncoreTurn.coast:t,enter,exit,(s.value||0)/100,a,b,size,y,density);
+      } catch (error) {
+        if(!web)throw error;
+        still(s);
+      }
+    }
+    if(!s.actor) {
+      if(s.tap && enter<1) {
+        OrbitStudio.ripple(s,enter,a,b,density);
+        const remaining=(1-enter)**2.35;
+        if(s.art)s.art.style.transform='translate('+((s.origin.x-.5)*a*remaining)+'px,'+
+          ((s.origin.y-.345)*b*remaining)+'px) rotate('+(21-215*remaining)+'deg) scale('+(1-.99*remaining)+')';
+      } else {
+        if(s.art)s.art.style.transform='';
+        s.ribbon.hidden=true;
+        s.sheet.style.clipPath='inset(0 0 0 '+(100*exit*exit)+'%)';
+      }
     }
   }
   // Shuffle each set once, avoiding a repeated instrument at the boundary.
@@ -420,40 +476,58 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     }
     return previous=deck.pop();
   }
+  function still(s){
+    s.actor=null;
+    s.layer.querySelector('.orbitModel')?.remove();
+    if(!hasMic)hasMic=buildMicrophone();
+    if(hasMic){
+      const art=s.art=microphone();
+      art.className='stillArt';
+      s.canvas.after(art);
+    }
+  }
   function create(info){
     const s=mount(info);
     s.origin=info.origin||null;
+    s.tap=!!(s.origin && window.NaBisSidebar);
     s.compact=info.ready===true;
-    s.variant=nextInstrument();
+    s.variant=typeof info.instrument==='string' && Object.hasOwn(looks,info.instrument)
+      ? info.instrument : nextInstrument();
     s.direction='auto';
     s.look=looks[s.variant];s.layer.className='encoreLayer instrumentTransition object-'+s.variant;
     s.layer.style.setProperty('--tone',s.look.color);
     s.bg=s.layer.querySelector('.encoreAtmosphere');
     s.caption=s.frame.querySelector('.encoreHero');
     s.sheet=document.createElement('div');s.sheet.className='loadingView';
+    if(s.tap)s.sheet.style.clipPath='inset(50%)';
     s.canvas=surfaces.canvas;s.canvas.className='motionSurface';
-    s.ribbon=surfaces.ribbon;s.ribbon.className='trail';
+    s.ribbon=surfaces.ribbon;s.ribbon.className='trail';s.ribbon.hidden=false;
     s.sheet.append(s.bg,s.canvas,s.frame);
     s.layer.append(s.sheet,s.ribbon);s.ctx=s.canvas.getContext('2d');
-    if(reduced.matches || !window.OrbitStudio?.attach(s)){
-      if(hasMic){
-        const art=microphone();
-        art.className='stillArt';
-        s.canvas.after(art);
-      }
-    }
-    s.clock=EncoreTurn.createClock();
-    s.fadeSound=info.fadeSound ?? window.EncoreSound?.ambience();
+    if(!info.silent)s.fadeSound=info.fadeSound ?? window.EncoreSound?.ambience();
     const tick=()=>{
       if(s!==session || s.failed)return;
       update(s,s.clock.step(time()));
       if(s===session && !reduced.matches)s.raf=requestAnimationFrame(tick);
     };
-    reduced.addEventListener('change',()=>{
-      cancelAnimationFrame(s.raf);
+    const start=()=>{
+      s.starting=null;
+      if(session!==s || s.failed)return;
+      if(reduced.matches || !window.OrbitStudio?.attach(s))still(s);
+      // A slow browser must not stretch the intro to many seconds.
+      s.clock=EncoreTurn.createClock(web ? Infinity : undefined);
+      reduced.addEventListener('change',()=>{
+        cancelAnimationFrame(s.raf);
+        tick();
+      },{signal:s.abort.signal});
       tick();
-    },{signal:s.abort.signal});
-    tick();
+      // Don't charge first-use shader compilation against the tap animation.
+      if(web && s===session)s.clock=EncoreTurn.createClock(Infinity);
+    };
+    if(web && !window.makeDJ && !reduced.matches && !document.hidden){
+      // A missing or slow optional asset must not block playback.
+      s.starting=Promise.race([prime(),new Promise(resolve=>setTimeout(resolve,900))]).then(start,start);
+    }else start();
     return s;
   }
   function begin(info={}){return create(info).id}
@@ -511,6 +585,7 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     if(id!=null&&session?.id!==id)return Promise.resolve(false);
     if(!session){onCovered?.();return Promise.resolve(true)}
     const s=session;
+    if(s.starting)return s.starting.then(()=>session===s && !s.failed ? reveal(id,onCovered) : false);
     if(s.promise)return s.promise;
     progress(100,tr('Можно петь'));
     s.promise=new Promise(resolve=>s.resolve=resolve);
@@ -531,6 +606,7 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     return s.promise;
   }
   const warmup={prepared:0,fallback:false};
+  if(web)return {begin,progress,reveal,close,fail,nextInstrument,prime,active:id=>session?.id===id && !session?.returning};
   prepareSurfaces();
   const graphics=reduced.matches?Promise.resolve({prepared:0,reduced:true}):window.OrbitStudio.prewarm(looks);
   const fonts=document.fonts?document.fonts.load('600 16px Manrope').catch(()=>[]):Promise.resolve([]);
@@ -541,5 +617,5 @@ const IN=EncoreTurn.arrival*1000, OUT=EncoreTurn.departure*1000;
     warmup.fonts=faces.length;
     Object.assign(warmup,status);return warmup;
   });
-  return {begin,progress,reveal,close,fail,ready,warmup,active:id=>session?.id===id && !session?.returning};
+  return {begin,progress,reveal,close,fail,nextInstrument,ready,warmup,active:id=>session?.id===id && !session?.returning};
 })();

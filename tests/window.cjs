@@ -60,6 +60,12 @@ console.log('Native caption commands, restore state, sizing grips, search select
   assert(classes.has('mac-window') && classes.has('native-window'));
   assert.deepEqual(macDoc.body.children.map(c=>c.id),['windowBar','startupCover']);
   assert.equal(macDoc.body.children[0].children.length,0);
+  const label = new Element();
+  const appDoc = {...macDoc, body:new Element(), events:{}, getElementById:id=>id==='appVersion'?label:null};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../web/window.js'),'utf8'),
+    {document:appDoc, window:{...macWindow,addEventListener(){}},tr:s=>s,i18n:{lang:'ru',onChange(){}}});
+  assert.deepEqual(appDoc.body.children[0].children,[label]);
+  assert.equal(appDoc.body.children[0]['aria-hidden'],undefined);
   listeners['nabis-fullscreen']({detail:true});
   assert(classes.has('native-fullscreen'));
   macDoc.fullscreenElement={};

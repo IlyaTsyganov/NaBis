@@ -213,6 +213,111 @@ class DisplayCommands(unittest.IsolatedAsyncioTestCase):
         server.control(self.req, seek)
         self.assertEqual(server.poll(self.body, self.req)["events"], [seek])
 
+    @patch.object(server, "SIDEBAR", True)
+    async def test_mirrored_instrument_key_is_optional_and_bounded(self):
+        server.poll(self.body, self.req)
+        for key in ('drums', 'a'*25, 'bad/key', None, [], 2):
+            with patch.object(server, "get_song", return_value={}):
+                server.control(self.req,dict(op='play',id='t',instrument=key,screen=self.screen))
+            event, = server.poll(self.body, self.req)['events']
+            self.assertEqual(event.get('instrument'), 'drums' if key == 'drums' else None)
+
+    @patch.object(server, "SIDEBAR", True)
+    async def test_remote_tap_sends_only_normalised_coordinates(self):
+        server.poll(self.body, self.req)
+        for point in ({"x":0,"y":.88,"width":50}, {"x":1.1,"y":0}, {"x":True,"y":1}, None):
+            with patch.object(server, "get_song", return_value={}):
+                server.control(self.req,dict(op='play',id='t',origin=point,screen=self.screen))
+            event, = server.poll(self.body, self.req)['events']
+            self.assertEqual(event.get('origin'), {"x":0,"y":.88} if point and "width" in point else None)
+
+    @patch.object(server, "SIDEBAR", True)
+    async def test_navigation_targets_only_the_current_playback_and_available_history(self):
+        target = dict(id="t", playback=17, screen=self.screen, value=None)
+        server.poll(self.body, self.req)
+        self.assertTrue(server.control(self.req, target | dict(op="previous"))["stale"])
+        current = self.body | {"status": self.body["status"] | {"mode":"order", "hasPrevious":True}}
+        self.assertTrue(server.poll(current, self.req)["tv"]["hasPrevious"])
+        events = []
+        for op, value in (("previous", None), ("jump", -10), ("jump", 10), ("mode", "repeat"),
+                          ("mode", "order"), ("mode", "shuffle"), ("mode", "stop")):
+            event = target | dict(op=op, value=value)
+            for stale in (dict(id="other"), dict(playback=16), dict(screen="old")):
+                self.assertTrue(server.control(self.req, event | stale)["stale"])
+            server.control(self.req, event)
+            events.append(event)
+        for op, value in (("jump", 0), ("jump", 11), ("jump", "10"), ("mode", "invalid")):
+            with self.assertRaises(server.UserError):
+                server.control(self.req, target | dict(op=op, value=value))
+        loading = current | {"status":current["status"] | {"loading":True}}
+        self.assertEqual(server.poll(loading, self.req)["events"], events)
+        for event in events:
+            self.assertTrue(server.control(self.req, event)["stale"])
+        self.assertFalse(server.commands)
+
+    @patch.object(server, "SIDEBAR", True)
+    async def test_shuffle_reserves_only_ready_occurrences_and_preserves_order(self):
+        server.songs.update(dict.fromkeys(["a", "b", "c"], {}))
+        initial = ["pending", "a", "b", "c", "a"]
+        server.playlist[:] = initial
+        request = dict(op="next", client="tv", shuffle=True, reserve=True, current="b", seen=["a", "b"])
+        first = server.control(self.req, request)
+        self.assertEqual(first["id"], "c")
+        self.assertEqual(server.playlist, initial)
+        with self.assertRaises(server.UserError):
+            server.control(self.req, request | {"seen":["c"]})
+        server.control(self.req, dict(op="finish_next", **first, started=False))
+        self.assertEqual(server.playlist, initial)
+        second = server.control(self.req, request)
+        server.control(self.req, dict(op="finish_next", **second, started=True))
+        self.assertEqual(server.playlist, ["pending", "a", "b", "a"])
+        self.assertEqual(server.control(self.req, request)["id"], "a")
+
+    async def test_sidebar_disables_offsets_and_never_steals_a_busy_display(self):
+        remote = dict(op="play", id="ready", ifIdle=True, screen=self.screen)
+        with patch.object(server, "SIDEBAR", True), patch.object(server, "get_song", return_value={}):
+            self.assertFalse(server.poll(self.body, self.req)["tv"]["host"])
+            with self.assertRaises(server.UserError):
+                server.control(self.req, dict(op="offset", id="t", playback=17,
+                                              value=["words", .1], screen=self.screen))
+            self.assertTrue(server.control(self.req, remote)["stale"])
+            idle = self.body | {"status": {}}
+            self.assertEqual(server.poll(idle, self.req)["events"], [])
+            server.control(self.req, remote)
+            self.assertTrue(server.control(self.req, remote)["stale"])
+            self.assertEqual(server.poll(idle, self.req)["events"], [remote | {"value": None}])
+
+    @patch.object(server, "SIDEBAR", True)
+    async def test_only_live_jobs_can_preview_on_the_current_idle_display(self):
+        start = dict(op="stage_prepare", id="pending", screen=self.screen, value=None)
+        hide = start | dict(op="stage_hide")
+        idle = self.body | {"status": {}}
+        server.poll(idle, self.req)
+        for event in (start, hide, start | {"id": []}):
+            self.assertTrue(server.control(self.req, event)["stale"])
+        job = server.tasks["pending"] = {"id": "pending", "state": "working"}
+        for event in (start, hide):
+            self.assertTrue(server.control(self.req, event | {"screen": "old"})["stale"])
+        for status in ({"id": "t"}, {"loading": True}):
+            self.assertFalse(server.poll(self.body | {"status": status}, self.req)["events"])
+            self.assertTrue(server.control(self.req, start)["stale"])
+        server.poll(idle, self.req)
+        with patch.object(server, "get_song", return_value={}):
+            server.control(self.req, dict(op="play", id="ready", screen=self.screen))
+        self.assertTrue(server.control(self.req, start)["stale"])
+        self.assertEqual([e["op"] for e in server.poll(idle, self.req)["events"]], ["play"])
+        server.control(self.req, start | {"value": "ignored"})
+        job["cancel"] = True
+        self.assertTrue(server.control(self.req, start)["stale"])
+        server.control(self.req, hide)
+        self.assertEqual(server.poll(idle, self.req)["events"], [start, hide])
+        del job["cancel"]
+        for state in ("done", "error"):
+            job["state"] = state
+            self.assertTrue(server.control(self.req, start)["stale"])
+        self.assertFalse(server.commands)
+
+    @patch.object(server, "SIDEBAR", False)
     async def test_offsets_only_target_the_announced_playback(self):
         offset = dict(op="offset", id="t", playback=17, value=["words", .1], screen=self.screen)
         legacy = dict(op="offset", id="", value=["words", .1])

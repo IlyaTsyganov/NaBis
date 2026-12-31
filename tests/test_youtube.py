@@ -187,7 +187,7 @@ class VideoPreparation(unittest.TestCase):
     def test_media_refusal_never_substitutes_another_recording(self):
         with (
             TemporaryDirectory() as d,
-            patch("catalog.subprocess.run") as run,
+            patch("catalog._run_downloader") as run,
             patch("catalog.ffmpeg", return_value="ffmpeg"),
             patch("catalog.node_path", return_value="node"),
             patch("catalog.search") as other,
@@ -206,13 +206,13 @@ class VideoPreparation(unittest.TestCase):
     def test_audio_first_tries_a_whole_video_if_audio_is_blocked(self):
         with (
             TemporaryDirectory() as d,
-            patch("catalog.subprocess.run") as run,
+            patch("catalog._run_downloader") as run,
             patch("catalog.ffmpeg", return_value="ffmpeg"),
             patch("catalog.node_path", return_value="node"),
             patch("prepare.audio.decode") as decode,
         ):
             root = Path(d)
-            (root / "source-video.mp4").touch()
+            (root / "source-video.mp4").write_bytes(b"dummy")
             run.side_effect = [
                 Mock(returncode=1, stderr=b"HTTP Error 403"),
                 Mock(returncode=0, stderr=b""),

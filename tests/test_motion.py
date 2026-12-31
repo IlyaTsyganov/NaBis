@@ -7,6 +7,7 @@ import wave
 from unittest.mock import patch
 
 import server
+from app_version import VERSION
 
 
 def request(client):
@@ -20,7 +21,15 @@ class MotionAssets(unittest.TestCase):
         for enabled in (False, True):
             with patch.object(server, "SIDEBAR", enabled):
                 page = server.page(local).body.decode()
+                label = f'id="appVersion">{VERSION}</small>'
+                self.assertEqual(page.count(label), int(enabled))
                 self.assertEqual('src="/search.js"' in page, not enabled)
+                self.assertEqual('id="source"' in page, not enabled)
+                self.assertEqual('id="modelChoice"' in page, not enabled)
+                self.assertEqual('href="/motion/pairing.css"' in page, enabled)
+                self.assertEqual(server.motion_asset(guest, "pairing.css").status_code, 404)
+                if enabled:
+                    self.assertTrue(Path(server.motion_asset(local, "pairing.css").path).is_file())
                 for asset in ("sidebar.js", "sidebar.css", "library.js", "finder.js", "guide-effects.js", "guide.js", "tips.js"):
                     self.assertEqual(f'/motion/{asset}' in page, enabled)
                     self.assertEqual(server.motion_asset(guest, asset).status_code, 200 if enabled else 404)
@@ -29,19 +38,33 @@ class MotionAssets(unittest.TestCase):
                     self.assertNotIn("sidebar.", Path(server.page(guest).path).read_text(encoding="utf-8"))
                 if enabled:
                     remote = server.page(guest).body.decode()
+                    self.assertEqual(remote.count(label), 1)
                     self.assertIn('<body data-sidebar data-lan>', remote)
                     self.assertNotIn('data-lan', page)
                     self.assertNotIn('id="wordLine"', remote)
+                    self.assertNotIn('id="source"', remote)
+                    self.assertNotIn('id="modelChoice"', remote)
                     self.assertLess(remote.index('/pair.js'), remote.index('/desktop.js'))
                     self.assertLess(remote.index('/desktop.js'), remote.index('/main.js'))
                     self.assertLess(remote.index('/motion/sidebar.css'), remote.index('/motion/lan.css'))
+                    self.assertLess(remote.index('/motion/lan.css'), remote.index('/motion/remote.css'))
+                    self.assertLess(remote.index('/main.js'), remote.index('/motion/remote.js'))
                     for name in server.LAN_UI:
                         self.assertIn(f'/motion/{name}', remote)
                         self.assertTrue(Path(server.motion_asset(guest, name).path).exists())
-                    for name in (*server.MOTION_SCRIPTS, *server.MOTION_SOUNDS):
+                    self.assertLess(remote.index('/motion/turn.js'), remote.index('/motion/studio.js'))
+                    self.assertLess(remote.index('/motion/studio.js'), remote.index('/encore.js'))
+                    self.assertNotIn('/motion/instruments.js', remote)
+                    with patch.object(server, "auth", return_value=False):
+                        self.assertEqual(server.motion_asset(guest, "instruments.js").status_code, 404)
+                    with patch.object(server, "auth", return_value=True):
+                        bundle = server.motion_asset(guest, "instruments.js").body
+                        self.assertIn(b"window.makeKeys", bundle)
+                        self.assertNotIn(b"window.EncoreSound", bundle)
+                    for name in (*server.LAN_INSTRUMENTS, *server.MOTION_SOUNDS):
                         self.assertNotIn(f'/motion/{name}', remote)
                         self.assertEqual(server.motion_asset(guest, name).status_code, 404)
-                    for name in ("window.js", "window.css", "bass.js", "limiter.js", "encore.js"):
+                    for name in ("window.js", "window.css", "bass.js", "limiter.js"):
                         self.assertNotIn(f'/{name}', remote)
                         self.assertEqual(server.asset_file(name, guest).status_code, 404)
                     self.assertNotIn("separators", server.init(guest))

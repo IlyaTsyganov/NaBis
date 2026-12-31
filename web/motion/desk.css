@@ -1,3 +1,6 @@
+/* Match the browser overscroll area and native window during a live resize. */
+html[data-theme=dark] {--paper:#111115;--bg:var(--paper);color-scheme:dark}
+html[data-theme=light] {--paper:#f9f6f0;--bg:var(--paper);color-scheme:light}
 /* Desktop navigation. The same controls remain mounted across layouts. */
 body[data-layout] {
   --search-fill:#ffac91;
@@ -6,7 +9,7 @@ body[data-layout] {
      viewport and panels in the same layout pass as their content. */
   --room:clamp(0px,(100dvh - 540px) / 240,1px);
   --selected:#ff91661e; --rim:#ffb48c;
-  --paper:#111115; --surface:#1c1c23; --tone:#ffffff0b; --gap:clamp(22px,3vw,54px);
+  --surface:#1c1c23; --tone:#ffffff0b; --gap:clamp(22px,3vw,54px);
   background:var(--paper);
 }
 body[data-layout] :is(header,main) { color:var(--ink) }
@@ -150,8 +153,8 @@ body[data-layout] .count {background:var(--tone);color:var(--soft)}
 body[data-layout] .row {border-color:var(--rule)}
 #collection .track {gap:13px;padding:11px 0;min-height:74px}
 #collection .coverPlay {display:grid;place-items:center;position:relative;padding:0;background:none;width:51px;height:51px;border-radius:11px;isolation:isolate}
-#collection .coverPlay svg {opacity:0;transition:opacity .15s;color:white;filter:drop-shadow(0 1px 5px #000b)}
-#collection .coverPlay:is(:hover,:focus-visible) svg {opacity:1}
+#collection .coverPlay>svg {opacity:0;transition:opacity .15s;color:white;filter:drop-shadow(0 1px 5px #000b)}
+#collection .coverPlay:is(:hover,:focus-visible)>svg {opacity:1}
 #collection .coverPlay:is(.singHeld,:active) {transform:scale(.965);filter:brightness(.88)}
 #collection .track .stretch {min-width:0}
 body[data-layout] :is(#collection,#lineup,#matches) .round {color:var(--soft)}
@@ -174,7 +177,7 @@ body[data-layout] :is(#collection,#lineup) small {color:var(--soft);font-size:13
 #historyTabs button {padding:7px 12px;font-size:13px;color:var(--soft);background:none;border-radius:9px}
 #historyTabs [aria-pressed=true] {color:var(--ink);background:var(--surface);box-shadow:0 1px 4px #0002}
 #clearHistory {margin-left:auto;color:var(--soft);font-size:13px}
-#collection .queryRow {width:100%;padding:16px 8px;display:flex;gap:14px;background:none;color:var(--ink);border-bottom:1px solid var(--rule)}
+#collection .queryRow {width:100%;padding:16px 8px;display:flex;gap:14px;background:none;color:var(--ink);border-radius:0;border-bottom:1px solid var(--rule)}
 .queryRow span {flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis}
 .queryRow svg {color:var(--soft)}
 body[data-layout] main footer:not(:has(.error)),body[data-layout] main footer .shortcuts {display:none}
@@ -188,6 +191,7 @@ body[data-layout] #controls #network.connected svg {color:var(--mark)}
 }
 .hint>i:first-child {position:relative;overflow:hidden;isolation:isolate}
 .artwork {width:41px;height:41px;position:relative;overflow:hidden;border-radius:9px;flex:none;isolation:isolate}
+.artwork.remoteArt .remoteVinyl {display:block;width:100%;height:100%;padding:0;filter:none;background:none;opacity:1}
 .coverPlay .artwork {position:absolute;inset:0;z-index:-1;width:100%;height:100%;border-radius:inherit;pointer-events:none}
 .artwork:where(:not(:has(.albumCover)))::before,.artwork:where(:not(:has(.albumCover)))::after {content:"";position:absolute;inset:0}
 .art0 {background:radial-gradient(circle at 68% 32%,#fff5b4 0 12%,transparent 12.5%),linear-gradient(6deg,#41174a,#f54673 50%,#ffb375)}
@@ -223,7 +227,7 @@ body[data-layout] #controls #network.connected svg {color:var(--mark)}
 body[data-theme="light"] {
   --selected:#ffdfcd;--rim:#ff8c56;
   --search-fill:var(--ink);
-  --ink:#242027;--soft:#656068;--rule:#312b361a;--mark:#c13f25;--paper:#f9f6f0;
+  --ink:#242027;--soft:#656068;--rule:#312b361a;--mark:#c13f25;
   --surface:#fff;--tone:#2118250b;
 }
 body[data-layout] #library .empty {background:var(--surface);border-color:var(--rule)}
@@ -351,7 +355,7 @@ body[data-theme="dark"] .switchBar button[aria-pressed=true] {background:#39333b
   --when:0px;
   --length:calc(78px + 62px * var(--duration));
   --actions:calc(136px + 35 * var(--space));
-  display:block;width:100%;text-align:left;
+  display:block;width:100%;text-align:start;
 }
 main[data-view=history] .songs {
   --when:calc(110px * var(--date));
@@ -366,13 +370,14 @@ main[data-view=history] .songs {
   grid-row:1;min-width:0;padding:var(--py) var(--px);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
-.songs thead tr {background:var(--tone);border-radius:12px}
-.songs th {color:var(--soft);font-size:13px;font-weight:650}
+.songs thead tr {border-bottom:2px solid color-mix(in srgb,var(--ink) 42%,var(--paper))}
+.songs th {color:var(--soft);font-size:13px;font-weight:650;text-align:start}
+.songs .combinedColumn {opacity:var(--below-focus);filter:var(--below-filter)}
 .songs :is(th,td):first-child {grid-column:1}
-.songs td:first-child {padding-right:calc(var(--px) + var(--artist-width) * var(--artist-room))}
+.songs td:first-child {padding-inline-end:calc(var(--px) + var(--artist-width) * var(--artist-room))}
 .songs .artist {grid-column:1;color:var(--soft);padding-inline:0 var(--px)}
 .songs th.artist, .songs .artistColumn {
-  margin-left:calc(100% - var(--artist-width) + var(--px));
+  margin-inline-start:calc(100% - var(--artist-width) + var(--px));
   opacity:var(--column-focus);filter:var(--column-filter);
 }
 .songs td.artist {
@@ -382,11 +387,11 @@ main[data-view=history] .songs {
 }
 .songs td.artist span {
   grid-area:1/1;min-width:0;overflow:hidden;text-overflow:ellipsis;
-  padding-right:var(--px);align-self:start;
+  padding-inline-end:var(--px);align-self:start;
 }
 .songs .artistColumn {margin-top:12px;pointer-events:var(--column-hit,none)}
 .songs td.artist .artistBelow {
-  margin:23px calc(var(--artist-width) * var(--artist-room)) 0 var(--lead);
+  margin-top:23px;margin-inline:var(--lead) calc(var(--artist-width) * var(--artist-room));
   pointer-events:var(--below-hit,auto);
   opacity:var(--below-focus);filter:var(--below-filter);
 }
@@ -395,16 +400,16 @@ main[data-view=history] .songs {
   grid-column:2;padding-inline:0;color:var(--soft);font-size:13px;
   opacity:var(--date-focus);filter:blur(calc(3.2px - 3.2px * var(--date-focus)));
 }
-.songs .length {grid-column:3;text-align:right;font-variant-numeric:tabular-nums}
+.songs .length {grid-column:3;text-align:end;font-variant-numeric:tabular-nums}
 .songs th.length {--focus:var(--duration-focus);justify-items:end}
 .songs .length svg {width:18px;height:18px}
 .songs .length time {color:var(--soft)}
 .songs :is(th,td):last-child {grid-column:4}
 .songs tr:not(:last-child) {border-bottom:1px solid var(--rule)}
-.songs tbody tr:is(:hover,:focus-within) {background:var(--tone)}
+.songs tbody tr:is(:hover,:focus-within) strong {color:var(--mark)}
 .tableSong,.tableButtons {display:flex;align-items:center;gap:calc(9px + 5 * var(--space))}
 .tableSong strong {font-size:15px;transform:translateY(calc(-11px + 11px * var(--rise)))}
-.songs .retention {margin-left:calc(var(--lead) - var(--px))}
+.songs .retention {margin-inline-start:calc(var(--lead) - var(--px))}
 .tableButtons {justify-content:flex-end;gap:calc(2px + 4 * var(--space))}
 .tableButtons .round {height:36px;width:36px;padding:0}
 .tableButtons .round svg {width:19px}
@@ -518,9 +523,6 @@ body[data-layout] .encoreLayer :is(.encoreTop,.encoreFoot) button {
   background:var(--surface);color:var(--ink);border-color:var(--rule);
 }
 body[data-layout] .encoreLayer :is(.encoreTop,.encoreFoot) button:hover {color:var(--mark)}
-body[data-theme=light] .encoreLayer .encoreAtmosphere {
-  background:radial-gradient(ellipse at 50% 32%,var(--tone),var(--paper) 71%);
-}
 body[data-theme=light] .encoreLayer .encoreFrame {color:var(--ink)}
 body[data-theme=light] .encoreLayer :is(.encoreInfo p,.encoreSummary small) {color:var(--soft)}
 body[data-theme=light] .encoreLayer .encoreFoot {border-color:var(--rule)}

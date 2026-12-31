@@ -1,9 +1,6 @@
 .encoreLayer.instrumentTransition{background:transparent}
 .instrumentTransition .motionSurface{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-.instrumentTransition .encoreAtmosphere{background:radial-gradient(ellipse at 49% 35%,#623ea5 0,#392264 27%,#19132c 58%,#0d0a16 91%)}
-.instrumentTransition.object-dj .encoreAtmosphere{background:radial-gradient(ellipse at 48% 34%,#466591 0,#223365 35%,#211943 58%,#0b0c1a 92%)}
-.instrumentTransition.object-tape .encoreAtmosphere{background:radial-gradient(ellipse at 50% 34%,#9a4935 0,#512231 33%,#241323 65%,#110f19 95%)}
-.instrumentTransition.object-keys .encoreAtmosphere{background:radial-gradient(ellipse at 51% 32%,#245e80 0,#173362 30%,#151335 59%,#0a0a1e 96%)}
+.instrumentTransition .encoreAtmosphere{background:var(--paper,#111115)}
 .instrumentTransition .encoreAtmosphere:before,.instrumentTransition .encoreAtmosphere:after{display:none}
 .instrumentTransition .encoreHero{position:absolute;left:0;right:0;top:65.4vh}
 .instrumentTransition .encoreInfo p{color:#ece9ffe0}
@@ -22,14 +19,8 @@
   .instrumentTransition .encoreFoot{padding-top:1.75vh}
 }
 .instrumentTransition .orbitModel {position:absolute;width:100%;height:100%;inset:0;pointer-events:none;filter:drop-shadow(0 16px 16px #0b03274d)}
-.instrumentTransition.object-guitar .encoreAtmosphere{background:radial-gradient(ellipse at 48% 34%,#ce525c 0,#79243d 24%,#35132a 55%,#140c1c 91%)}
-.instrumentTransition.object-drums .encoreAtmosphere{background:radial-gradient(ellipse at 50% 33%,#9057b8 0,#482d80 29%,#22153e 59%,#110f1b 92%)}
-.instrumentTransition.object-mic .encoreAtmosphere{background:radial-gradient(ellipse at 50% 35%,#647053 0,#354a45 26%,#122532 53%,#090f1a 92%)}
 .instrumentTransition .loadingView,.instrumentTransition .trail{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
 .instrumentTransition .trail{pointer-events:none}
-.instrumentTransition.object-violin .encoreAtmosphere{background:radial-gradient(ellipse at 50% 34%,#b86d42 0,#743e39 26%,#372032 57%,#160f20 94%)}
-.instrumentTransition.object-trumpet .encoreAtmosphere{background:radial-gradient(ellipse at 50% 34%,#29647a 0,#173e5a 34%,#141930 63%,#0a0a1a 92%)}
-.instrumentTransition.object-accordion .encoreAtmosphere{background:radial-gradient(ellipse at 50% 34%,#49827a 0,#164747 30%,#112636 57%,#0d0e20 92%)}
 
 .instrumentTransition .stillArt {
   position:absolute; inset:12% 0 auto; margin:auto; height:45%; width:auto;
@@ -113,3 +104,27 @@ body[data-layout] #jobs [data-act="retry"] {white-space:normal;max-width:100%;ma
   .failureDetails>summary::after {transition:transform .16s ease}
 }
 @keyframes failureCardEnter {from{opacity:0;transform:translateY(12px) scale(.98)}}
+
+/* The audience sees only the song and clock while controls are hidden. */
+#displayCredit {
+  position:absolute;inset:0;pointer-events:none;color:var(--ink);z-index:1;
+  opacity:0;
+}
+#stage.quiet #displayCredit {opacity:1;transition:opacity .2s ease .32s}
+#displayCredit .screenSong {
+  position:absolute;top:max(3.3cqh,12px,var(--safe-top,0px));inset-inline-start:max(3.7cqw,12px,var(--safe-x,0px));
+  display:flex;align-items:center;gap:11px;max-width:82%;
+}
+#displayCredit .screenSong .artwork {width:42px;height:42px;flex:none;border-radius:8px;overflow:hidden}
+#displayCredit .screenSong>div {min-width:0}
+#displayCredit .screenSong :is(strong,small) {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#displayCredit .screenSong small {color:var(--soft)}
+#displayCredit .screenTime {
+  position:absolute;right:max(3.7cqw,12px,var(--safe-x,0px));bottom:max(3.3cqh,12px,var(--safe-bottom,0px));
+  font-weight:600;font-size:14px;font-variant-numeric:tabular-nums;
+}
+@media (max-height:430px) {
+  #displayCredit .screenSong .artwork {width:30px;height:30px}
+  #displayCredit .screenSong small {display:none}
+}
+@media (prefers-reduced-motion:reduce) {#stage.quiet #displayCredit {transition:none}}

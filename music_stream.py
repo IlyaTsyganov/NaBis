@@ -1,6 +1,6 @@
-"""YouTube Music AAC download for karaoke preparation.
+"""YouTube Music audio download for karaoke preparation.
 
-Like NabyTune, ask the player for a plain AAC rendition and keep its identity
+Ask the player for a directly available audio rendition and keep its identity
 while reading bounded byte ranges. Account cookies and cipher solvers are not
 used here. A playback refusal is reported to the caller.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -29,6 +30,7 @@ MAX_RETRIES = 2
 MAX_INITIAL_WAIT = 2
 MAX_RETRY_WAIT = 5
 MAX_TOTAL_WAIT = 15
+MAX_BYTES = 85 * 1024 * 1024
 PLAYABILITY = {
     "LOGIN_REQUIRED": "YouTube Music требует входа. NaBis готовит караоке без аккаунта.",
     "AGE_CHECK_REQUIRED": "YouTube Music требует подтверждения возраста для этой записи.",
@@ -73,6 +75,9 @@ class Stream:
     modified: str
     expires: float
     expires_at: float = 0
+    suffix: str = ".m4a"
+    codec: str = "AAC"
+    audio_track: str = ""
 
     def seconds_left(self):
         # A laptop may sleep between requests. The URL's absolute deadline
@@ -80,9 +85,11 @@ class Stream:
         left = self.expires - time.monotonic()
         return min(left, self.expires_at - time.time()) if self.expires_at else left
 
+    def identity(self):
+        return self.video_id, self.size, self.itag, self.modified, self.suffix, self.codec, self.audio_track
+
     def same_audio(self, other):
-        return (self.video_id, self.size, self.itag, self.modified) == (
-            other.video_id, other.size, other.itag, other.modified)
+        return self.identity() == other.identity()
 
 
 class StreamError(UserError):
@@ -105,10 +112,81 @@ class _Transient(StreamError):
     """Only connection interruptions and temporary server errors qualify."""
 
 
+def _audio_format(track):
+    """Map published audio-only formats to safe local filenames without transcoding."""
+    mime = str(track.get("mimeType", "")).lower()
+    container = mime.partition(";")[0].strip()
+    match = re.search(r'(?:^|;)\s*codecs\s*=\s*"?([^";]+)', mime)
+    if match and "," in match[1]:
+        return None
+    codec = match[1].strip().split(".")[0] if match else ""
+    if container in ("audio/mp4", "audio/x-m4a"):
+        if codec in ("", "mp4a", "aac"):
+            return ".m4a", "AAC"
+        if codec == "opus":
+            return ".m4a", "Opus"
+    if container in ("audio/webm", "audio/ogg") and codec in ("", "opus", "vorbis"):
+        webm = container == "audio/webm"
+        if not codec and webm and track.get("itag") in (249, 250, 251):
+            codec = "opus"
+        return (".webm" if webm else ".ogg"), (codec.capitalize() or ("WebM" if webm else "Ogg"))
+    return {
+        "audio/opus": (".opus", "Opus"), "audio/aac": (".aac", "AAC"),
+        "audio/mpeg": (".mp3", "MP3"), "audio/mp3": (".mp3", "MP3"),
+        "audio/flac": (".flac", "FLAC"), "audio/x-flac": (".flac", "FLAC"),
+    }.get(container)
+
+
+def _rendition(data):
+    # Keep the existing full-quality AAC path first. Prefer a full-rate
+    # alternative over the low-rate AAC fallback. Never select a dubbed track.
+    options = []
+    too_large = invalid_size = False
+    for group in ("adaptiveFormats", "formats"):
+        tracks = data.get(group)
+        if not isinstance(tracks, list):
+            continue
+        for track in tracks:
+            if not isinstance(track, dict) or not track.get("url"):
+                continue
+            if any(track.get(k) for k in ("drmFamilies", "drmTrackType", "signatureCipher", "cipher")):
+                continue
+            language = track.get("audioTrack")
+            if language and (not isinstance(language, dict) or language.get("audioIsDefault") is not True):
+                continue
+            fmt = _audio_format(track)
+            itag = track.get("itag")
+            if not fmt or type(itag) is not int or itag <= 0:
+                continue
+            raw_size = str(track.get("contentLength") or "")
+            size = _number(raw_size) if raw_size.isascii() and raw_size.isdecimal() else 0
+            if not 0 < size <= 2**63 - 1:
+                invalid_size = True
+                continue
+            if size > MAX_BYTES:
+                too_large = True
+                continue
+            priority = 2 if itag == 140 else 0 if itag == 139 else 1
+            rate = _number(track.get("averageBitrate") or track.get("bitrate"))
+            options.append(((priority, rate, size), track, size, fmt))
+    if options:
+        _, track, size, fmt = max(options, key=lambda item: item[0])
+        return track, size, fmt
+    if too_large:
+        raise StreamError("Аудиозапись превышает допустимый размер 85 МБ.", reason="TOO_LARGE")
+    if invalid_size:
+        raise StreamError("YouTube Music вернул неверную длину аудиопотока.", reason="INVALID_LENGTH")
+    raise StreamError("YouTube Music не предоставил прямой аудиопоток.", reason="NO_AUDIO_FORMAT")
+
+
 def _http_failure(response, message, **facts):
     status = response.status_code
     facts["reason"] = f"HTTP_{status}"
-    if status not in (408, 500, 502, 503, 504):
+    if status == 429:
+        message = "Слишком много запросов к YouTube Music (HTTP 429). Подожди и повтори попытку."
+        if "Retry-After" not in response.headers:
+            return StreamError(message, **facts)
+    elif status not in (408, 500, 502, 503, 504):
         return StreamError(message, **facts)
     # Respect both forms of Retry-After. If it exceeds the user-selected
     # interval, or we cannot parse it, never send an early retry.
@@ -125,9 +203,9 @@ def _http_failure(response, message, **facts):
                 minimum = math.ceil(when.timestamp() - time.time())
         except (ValueError, TypeError, OverflowError, OSError):
             return StreamError(message, **facts)
+        facts["retry_after"] = max(1, minimum)
         if minimum > MAX_RETRY_WAIT:
             return StreamError(message, **facts)
-        facts["retry_after"] = max(1, minimum)
     return _Transient(message, **facts)
 
 
@@ -140,6 +218,67 @@ def _connection_error(exc, stage):
     if isinstance(exc, requests.Timeout):
         return kind("Истекло время ожидания YouTube Music.", stage=stage, reason="TIMEOUT")
     return kind("Соединение с YouTube Music прервалось.", stage=stage, reason="NETWORK_ERROR")
+
+
+def _html_prefix(data):
+    prefix = data.lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return prefix.startswith((b"<!doctype html", b"<html", b"<head>", b"<body>"))
+
+
+def _is_html(response, data=b""):
+    mime = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+    return mime in ("text/html", "application/xhtml+xml") or _html_prefix(data)
+
+
+def _checkpoint(on_status, video_id):
+    directory = getattr(on_status, "resume_dir", None)
+    if not isinstance(directory, Path) or not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id):
+        return None
+    return directory / ("music-" + hashlib.sha256(video_id.encode()).hexdigest() + ".resume")
+
+
+def _restore(checkpoint, stream, output):
+    """Read a verified prefix only. The last 32 bytes bind it to the exact
+    rendition and lastModified without persisting a media URL or credentials.
+    """
+    if checkpoint is None or not stream.modified:
+        return None
+    initial = hashlib.sha256(json.dumps(stream.identity()).encode())
+    try:
+        if checkpoint.is_symlink() or not checkpoint.is_file():
+            return initial
+        length = checkpoint.stat().st_size - initial.digest_size
+        if not 0 < length < stream.size or length % WINDOW:
+            return initial
+        digest = initial.copy()
+        with checkpoint.open("rb") as previous:
+            while length:
+                block = previous.read(min(WINDOW, length))
+                if not block:
+                    break
+                digest.update(block)
+                output.write(block)
+                length -= len(block)
+            if not length and previous.read(digest.digest_size + 1) == digest.digest():
+                return digest
+    except OSError:
+        pass
+    output.seek(0)
+    output.truncate()
+    return initial
+
+
+def _discard(checkpoint):
+    if checkpoint is not None:
+        try:
+            checkpoint.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _can_resume(error):
+    return isinstance(error, _Transient) or error.facts["reason"] in (
+        "TIMEOUT", "HTTP_408", "HTTP_429", "HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504")
 
 
 class _RetryBudget:
@@ -235,6 +374,9 @@ class MusicClient:
                                            stage=stage, reason=f"HTTP_{status}", hint=_denial_hint(response))
                     raise _http_failure(response, f"YouTube Music не вернул данные записи (HTTP {status}).",
                                         stage=stage)
+                if _is_html(response, response.content[:512]):
+                    raise StreamError("YouTube Music вернул некорректные данные записи.",
+                                      stage=stage, reason="HTML_RESPONSE")
                 result = response.json()
                 if not isinstance(result, dict):
                     raise ValueError("Invalid player metadata")
@@ -267,6 +409,8 @@ class MusicClient:
             if not fresh and cached and cached.seconds_left() > 30:
                 self._cache.move_to_end(video_id)
                 return cached
+            # A failed refresh (especially a refusal) invalidates the previous URL.
+            self._cache.pop(video_id, None)
             if not self._visitor:
                 reply = self._json(
                     "https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false",
@@ -274,8 +418,10 @@ class MusicClient:
                         "clientVersion": "1.20251020.01.00", "hl": "en"}}, "input": ""},
                     {"Origin": "https://music.youtube.com"}, stage="session",
                 )
-                self._visitor = reply.get("responseContext", {}).get("visitorData")
+                context = reply.get("responseContext")
+                self._visitor = context.get("visitorData") if isinstance(context, dict) else None
                 if not isinstance(self._visitor, str) or not self._visitor:
+                    self._visitor = None
                     raise StreamError("YouTube Music не создал сеанс воспроизведения. Повтори попытку.",
                                       stage="session", reason="SESSION_MISSING")
             started = time.monotonic()
@@ -303,26 +449,24 @@ class MusicClient:
                     message = PLAYABILITY[hint]
                 raise AccessDenied(message, reason=reason, hint=hint)
             details = reply.get("videoDetails", {})
-            if details.get("videoId") != video_id:
+            if not isinstance(details, dict) or details.get("videoId") != video_id:
                 raise StreamError("YouTube Music вернул другую запись. Повтори поиск.", reason="WRONG_RECORDING")
             data = reply.get("streamingData", {})
-            formats = data.get("adaptiveFormats") or []
-            chosen = next((f for itag in (140, 139) for f in formats
-                if f.get("itag") == itag and str(f.get("mimeType", "")).startswith("audio/mp4")
-                and f.get("url")), None)
-            if not chosen:
-                raise StreamError("YouTube Music не предоставил прямой AAC-аудиопоток этой записи.", reason="NO_AAC")
-            size = _number(chosen.get("contentLength"))
-            if not 0 < size <= 2**63 - 1:
-                raise StreamError("YouTube Music вернул неверную длину аудиопотока.", reason="INVALID_LENGTH")
+            if not isinstance(data, dict):
+                raise StreamError("YouTube Music вернул некорректные данные записи.")
+            chosen, size, (suffix, codec) = _rendition(data)
             url = _media_url(chosen["url"])
             lifetime = min(21600, _number(data.get("expiresInSeconds"), 300))
             absolute = _number(parse_qs(urlsplit(url).query).get("expire", [None])[0])
             if absolute:
                 lifetime = min(lifetime, max(0, absolute - time.time()))
+            modified = str(chosen.get("lastModified") or "")
+            if not modified.isascii() or not modified.isdecimal() or not _number(modified):
+                modified = ""
+            track_id = str((chosen.get("audioTrack") or {}).get("id") or "")
             stream = Stream(video_id, url, size,
-                chosen["itag"], str(chosen.get("lastModified") or ""),
-                started + lifetime, expires_at=absolute)
+                chosen["itag"], modified, started + lifetime,
+                expires_at=absolute, suffix=suffix, codec=codec, audio_track=track_id)
             self._cache[video_id] = stream
             self._cache.move_to_end(video_id)
             while len(self._cache) > 24:
@@ -362,12 +506,12 @@ class MusicClient:
                 if status == 410:
                     raise LinkGone("Ссылка YouTube Music больше не действует (HTTP 410).",
                                    stage="delivery", reason="HTTP_410", redirects=redirects)
-                if status == 429:
-                    raise StreamError("Слишком много запросов к YouTube Music (HTTP 429). Подожди и повтори попытку.",
-                                      stage="delivery", reason="HTTP_429", redirects=redirects)
                 if status not in (200, 206):
                     raise _http_failure(response, f"YouTube Music не вернул запрошенный фрагмент аудио (HTTP {status}).",
                                         stage="delivery", redirects=redirects)
+                if _is_html(response):
+                    raise StreamError("YouTube Music вернул веб-страницу вместо аудио.",
+                                      stage="delivery", reason="HTML_RESPONSE", redirects=redirects)
                 span = response.headers.get("Content-Range")
                 if span is not None and span != f"bytes {requested}/{stream.size}":
                     raise UserError("YouTube Music вернул другой фрагмент аудио.")
@@ -424,6 +568,9 @@ class MusicClient:
                 try:
                     # Validate each complete window before handing it to the player.
                     block = b"".join(self._range(stream, start, last))
+                    if _html_prefix(block[:512]):
+                        raise StreamError("YouTube Music вернул веб-страницу вместо аудио.",
+                                          stage="delivery", reason="HTML_RESPONSE")
                 except LinkGone as gone:
                     if not stream.modified or time.monotonic() - last_renewal < REFRESH_INTERVAL:
                         raise
@@ -435,7 +582,7 @@ class MusicClient:
                     stream = renewed
                     continue
             except (UserError, requests.RequestException) as exc:
-                where = f"Получение AAC, байты {start}–{last}."
+                where = f"Получение {stream.codec}, байты {start}–{last}."
                 if isinstance(exc, (AccessDenied, LinkGone)):
                     with self._lock:
                         if getattr(self._cache.get(stream.video_id), "url", None) == stream.url:
@@ -451,6 +598,7 @@ class MusicClient:
                     consecutive += 1
                     continue
                 error.facts.update(range=f"{start}-{last}", ttl_s=int(stream.seconds_left()), itag=stream.itag,
+                                   codec=stream.codec,
                                    received=received, renewal=renewal)
                 raise type(error)(f"{where} {error}", **error.facts) from None
             yield block
@@ -459,21 +607,60 @@ class MusicClient:
             received += len(block)
 
     def download(self, video_id, folder, stem, *, on_status=None):
+        import media_transfer
+
         budget = _RetryBudget(on_status)
-        stream = self.resolve(video_id, initial=True, _budget=budget)
-        if stream.size > 85 * 1024 * 1024:
-            raise UserError("Аудиозапись превышает допустимый размер 85 МБ.")
-        target = Path(folder) / (stem + ".m4a")
-        temporary = target.with_suffix(".m4a.part")
+        checkpoint = _checkpoint(on_status, video_id)
+        try:
+            stream = self.resolve(video_id, fresh=checkpoint is not None and checkpoint.exists(),
+                                  initial=True, _budget=budget)
+        except StreamError as error:
+            if not _can_resume(error):
+                _discard(checkpoint)
+            raise
+        target = Path(folder) / (stem + stream.suffix)
+        temporary = target.with_suffix(stream.suffix + ".part")
         started = time.monotonic()
+        resumed = 0
+        digest = None
         try:
             with temporary.open("wb") as handle:
-                for block in self.read(stream, _budget=budget):
+                digest = _restore(checkpoint, stream, handle)
+                _discard(checkpoint)
+                resumed = handle.tell()
+                percent = resumed * 100 // stream.size
+                if on_status:
+                    on_status(percent)
+                for block in self.read(stream, start=resumed, _budget=budget):
                     if time.monotonic() - started > 150:
-                        raise UserError("YouTube Music не ответил вовремя. Повтори подготовку.")
+                        raise StreamError("YouTube Music не ответил вовремя. Повтори подготовку.",
+                                          stage="delivery", reason="TIMEOUT")
                     handle.write(block)
+                    if digest is not None:
+                        digest.update(block)
+                    media_transfer.yield_to_player(len(block))
+                    current = handle.tell() * 100 // stream.size
+                    if on_status and current != percent:
+                        on_status(current)
+                        percent = current
+                if handle.tell() != stream.size:
+                    raise StreamError("YouTube Music вернул неверную длину аудиопотока.",
+                                      stage="delivery", reason="INVALID_LENGTH")
             temporary.replace(target)
             return target
+        except StreamError as error:
+            if resumed:
+                error.facts["resumed"] = resumed
+            if checkpoint is not None and digest is not None and _can_resume(error):
+                try:
+                    if 0 < temporary.stat().st_size < stream.size:
+                        checkpoint.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        with temporary.open("ab") as handle:
+                            handle.write(digest.digest())
+                        temporary.replace(checkpoint)
+                except OSError:
+                    pass  # A missing or full cache must not hide the original error.
+            raise
         finally:
             temporary.unlink(missing_ok=True)
 

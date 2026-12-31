@@ -46,7 +46,7 @@ async function startupOrder(){
   const ready=new Promise(resolve=>release=resolve);
   const ctx={window:{Encore:{ready}},resize(){},requestAnimationFrame(){},frame(){},
     location:{hash:''},live:false,boot:async()=>{booted=true;},poll:async()=>{polled=true;},
-    preparation:null,display:false,data:{tv:null,jobs:[]},setTimeout(){},
+    preparation:null,pollSession:{},display:false,data:{tv:null,jobs:[]},setTimeout(){},
     document:{documentElement:{classList:{add:name=>{assert.equal(name,'motion-ready');shown=true;}}},
       getElementById:()=>({remove:()=>{removed=true;}})}};
   vm.runInNewContext(main.slice(main.indexOf('async function init()'),main.indexOf('// Bind the static controls')),ctx);

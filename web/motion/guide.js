@@ -98,7 +98,8 @@ window.NaBisGuide = (() => {
           <button type="button" id="guideNext" autofocus>Далее</button>
         </div>
       </section>
-    </dialog>`);
+    </dialog>
+    <div id="guideHint" role="status" hidden></div>`);
   const dialog = $('guide'), card = $('guideCard'), spot = $('guideSpot');
   const next = $('guideNext'), prev = $('guidePrev');
   if (guest && !dialog.showModal) {
@@ -107,6 +108,29 @@ window.NaBisGuide = (() => {
     return {start(){},finish(){},skip(){},active:()=>false};
   }
   const active = () => dialog.open;
+  const hint = $('guideHint');
+  const hintEvents = ['pointerdown','keydown','resize'];
+  let hintTimer;
+  function dismissHint() {
+    clearTimeout(hintTimer);
+    hint.hidden = true;
+    for (const event of hintEvents)
+      window.removeEventListener(event,dismissHint,true);
+  }
+  function showHint() {
+    const help = $('help').getBoundingClientRect();
+    if (!help.width || !help.height || document.hidden) return;
+    hint.textContent = tr('Нажми сюда, чтобы снова пройти гид по приложению.');
+    hint.hidden = false;
+    const x = help.left + help.width/2;
+    const left = clamp(x - hint.offsetWidth/2,10,window.innerWidth - hint.offsetWidth - 10);
+    hint.style.left = left + 'px';
+    hint.style.top = help.bottom + 9 + 'px';
+    hint.style.setProperty('--pointer',clamp(x-left,14,hint.offsetWidth-14)+'px');
+    for (const event of hintEvents)
+      window.addEventListener(event,dismissHint,true);
+    hintTimer = setTimeout(dismissHint, sidebar.playing() ? 2600 : 4200);
+  }
   let steps, index, frame, views;
   const observer = typeof ResizeObserver==='undefined' ? {observe(){},disconnect(){}} : new ResizeObserver(schedule);
   const origin = $('guideOrigin');
@@ -159,7 +183,7 @@ window.NaBisGuide = (() => {
   function playEffect(kind) {
     settle();
     const opening = kind === 'intro', complete = kind === 'complete';
-    const done = opening ? settle : finish;
+    const done = opening ? settle : () => finish(complete);
     if (document.hidden || (!complete && !animate())) return done();
     const state = effect = {kind, destination:spot.getBoundingClientRect()};
     dialog.dataset.effect = kind;
@@ -176,22 +200,17 @@ window.NaBisGuide = (() => {
       greeting.hidden = false;
       if (reduced.matches) {
         dialog.dataset.effect = 'still';
-        state.timer = setTimeout(finish,1500);
+        state.timer = setTimeout(done,1500);
         return;
       }
     }
-    // A missing or off-screen search control must never cause navigation.
-    const find = !sidebar.playing() && !sidebar.inSettings() && target('#find svg');
-    const landing = find && find.getBoundingClientRect();
-    const visible = landing && landing.top >= 0 && landing.bottom <= dialog.clientHeight &&
-      landing.left >= 0 && landing.right <= dialog.clientWidth;
     let scene;
     try {
       scene = createGuideEffect(kind, {
         canvas,card,spot,greeting,focus:state.destination,
         width:dialog.clientWidth,height:dialog.clientHeight,
         help:$('help').getBoundingClientRect(),skip:$('guideSkip').getBoundingClientRect(),
-        landing:visible ? landing : $('help').getBoundingClientRect(),
+        landing:$('help').getBoundingClientRect(),
       });
     } catch (error) {
       console.warn('Guide animation unavailable',error);
@@ -291,48 +310,32 @@ window.NaBisGuide = (() => {
   }
   function tour() {
     const list = [];
-    const queueTip = 'Плюс добавляет песню в очередь. Новая запись подготовится в фоне.';
-    function add(view, selector, title, copy) {
-      list.push({view,selector,title:tr(title),copy:tr(copy)});
+    function add(view, selector, title, copy, pair) {
+      list.push({view,selector,title:tr(title),copy:tr(copy),pair});
     }
-    add('search','#query','Поиск','Введи название, исполнителя, слова песни или ссылку. Подсказки покажут и сохранённые песни.');
-    add('search','#find','Найти','Нажми на лупу или Enter. Готовые песни можно спеть сразу, а записи из сети сначала нужно подготовить.');
-    if (!$('results').hidden && !$('source').parentElement.hidden && !$('onlineGroup').hidden)
-      add('search','#source','Источник','Источник меняет только результаты из сети. Песни из твоей библиотеки остаются на месте.');
-    if (!guest && !$('upload').hidden)
-      add('search','#upload','Выбрать файл','Можно подготовить караоке из своей записи и добавить локальный текст.');
-    if (!$('deskTasks').disabled)
-      add('search','#deskTasks:not(.noTasks)','Подготовка','Следи за ходом подготовки новых песен. Список открывается по нажатию.');
-    const onlinePlus = '#matches [data-act=enqueue],#matches [data-act=add]';
-    if (!data.tracks.length && !$('results').hidden && document.querySelector(onlinePlus))
-      add('search',onlinePlus,'В очередь',queueTip);
-    add('mine','#deskNav [data-view=mine]','Мои песни','Здесь собраны готовые песни. Сохрани временную запись, чтобы она осталась после закрытия приложения.');
-    add('mine','#sideFilter','Искать в моих песнях','Ищи по названию или исполнителю. Песни из раздела «Не сохранённые» исчезнут при выходе. Нажми «Сохранить», чтобы перенести песню в «Сохранённые».');
-    add('mine','#viewPicker','Сетка или таблица','Выбери сетку обложек или таблицу с названиями и длительностью песен.');
-    if (data.tracks.length) {
-      add('mine','#library .coverPlay[data-act=play]','Спеть','Нажми на обложку или название. Выбор уже играющей песни вернёт на сцену без перезапуска.');
-      add('mine','#library [data-act=info]','Действия с песней','Открой меню через троеточие или правой кнопкой мыши на песне.');
-      add('mine','#library [data-act=add]','В очередь',queueTip);
-    }
-    add('history','#deskNav [data-view=history]','История','Здесь можно снова открыть песню или повторить поиск.');
-    add('favorites','#deskNav [data-view=favorites]','Избранное','Нажми на сердечко у песни, чтобы быстро найти её здесь.');
-    if (!guest)
-      add('queue','#deskNav [data-view=queue]','Очередь','Добавляй песни плюсом. Перетащи песню или поставь её следующей стрелкой вверх.');
-    add('queue','#themePicker','Тема','Выбери светлую, тёмную или системную тему.');
-    if (!guest && !$('network').hidden)
-      add('queue','#network','Устройства','Подключи телефон или открой экран ТВ.');
-    add('settings','#desktopSettings','Настройки','Здесь можно сменить язык и выбрать, как готовить новые песни.');
-    if (!guest && flags.separators)
-      add('settings','#opts [name=karaokeModel]','Подавление вокала','Выбери скорость и качество разделения голоса и музыки. Настройка действует только для новых песен.');
-    // While controlling another display we only have its remote, not
-    // the local stage controls that the existing steps describe.
-    if (guest && data.tv && !song) return list;
-    if (!song || !$('vocalControl').hidden)
-      add('stage','#vocalControl','Громкость вокала','Ползунок добавляет голос к минусу. Кнопка рядом выключает вокал и возвращает прежний уровень.');
-    add('stage','#seek','Перемотка','Выбери место в песне. Текст, минус и вокал перейдут к нему вместе.');
-    add('stage','#play','Пауза или воспроизведение','Нажми здесь или используй пробел, когда курсор вне поля ввода.');
-    add('stage','#deskNav [data-view=mine]','Мои песни','Открой список справа, не прерывая песню. Нажми на активный раздел ещё раз, чтобы скрыть панель.');
-    add('stage','#min','Свернуть','Открой библиотеку с мини-плеером. Нажатие на название вернёт тебя на сцену.');
+    const mine = '#deskNav [data-view=mine]';
+    const search = '#search .fields';
+    add('search',search,'Поиск','Ищи по названию, исполнителю, словам или ссылке. Нажми «Спеть», и NaBis сам найдёт запись и подготовит караоке.');
+    add('search',guest ? '#deskNav [data-view=search]' : '#upload','Свой файл',guest ?
+      'Подготовить караоке из своей записи и добавить свой текст можно в приложении на компьютере.' :
+      'Из своей записи тоже можно сделать караоке и добавить свой текст.');
+    add('mine',mine,'Мои песни','Сохранённые песни доступны без интернета. Несохранённые останутся до выхода из приложения.');
+    add('history','#deskNav [data-view=history]','История и избранное',
+      'В истории остаются песни и запросы. Сердечко собирает любимые песни в одном месте.','#deskNav [data-view=favorites]');
+    add('queue','#deskNav [data-view=queue]','Очередь',guest ?
+      'Добавляй песни плюсом. Новые записи готовятся в фоне.' :
+      'Добавляй песни плюсом и меняй порядок. Новые записи готовятся в фоне.');
+    add('queue',guest ? '#display:not([hidden]),#remoteSettings' : '#network',
+      'Устройства','Телефон может стать пультом, а телевизор — экраном караоке.');
+    add('settings','#desktopSettings','Настройки',guest ?
+      'Здесь можно сменить язык. Модель разделения вокала выбирается на компьютере.' :
+      'Здесь меняются язык и модель разделения вокала. Модель влияет на скорость и качество подготовки новых песен.');
+    if (guest && data.tv && !song)
+      add('queue','#remoteToggle,#display:not([hidden])','Караоке','Управляй воспроизведением на экране караоке с телефона.');
+    else if (song && $('vocalControl').hidden)
+      add('stage',mine,'Караоке','Во время песни можно открыть поиск или библиотеку справа.');
+    else
+      add('stage','#vocalControl','Караоке','Подмешивай голос исполнителя к минусу. Во время песни можно открыть поиск или библиотеку справа.');
     return list;
   }
 
@@ -349,7 +352,13 @@ window.NaBisGuide = (() => {
       if (item.top < bounds.top || item.bottom > bounds.bottom)
         el.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
     }
-    const rect = el.getBoundingClientRect();
+    let rect = el.getBoundingClientRect();
+    const pair = steps[index].pair && target(steps[index].pair);
+    if (pair) {
+      const other = pair.getBoundingClientRect();
+      rect = {left:Math.min(rect.left,other.left),right:Math.max(rect.right,other.right),
+        top:Math.min(rect.top,other.top),bottom:Math.max(rect.bottom,other.bottom)};
+    }
     const left = Math.max(4,rect.left - 5), right = Math.min(innerWidth - 4,rect.right + 5);
     const y = Math.max(top - 10,rect.top - 5), bottom = Math.min(innerHeight - 4,rect.bottom + 5);
     const w = card.offsetWidth, h = card.offsetHeight;
@@ -410,6 +419,7 @@ window.NaBisGuide = (() => {
   }
   function start() {
     if (active() || (guest && (!live || display))) return;
+    dismissHint();
     showHUD();
     steps = tour();
     if (!steps.length) return;
@@ -424,7 +434,7 @@ window.NaBisGuide = (() => {
     move(0);
     if (active() && animate()) playEffect('intro');
   }
-  function finish() {
+  function finish(completed = false) {
     if (!active()) return;
     settle();
     observer.disconnect();
@@ -439,6 +449,7 @@ window.NaBisGuide = (() => {
     views = null;
     sidebar.syncEscape();
     showHUD();
+    if (completed === true) showHint();
   }
   function advance() {
     if (!active() || closing()) return;

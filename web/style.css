@@ -263,6 +263,23 @@ nav button.sub {
 nav .wide {
   margin-left: -5px;
 }
+/* The classic browser page has no animated caption slots. */
+body:not([data-layout]) #display,
+#guestTV {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+body:not([data-layout]) #display {
+  flex-shrink: 1;
+  min-width: 0;
+}
+@media (max-width: 700px) {
+  body:not([data-layout]) .bar {
+    height: auto;
+    min-height: 66px;
+  }
+}
 .sub,
 .source,
 .round {
@@ -998,6 +1015,20 @@ details .stack {
   width: max-content;
   max-width: 92vw;
 }
+/* Keep the notice above the lyric lines, transport and remote controls. */
+#toast[data-lyrics-notice] {
+  bottom: calc(100px + env(safe-area-inset-bottom));
+  pointer-events: none;
+}
+body.playing #toast[data-lyrics-notice],
+body.remoteExpanded #toast[data-lyrics-notice] {
+  top: calc(var(--caption-height, 0px) + env(safe-area-inset-top) + 8px);
+  bottom: auto;
+  padding: 8px 12px;
+}
+body.remoteExpanded #toast[data-lyrics-notice] {
+  max-width: calc(100vw - 124px);
+}
 #popup img {
   width: 166px;
   background: white;
@@ -1005,6 +1036,26 @@ details .stack {
   max-width: 100%;
   margin: auto;
   border-radius: 12px;
+}
+.lanAddressRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+#lanAddress {
+  margin: 0;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+#copyAddress {
+  width: 36px;
+  height: 36px;
+}
+#copyAddress svg {
+  width: 19px;
+  height: 19px;
 }
 .code {
   font-size: 34px;

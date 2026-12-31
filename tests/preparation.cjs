@@ -36,19 +36,27 @@ function fileDrops() {
     fields[name]={name,accept,type:'file',files:[],labels:[{querySelector:()=>({textContent:name})}],
       dispatchEvent(e){if(e.type==='change')this.onchange?.();}};
   }
-  const form={elements:fields}, warnings=[];
+  const details={open:false},names={trackFile:{},lyricsFile:{},minusFile:{},videoFile:{}};
+  const form={elements:fields,querySelector:key=>key==='details' && details}, warnings=[];
+  fields.audio.click=()=>assert.fail('Only explicit activation of the file input should open the native picker');
   class Transfer {
     files=[];
     types=['Files'];
     items={add:file=>this.files.push(file)};
   }
   const ctx=vm.createContext({
-    $:id=>id==='files'?form:{hidden:false},flags:{host:true},preparation:null,
+    $:id=>id==='files'?form:names[id]??{hidden:false},flags:{host:true},preparation:null,
     document:{addEventListener:(k,fn)=>{events[k]=fn;}},window:{NaBisGuide:{active:()=>false}},
     DataTransfer:Transfer,Event,tr:String,notify:msg=>warnings.push(msg),
   });
   vm.runInContext(range(library,'function guess(', '// One menu'),ctx);
+  ctx.selectFile();
+  assert.equal(fields.audio.files.length,0);
+  assert.equal(details.open,false);
+  ctx.selectFile(null,true);
+  assert.equal(details.open,true);
   ctx.selectFile({name:'Artist - Song.mp3'});
+  assert.equal(names.trackFile.textContent,'Artist - Song.mp3');
   const drop=(name,...files)=>{
     const dataTransfer=new Transfer();
     files.forEach(name=>dataTransfer.items.add({name}));
@@ -68,6 +76,12 @@ function fileDrops() {
   assert.equal(warnings.length,3);
   assert.equal(fields.audio.files[0].name,'Artist - Song.mp3');
   assert.equal(fields.lyrics.files[0].name,'words.txt');
+  assert.equal(names.lyricsFile.textContent,'words.txt');
+  assert.equal(names.videoFile.textContent,'video.mp4');
+  assert.equal(names.minusFile.textContent,'back.mp3');
+  fields.lyrics.disabled=true;
+  drop('lyrics','other.lrc');
+  assert.equal(fields.lyrics.files[0].name,'words.txt');
   assert.equal(fields.video.files[0].name,'video.mp4');
   assert.equal(fields.minus.files[0].name,'back.mp3');
   assert.equal(fields.artist.value,'Artist');
@@ -76,6 +90,7 @@ function fileDrops() {
   drop('audio','Band - New.mp3');
   assert.equal(fields.artist.value,'Band');
   assert.equal(fields.title.value,'Manual');
+  assert.equal(names.trackFile.textContent,'Band - New.mp3');
 }
 
 async function test(){

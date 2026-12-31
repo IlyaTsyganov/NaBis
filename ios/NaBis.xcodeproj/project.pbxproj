@@ -29,8 +29,8 @@
     SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
     PRODUCT_NAME = NaBis;
     CODE_SIGN_STYLE = Automatic;
-    MARKETING_VERSION = 1.6.0;
-    CURRENT_PROJECT_VERSION = 160;
+    MARKETING_VERSION = 1.0.0;
+    CURRENT_PROJECT_VERSION = 161;
   };};
   A00000000000000000000015 = {isa = XCBuildConfiguration; name = Release; buildSettings = {
     GENERATE_INFOPLIST_FILE = YES;
@@ -46,8 +46,8 @@
     SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
     PRODUCT_NAME = NaBis;
     CODE_SIGN_STYLE = Automatic;
-    MARKETING_VERSION = 1.6.0;
-    CURRENT_PROJECT_VERSION = 160;
+    MARKETING_VERSION = 1.0.0;
+    CURRENT_PROJECT_VERSION = 161;
   };};
   B00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NaBis.swift; sourceTree = "<group>";};
   B00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>";};

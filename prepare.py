@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -11,12 +12,16 @@ import numpy as np
 import album_art
 import audio_engine as audio
 import catalog
+import discovery
 import external
 import identify
 import lyric_sources
+import lyric_cache
 import lyrics
 import song_languages
+from song_recognition import SongRecognizer
 import music_stream
+import media_transfer
 import videos
 from audio_engine import LIMIT, SR, UserError
 
@@ -64,58 +69,146 @@ def video_for(artist, title, duration, work, selected=None):
     return None
 
 
-def studio_source(work, item, fallback, report, notes):
-    """A video identifies the song, never the sound of the automatic mix."""
-    selected_video = item["service"] in external.CLIPS or item["service"] == "youtube"
+def transfer_status(report, progress):
+    def update(value):
+        report(progress, value)
+    directory = getattr(report, "resume_dir", None)
+    if isinstance(directory, Path):
+        update.resume_dir = directory
+    return update
+
+
+def studio_source(work, item, fallback, report, notes, *, show_clip=False):
+    """Respect explicit links. Unified results prefer Music, YouTube, then SoundCloud."""
+    automatic = bool(item.get("auto_audio"))
+    selected_video = item["service"] in external.CLIPS or (item["service"] == "youtube" and not automatic)
     reference = item["service"] in external.SITES
-    artist = item.get("display_artist", item["artist"])
-    title = item.get("display_title", catalog.clean_title(item["title"], artist))
-    lead, simple = identify.studio_names(artist, title)
+    by_credits = selected_video or reference
+    artist = item.get("display_artist", item["artist"]) if by_credits else identify.audio_artist(item)
+    title = catalog.clean_title(item["title"], artist)
+    if by_credits:
+        title = item.get("display_title", title)
+    lookup_title = title if by_credits else identify.audio_title(title, artist)
+    lead, simple = identify.studio_names(artist, lookup_title)
     expected = item.get("duration") or 0
+    # Pasted clips and external references have their own matching policies.
+    tolerance = identify.studio_tolerance(expected)
+    if by_credits:
+        tolerance = max(18, expected * .15) if selected_video else 2
     seen = set()
+    blocked = set()
     errors = []
 
+    unified = bool(automatic and item.get("_versions") and fallback and expected
+                   and identify.studio_edition(item) and not by_credits)
+
+    def priority(v):
+        # Keep a full clip in contention even when many unofficial audio
+        # reuploads happen to list exactly the studio runtime.
+        length = v.get("duration") or 0
+        return not (automatic and identify.music_video(v)), abs(length-expected)
+
     def candidates():
-        if not selected_video and not reference:
+        if not by_credits and not unified:
             yield item
-            if not fallback:
+            if not fallback or not expected or not identify.studio_edition(item):
                 return
-        order = ["yt", "sc"] if selected_video or reference else [item["service"], "sc", "yt"]
-        for service in dict.fromkeys(order):
-            if service not in catalog.SERVICES:
+        if by_credits:
+            # References and pasted clips keep their separate studio lookup.
+            order = ("yt", "sc")
+        else:
+            order = ("yt", "youtube", "sc")
+            if not automatic:
+                order = tuple(dict.fromkeys((item["service"], *order)))
+        for service in order:
+            if service in blocked or (service != "youtube" and service not in catalog.SERVICES):
                 continue
-            report(5 if not seen else 6, "Ищу студийную запись · " + catalog.SERVICES[service])
+            if unified and service == item["service"]:
+                yield item
+                if service in blocked:
+                    continue
+            attempts = 0
+            known = [v for v in item.get("_versions", ()) if v["service"] == service] if unified else []
+            if known:
+                for other in sorted(known, key=priority):
+                    if service in blocked or attempts >= 2:
+                        break
+                    if (service, other.get("key")) in seen:
+                        continue
+                    if identify.same_release(item, other) and other["duration"] <= LIMIT:
+                        attempts += 1
+                        yield other
+                if attempts or service in blocked or service == item["service"]:
+                    continue
+            report(5 if not seen else 6, "Ищу студийную запись · " + discovery.SOURCES[service])
             try:
-                found = catalog.search(lead, simple, service)
+                if service == "youtube":
+                    found = discovery.youtube_editions(artist, lookup_title, () if automatic else (expected,))
+                else:
+                    found = catalog.search(lead, simple, service)
             except UserError:
                 continue
-            for other in sorted(found, key=lambda x: abs(x["duration"] - expected) if expected else 0):
-                if not identify.same_recording(other, artist, title):
+            for other in sorted(found, key=priority):
+                if service in blocked or (not by_credits and attempts >= 2):
+                    break
+                if (other["service"], other.get("key")) in seen:
+                    continue
+                if by_credits:
+                    if not identify.same_recording(other, artist, title):
+                        continue
+                elif not identify.compatible_audio(other, artist, title):
                     continue
                 # Some clips have intros and credits. Never accept a short sample.
-                tolerance = max(18, expected * .15) if selected_video else 2
-                if expected and abs(other["duration"] - expected) > tolerance:
+                length = other.get("duration") or 0
+                if not 31 < length <= LIMIT:
                     continue
-                if other["duration"] > 31:
-                    yield other
+                if expected and abs(length - expected) > tolerance:
+                    if not automatic or not identify.same_release(item, other):
+                        continue
+                attempts += 1
+                yield other
 
     for candidate in candidates():
         key = candidate["service"], candidate.get("key")
         if key in seen:
             continue
         seen.add(key)
-        report(6, "Получаю аудиорелиз · " + catalog.SERVICES[key[0]])
+        report(6, "Получаю аудиорелиз · " + discovery.SOURCES[key[0]])
         try:
-            path = catalog.download(candidate, work, "original" + str(len(seen)),
-                                    on_status=lambda text: report(6, text))
-            mix = decode_original(path, work, candidate)
-        except (music_stream.AccessDenied, music_stream.LinkGone):
-            raise
+            if automatic and identify.music_video(candidate):
+                # Decode against the clip's own listing. The same upload
+                # supplies picture, backing, vocal and alignment samples.
+                path, picture, mix = youtube_source(work, candidate, show_clip, report, notes)
+                candidate = dict(candidate, _clip_audio=True, _picture=picture)
+            else:
+                path = catalog.download(candidate, work, "original" + str(len(seen)),
+                                        on_status=transfer_status(report, 6))
+                target = expected if not by_credits and candidate is not item else None
+                if unified and identify.music_video(item):
+                    target = None
+                mix = decode_original(path, work, candidate, target=target)
         except UserError as exc:
-            errors.append(exc)
+            if media_transfer.failure_reason(exc) == "NO_SPACE":
+                raise
+            # Never retry a denied request through a different YouTube URL.
+            # Rate limits also apply to the provider's sibling endpoints.
+            facts = getattr(exc, "facts", {})
+            if (isinstance(exc, music_stream.AccessDenied) or facts.get("retry_after")
+                    or media_transfer.failure_reason(exc) in ("RATE_LIMIT", "ACCESS_DENIED")):
+                if not fallback or not automatic:
+                    raise
+                blocked.update(("yt", "youtube") if key[0] in ("yt", "youtube") else (key[0],))
+            elif isinstance(exc, music_stream.LinkGone) and not automatic:
+                raise
+            elif facts.get("reason") in ("TIMEOUT", "NETWORK_ERROR", "HTTP_503", "SESSION_MISSING"):
+                blocked.add(key[0])
+            # A decoder traceback can retain an entire rejected PCM buffer.
+            # Only the original error and its diagnostics are needed later.
+            if not errors:
+                errors.append(exc.with_traceback(None))
             continue
-        if candidate is not item:
-            source = catalog.SERVICES[key[0]]
+        if key != (item["service"], item.get("key")) and (by_credits or errors):
+            source = discovery.SOURCES[key[0]]
             if selected_video:
                 notes.append("Клип выбран отдельно. Источник звука — " + source + ".")
             elif reference:
@@ -132,11 +225,37 @@ def studio_source(work, item, fallback, report, notes):
     )
 
 
-def decode_original(path, work, item):
-    mix = audio.decode(path, work)
+def decode_download(path, work, name="mix"):
+    # Decode once, before separation. Never send a web error page to a media parser.
+    if isinstance(path, Path) and path.is_file():
+        with path.open("rb") as stream:
+            header = stream.read(1024).lstrip(b"\xef\xbb\xbf \r\n\t").lower()
+        if header.startswith((b"<!doctype html", b"<html", b"<head", b"<body")):
+            raise media_transfer.TransferError("HTML_RESPONSE", "Сервис вернул веб-страницу вместо записи.")
+    try:
+        return audio.decode(path, work, name, verify_download=True)
+    except UserError as exc:
+        detail = (getattr(exc.__cause__, "stderr", None) or b"").lower()
+        if b"does not contain any stream" in detail or b"no audio" in detail:
+            raise media_transfer.TransferError("NO_AUDIO", "В записи нет звуковой дорожки.") from exc
+        if b"no space left" in detail:
+            raise media_transfer.TransferError("NO_SPACE", "Не хватает места на диске.") from exc
+        if detail:
+            raise media_transfer.TransferError("INCOMPLETE", "Запись загружена не полностью.") from exc
+        raise
+
+
+def decode_original(path, work, item, *, target=None):
+    mix = (audio.decode(path, work) if item.get("service", "local") == "local"
+           else decode_download(path, work))
     duration = round(len(mix) / SR, 3)
-    if item.get("duration") and abs(duration - item["duration"]) > max(4, duration * 0.025):
-        raise UserError(
+    # Check the replacement against both the requested recording and its own
+    # listing. Never add the two tolerances together or time-stretch the mix.
+    tolerance = identify.studio_tolerance(target) if target else max(4, duration * 0.025)
+    if ((item.get("duration") and abs(duration - item["duration"]) > tolerance)
+            or (target and abs(duration - target) > tolerance)):
+        raise media_transfer.TransferError(
+            "WRONG_RECORDING" if target else "INCOMPLETE",
             "Длина записи отличается от релиза. Возможно, сервис отдал фрагмент. Выбери другую версию."
         )
     return mix
@@ -153,10 +272,13 @@ def youtube_source(work, item, show_clip, report, notes):
             msg = "Получаю аудиодорожку" if not step else "Запрашиваю звук того же ролика отдельно"
         report(3 + 3 * step, msg + " · YouTube")
         try:
-            path = catalog.download(item, work, name, video=muxed)
+            path = catalog.download(item, work, name, video=muxed,
+                                    on_status=transfer_status(report, 3 + 3 * step))
             mix = decode_original(path, work, item)
         except UserError as exc:
-            errors.append(str(exc))
+            if media_transfer.failure_reason(exc) in ("NO_SPACE", "RATE_LIMIT"):
+                raise
+            errors.append(exc.with_traceback(None))
             continue
         background = path if muxed and show_clip else None
         if show_clip and not muxed:
@@ -166,12 +288,29 @@ def youtube_source(work, item, show_clip, report, notes):
             except UserError:
                 notes.append("Получен только звук ролика. Включён динамический фон.")
         return path, background, mix
-    if all("403" in x for x in errors):
-        raise UserError(
+    if all("403" in str(x) for x in errors):
+        raise media_transfer.TransferError("HTTP_403",
             "YouTube отклонил оба запроса (HTTP 403). Выбери другой ролик или свой файл."
         )
-    detail = next((x for x in errors if "403" in x), errors[-1])
-    raise UserError("Не получилось извлечь звук из видео и получить аудио отдельно. " + detail)
+    detail = next((x for x in errors if "403" in str(x)), errors[-1])
+    if media_transfer.failure_reason(detail):
+        raise detail
+    raise UserError("Не получилось извлечь звук из видео и получить аудио отдельно. " + str(detail))
+
+
+def _lyrics_by_sound(recognizer, mix, duration, samples, ready, details, report):
+    """Retry only the metadata lookup. The selected audio and its clock never change."""
+    report(65, "Сравниваю варианты текста и метки времени")
+    match = recognizer.identify(mix)
+    if not match:
+        return "", ""
+    reference = dict(match, service="recognition")
+    try:
+        candidates = catalog.lyric_candidates(reference, match["artist"], match["title"], duration)
+        return lyric_sources.select(candidates, duration, require_times=ready,
+                                    samples=samples, details=details, by_sound=True)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        return "", ""
 
 
 def prepare(work, dest, item, files, options, report):
@@ -182,6 +321,9 @@ def prepare(work, dest, item, files, options, report):
     artist = item["artist"]
     title = item["title"]
     service = item.get("service", "local")
+    offers = item.get("_versions", (item,))
+    artwork = item.get("_artwork", {})
+    automatic = item.get("auto_audio")
     reference_url = item.get("external_url", "")
     lead = (item.get("artists") or [artist])[0]
     query_title = catalog.clean_title(title, lead)
@@ -189,7 +331,7 @@ def prepare(work, dest, item, files, options, report):
     dest.mkdir(exist_ok=True)
     ready = bool(options.get("ready") and service == "local")
     online = bool(options.get("online", True))
-    youtube = service == "youtube"
+    youtube = service == "youtube" and not item.get("auto_audio")
     path = files.get("audio")
     background = files.get("video")
     selected_clip = None
@@ -204,10 +346,17 @@ def prepare(work, dest, item, files, options, report):
         report(3, "Читаю исходную запись")
         mix = decode_original(path, work, item)
     else:
-        path, mix, release = studio_source(work, item, options.get("fallback", True), report, notes)
+        path, mix, release = studio_source(
+            work, item, options.get("fallback", True), report, notes,
+            show_clip=online and options.get("video", True),
+        )
+        if release.get("_clip_audio"):
+            background = release.get("_picture")
         service = release["service"]
+        if service == "youtube" and selected_clip is None:
+            selected_clip = release
         lead, query_title = identify.names(release)
-        item = dict(release, display_title=item.get("display_title", title),
+        item = dict(release, _versions=offers, display_title=item.get("display_title", title),
                     display_artist=item.get("display_artist", artist))
     duration = round(len(mix) / SR, 3)
     ref = None
@@ -221,13 +370,14 @@ def prepare(work, dest, item, files, options, report):
     text, origin = "", ""
     if files.get("lyrics"):
         text, origin = read_lyrics(files["lyrics"]), "Свой текст"
+    clip_audio = bool(item.get("_clip_audio"))
     same_file = background is not None and path == background
     with ThreadPoolExecutor(2) as pool:
         words_task = video_task = None
         if online and lead and title and lead != "Свой файл":
             if not files.get("lyrics"):
                 words_task = pool.submit(catalog.lyric_candidates, item, lead, query_title, duration)
-            if options.get("video", True) and not background and not youtube:
+            if options.get("video", True) and not background and not youtube and not clip_audio:
                 video_task = pool.submit(video_for, lead, query_title, duration, work, selected_clip)
         back = None
         separated = False
@@ -246,6 +396,7 @@ def prepare(work, dest, item, files, options, report):
             kind = "Свой минус"
         elif (
             not youtube
+            and not clip_audio
             and not same_file
             and online
             and options.get("minus", True)
@@ -262,8 +413,8 @@ def prepare(work, dest, item, files, options, report):
                 report(15, "Сверяю ритм и длительность минуса")
                 try:
                     src = catalog.download(candidate, work, "option" + str(n),
-                                           on_status=lambda text: report(15, text))
-                    candidate_pcm = audio.decode(src, work, "back" + str(n))
+                                           on_status=transfer_status(report, 15))
+                    candidate_pcm = decode_download(src, work, "back" + str(n))
                     if abs(len(candidate_pcm) / SR - duration) > 6:
                         continue
                     delta = audio.backing_offset(reference(), audio.fingerprint(candidate_pcm, SR))
@@ -271,7 +422,9 @@ def prepare(work, dest, item, files, options, report):
                         back = audio.adjust(candidate_pcm, delta, len(mix))
                         kind = "Готовый минус · " + catalog.SERVICES.get(candidate["service"], "YouTube")
                         break
-                except UserError:
+                except UserError as exc:
+                    if media_transfer.failure_reason(exc) == "NO_SPACE":
+                        raise
                     continue
         if back is None:
             report(18, "Подготавливаю разделение вокала")
@@ -307,14 +460,34 @@ def prepare(work, dest, item, files, options, report):
                 (dest / "vocal.mp3").unlink(missing_ok=True)
                 notes.append("Не удалось записать вокал. Инструментал доступен без голоса.")
         samples = None if ready else audio.vocal16(mix, vocal_ref)
-        if words_task:
+        cache = options.get("_lyric_cache")
+        signature = cached = None
+        details = {}
+        if (isinstance(cache, lyric_cache.LyricCache) and not files.get("lyrics")
+                and not ready and vocal_ref is not None):
+            signature = lyric_cache.Signature.from_vocal(samples)
+            cached = cache.find(signature, duration)
+        if words_task and not cached:
             report(65, "Сравниваю варианты текста и метки времени")
             text, origin = lyric_sources.select(
                 words_task.result(), duration, require_times=ready,
-                samples=samples if vocal_ref is not None else None,
+                samples=samples if vocal_ref is not None else None, details=details,
             )
+        recognizer = options.get("_recognizer")
+        if (online and not cached and not files.get("lyrics") and not text
+                and isinstance(recognizer, SongRecognizer)):
+            text, origin = _lyrics_by_sound(
+                recognizer, mix, duration, samples if vocal_ref is not None else None,
+                ready, details, report,
+            )
+        provider_text = bool(text and not files.get("lyrics"))
+        timing_start = len(notes)
         report(66, "Настраиваю подсветку слов")
-        if ready and not lyrics.parse(text, duration)[0]:
+        if cached:
+            lines, label = cached["lines"], cached["timing"]
+            origin = cached["lyrics_source"]
+            notes.extend(cached["notes"])
+        elif ready and not lyrics.parse(text, duration)[0]:
             notes.append("К готовому минусу нужен текст с метками времени в формате LRC.")
             lines, label = [], "Без текста"
         elif ready:
@@ -334,19 +507,24 @@ def prepare(work, dest, item, files, options, report):
                 lambda f, s: report(66 + int(20 * f), s),
                 notes,
                 isolated=vocal_ref is not None,
-                provider=bool(words_task and text),
+                provider=provider_text,
+                supplied=bool(files.get("lyrics") and text),
             )
-        source_marks = bool(text and any(r[3] for r in lyrics.parse(text, duration)[0]))
-        syllables = {}
-        sync_base = None
-        if lines and not ready and vocal_ref is not None and (words_task or not source_marks):
+        source_marks = (cached["has_source_marks"] if cached else
+                        bool(text and any(r[3] for r in lyrics.parse(text, duration)[0])))
+        syllables = cached.get("syllables", {}) if cached else {}
+        sync_base = cached.get("sync_base") if cached else None
+        if not cached and lines and not ready and vocal_ref is not None and (provider_text or not source_marks):
             import syllable_timing
             report(86, "Сверяю слоги с вокалом")
             prior = lines
-            lines, syllables = syllable_timing.align(prior, samples, options.get("lang"))
+            lines, syllables = syllable_timing.align(
+                prior, samples, options.get("lang"), recover=not source_marks and "Whisper" in label
+            )
             if (lines != prior or syllables or
                     song_languages.from_lines(prior, options.get("lang")) in song_languages.EAST_ASIAN):
                 sync_base = syllable_timing.anchors(prior)
+        timing_notes = notes[timing_start:]
         report(87, "Проверяю видеоряд")
         if video_task:
             background = video_task.result()
@@ -354,13 +532,13 @@ def prepare(work, dest, item, files, options, report):
                 notes.append("Официальный клип не найден или недоступен. Включён динамический фон.")
     mapping = []
     if background:
-        if same_file or youtube:
+        if same_file or youtube or clip_audio:
             mapping = [[0, 0]]
         else:
             report(89, "Совмещаю клип со студийной версией")
             try:
-                clip_audio = audio.decode(background, work, "guide", 8000, 1, LIMIT + 180)
-                mapping = audio.clip_map(reference(), audio.fingerprint(clip_audio, 8000))
+                guide = audio.decode(background, work, "guide", 8000, 1, LIMIT + 180)
+                mapping = audio.clip_map(reference(), audio.fingerprint(guide, 8000))
             except UserError:
                 pass
         try:
@@ -382,12 +560,12 @@ def prepare(work, dest, item, files, options, report):
         "album": item.get("album", ""),
         "duration": duration,
         "created": time.time(),
-        "source": "YouTube" if youtube else catalog.SERVICES.get(service, "Свой файл"),
+        "source": discovery.SOURCES.get(service, "Свой файл"),
         "youtube_id": item["key"] if youtube else (
             selected_clip["key"] if selected_clip and selected_clip["service"] == "youtube" else ""
         ),
         "external_url": reference_url,
-        "studio": not youtube and service != "local",
+        "studio": not youtube and not clip_audio and service != "local",
         "uploader": item.get("uploader", ""),
         "audio": kind,
         "separator": model_name if separated or vocal else "",
@@ -395,13 +573,18 @@ def prepare(work, dest, item, files, options, report):
         "timing": label,
         "language": song_languages.preference(options.get("lang")),
         "has_source_marks": source_marks,
-        "lyrics_source": origin.split(" · ")[0] if words_task and origin and label.startswith(origin) else "",
+        "lyrics_source": origin.split(" · ")[0] if (cached or provider_text) and origin and label.startswith(origin) else "",
         "lines": lines,
         "notes": notes,
         "video": mapping,
     }
+    if lines and not cached and label.startswith("Whisper") and not song["lyrics_source"]:
+        song["lyrics_recognized"] = True
+        notes.append("Текст распознан по вокалу. Возможны ошибки.")
     if service == "sc" and item.get("key"):
         song["recording"] = str(item["key"])
+    if service == "youtube" and item.get("key") and not youtube:
+        song["youtube_audio_id"] = item["key"]
     if sync_base:
         song["sync_base"] = sync_base
     if syllables:
@@ -409,12 +592,25 @@ def prepare(work, dest, item, files, options, report):
     if service == "yt":
         # The studio release and any selected video can have different IDs.
         song["music_id"] = item.get("key", "")
-        if item.get("cover_url"):
-            song["cover_url"] = item["cover_url"]
-            cover = album_art.fetched(song["cover_url"])
-            if cover:
-                album_art.save(dest, cover)
+    if service in ("yt", "youtube", "sc"):
+        if len(offers) > 1:
+            song["aliases"] = [f'{v["service"]}:{v["key"]}' for v in offers
+                               if identify.same_release(item, v)]
+        urls = tuple(dict.fromkeys((*artwork.get("urls", ()), *album_art.candidates(*offers, item))))[:5]
+        if service == "youtube" and (urls or automatic):
+            song["artwork_lookup"] = True
+        if urls:
+            song["cover_url"] = urls[0]
+            if len(urls) > 1:
+                song["cover_urls"] = list(urls[1:])
+            for url in urls:
+                cover = album_art.fetched(url)
+                if cover:
+                    album_art.save(dest, cover)
+                    break
     save(song, dest)
+    if signature and not cached and details.get("verified"):
+        cache.remember(signature, song, timing_notes)
     return song
 
 

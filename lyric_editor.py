@@ -240,4 +240,10 @@ def revise(song, body):
     result["has_source_marks"] = True
     result["timing"] = "Свой LRC" + (" · метки слов" if exact else " · по строкам")
     result["notes"] = [s for s in song["notes"] if "клип" in s or "минус" in s]
+    if result.get("lyrics_recognized"):
+        # A timing-only review cannot verify the transcript.
+        if [w[0] for r in lines for w in r] == [w[0] for r in song["lines"] for w in r]:
+            result["notes"].append("Текст распознан по вокалу. Возможны ошибки.")
+        else:
+            result.pop("lyrics_recognized", None)
     return result

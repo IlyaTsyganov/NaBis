@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qs, urlsplit
 
+import album_art
 import catalog
 import identify
 import requests
@@ -198,7 +199,11 @@ def search(query, *, instrumental=False):
             if _EXCLUDE.search(label):
                 continue
             results_by_key[key] = len(results)
-            results.append(_row(key, caption, channel, duration))
+            row = _row(key, caption, channel, duration)
+            cover = album_art.thumbnail(item.get("thumbnails"))
+            if cover:
+                row["cover_url"] = cover
+            results.append(row)
         query_words = set(identify.spelling(query).split())
 
         def priority(row):

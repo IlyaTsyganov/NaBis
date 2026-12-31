@@ -134,7 +134,7 @@ for(const view of ['queue','search','mine','favorites','history']) {
   assert.equal(panel.open(),false);
   assert.equal(panel.keepVisible(),false);
 }
-context.song={id:'one',music_id:'studio',youtube_id:'video'};
+context.song={id:'one',music_id:'studio',youtube_id:'video',youtube_audio_id:'audio'};
 const item={act:'play',id:'one'};
 panel.show('mine');
 assert.equal(panel.returnToSong({act:'play',id:'other',videoId:'video',service:'youtube'}),false);
@@ -144,6 +144,8 @@ assert.equal(panel.open(),false);
 assert.equal(panel.current({service:'yt',videoId:'studio'}),true);
 assert.equal(panel.current({service:'yt',videoId:'video'}),false);
 assert.equal(panel.current({service:'youtube',videoId:'video'}),true);
+assert.equal(panel.current({service:'youtube',videoId:'audio'}),true);
+assert.equal(panel.current({service:'yt',videoId:'audio'}),false);
 assert.equal(panel.current({videoId:'video'}),true);
 assert.equal(panel.current({service:'youtube',videoId:'studio'}),false);
 assert.equal(panel.current({ready:true,id:'one'}),true);
@@ -207,6 +209,9 @@ console.log('Sidebar: clear stage on every song, on-demand views, jobs, Esc, res
 // navigation is synchronous except for the brief completion greeting.
 context.display=false;
 let done;
+Object.assign($('help'),{getBoundingClientRect:()=>({left:725,top:15,bottom:55,width:40,height:40})});
+Object.assign($('guideHint'),{offsetWidth:275,hidden:true});
+context.window.innerWidth=800;
 Object.assign(context,{
   flags:{separators:{fast:'Fast'}}, slider(el,n){el.value=n;},
   matchMedia:()=>({matches:true,addEventListener(){}}),
@@ -251,13 +256,13 @@ assert.equal(panel.inSettings(),false);
 const visited=[];
 while(guide.active() && visited.length<26){
   visited.push(title());
-  if(['История','Избранное','Очередь'].includes(title()))
-    assert.equal(desk.view,{'История':'history','Избранное':'favorites','Очередь':'queue'}[title()]);
-  if(title()==='Подавление вокала'){
+  if(['История и избранное','Очередь'].includes(title()))
+    assert.equal(desk.view,{'История и избранное':'history','Очередь':'queue'}[title()]);
+  if(title()==='Настройки'){
     assert.equal(panel.inSettings(),true);
     $('preferences').scrollTop=0;
   }
-  if(title()==='Громкость вокала'){
+  if(title()==='Караоке'){
     assert.equal(document.body.classList.contains('guidePreview'),true);
     assert.equal(player.hidden,true);
     back();
@@ -267,9 +272,11 @@ while(guide.active() && visited.length<26){
   next();
   if(done)done();
 }
-assert.deepEqual(visited,['Поиск','Найти','Выбрать файл','Мои песни','Искать в моих песнях',
-  'Сетка или таблица','История','Избранное','Очередь','Тема','Устройства','Настройки',
-  'Подавление вокала','Громкость вокала','Перемотка','Пауза или воспроизведение','Мои песни','Свернуть']);
+assert.deepEqual(visited,['Поиск','Свой файл','Мои песни','История и избранное',
+  'Очередь','Устройства','Настройки','Караоке']);
+assert.equal($('guideHint').hidden,false);
+assert.equal($('guideHint').textContent,'Нажми сюда, чтобы снова пройти гид по приложению.');
+assert.equal($('guideHint').style.left,'515px');
 assert.equal(panel.inSettings(),true);
 assert.equal($('prefsContent').innerHTML,'<form data-unsaved></form>');
 assert.equal($('preferences').scrollTop,72);
@@ -281,27 +288,21 @@ context.song={id:'one'};
 context.data.tracks=[context.song];
 context.data.jobs=[{state:'working',progress:72}];
 $('results').hidden=false;
-$('source').parentElement=new Element();
+
 player.hidden=false;
 panel.enter();
 panel.show('search');
 $('matches').scrollTop=210;
 guide.start();
+assert.equal($('guideHint').hidden,true);
 next();
 next();
-assert.equal(title(),'Источник');
-next();
-context.data.jobs=[]; // The task completes before we get there.
+context.data.jobs=[];
 panel.sync();
-next();
 assert.equal(title(),'Мои песни');
-assert.equal($('guideStep').textContent,'5 / 22');
-stepTo('Спеть');
-next();
-assert.equal(title(),'Действия с песней');
-next();
-assert.equal(title(),'В очередь');
-stepTo('Перемотка');
+assert.equal($('guideStep').textContent,'3 / 8');
+stepTo('Караоке');
+assert.equal($('guideStep').textContent,'8 / 8');
 assert.equal(document.body.classList.contains('guidePreview'),false);
 assert.equal(player.hidden,false);
 assert.equal(main.inert,true);
@@ -331,13 +332,14 @@ Object.assign(context,{
   setInterval(cb){tick=cb; return 1;},clearInterval(){tick=null;},
 });
 guide.start();
-stepTo('Перемотка');
+stepTo('Караоке');
 assert.equal($('seek').value,120);
 context.audio.currentTime=14;
 tick();
 assert.equal($('seek').value,140);
 assert.equal(player.hidden,true);
 guide.skip();
+assert.equal($('guideHint').hidden,true);
 assert.equal(tick,null);
 assert.equal(panel.playing(),false);
 assert.equal(player.hidden,true);

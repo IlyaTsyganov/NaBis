@@ -12,10 +12,11 @@ import catalog
 import identify
 import lyric_formats as formats
 import lyrics
+from app_version import VERSION
 from lyric_sources import Candidate
 
 
-_AGENT = "NaBis/1.6.0 (https://github.com/IlyaTsyganov/NaBis)"
+_AGENT = f"NaBis/{VERSION} (https://github.com/IlyaTsyganov/NaBis)"
 _LIMIT = 1_500_000
 
 
@@ -45,13 +46,46 @@ def _matches(a, t, artist, title):
     if not isinstance(a, str) or not isinstance(t, str) or not a or not t:
         return False
     row = {"artist": a, "title": t}
-    if identify.same_recording(row, artist, title):
+    if identify.compatible_credits(row, artist, title):
         return True
     # Russian "х" is catalogued both as h and kh (e.g. Mikhail).
     if "х" in artist.casefold() or "х" in a.casefold():
         row["artist"] = a.casefold().replace("х", "kh")
-        return identify.same_recording(row, artist.casefold().replace("х", "kh"), title)
+        return identify.compatible_credits(row, artist.casefold().replace("х", "kh"), title)
     return False
+
+
+def lookup_recording(item, artist, title, duration):
+    """Select one trusted spelling and lyric reference for the existing six lookups."""
+    if item.get("service") not in ("yt", "youtube", "sc"):
+        return item, artist, title
+    # The audio search can use a lead artist. A lyric match should retain
+    # all credited performers, even after a switch to a different upload.
+    if item.get("artist"):
+        artist = identify.audio_artist(item)
+    title = identify.audio_title(catalog.clean_title(item.get("title") or title, artist), artist)
+    if item["service"] == "yt" or not identify.studio_edition(item):
+        return item, artist, title
+
+    # A search card may include a longer music video or another edit.
+    # Its presence on that card does not establish a shared timeline.
+    tolerance = identify.studio_tolerance(duration)
+    music = [
+        row for row in item.get("_versions", ())
+        if row.get("service") == "yt" and row.get("key")
+        and row.get("artist") and row.get("title") and row.get("duration")
+        and abs(row["duration"] - duration) <= tolerance
+        and identify.compatible_audio(row, artist, title)
+    ]
+    if music:
+        ref = min(music, key=lambda row: abs(row["duration"] - duration))
+        return ref, ref["artist"], catalog.clean_title(ref["title"], ref["artist"])
+    # A late or missing catalogue response can leave only the selected
+    # display spelling. Don't trust it unless the actual credits agree.
+    a, t = item.get("display_artist"), item.get("display_title")
+    if _matches(a, t, artist, title):
+        return item, a, identify.audio_title(catalog.clean_title(t, a), a)
+    return item, artist, title
 
 
 def lrclib(artist, title, duration, deadline):
@@ -91,10 +125,11 @@ def youtube(item, artist, title, duration, deadline):
     if item.get("service") == "yt" and item.get("key"):
         key, length = item["key"], item.get("duration") or duration
     else:
+        tolerance = identify.studio_tolerance(duration) if item.get("_versions") else 4.5
         matches = [r for r in catalog.youtube(f"{artist} {title}", client=client)
-                   if r.get("duration") and abs(r["duration"] - duration) <= 4.5
-                   and (identify.same_recording(r, artist, title)
-                        or _matches(r.get("artist"), r.get("title"), artist, title))]
+                   if r.get("duration") and abs(r["duration"] - duration) <= tolerance
+                   and identify.studio_edition(r)
+                   and _matches(r.get("artist"), r.get("title"), artist, title)]
         if not matches:
             return []
         best = min(matches, key=lambda r: abs(r["duration"] - duration))
@@ -111,11 +146,13 @@ def youtube(item, artist, title, duration, deadline):
     return [Candidate("YouTube Music", text, length)] if isinstance(text, str) and text.strip() else []
 
 
-def lrc_red(artist, title, duration, deadline):
+def lrc_red(artist, title, duration, deadline, *, expected_isrc=""):
     data = _json("https://lrc.red/search.json", {"q": f"{title} {artist}"}, deadline)
     hits = []
     for row in (data.get("hits") or [])[:50]:
         isrc = str(row.get("isrc") or "").upper()
+        if expected_isrc and isrc != expected_isrc:
+            continue
         length = formats.clock(row.get("duration"))
         if (length and abs(length - duration) <= 3 and re.fullmatch(r"[A-Z]{2}[A-Z0-9]{3}\d{7}", isrc)
                 and _matches(row.get("artist"), row.get("title"), artist, title)):

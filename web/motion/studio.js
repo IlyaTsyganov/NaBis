@@ -5,6 +5,8 @@ window.OrbitStudio = (function(T) {
   const ease=x=>(x=unit(x),x*x*(3-2*x));
   const ramp=(x,a,b)=>ease((x-a)/(b-a));
   function renderDensity(width,height,ratio=window.devicePixelRatio||1){
+    if(window.NaBisLyrics)
+      return Math.min(1.75,Math.max(1,ratio),Math.sqrt(1600000/Math.max(1,width*height)));
     // Supersample normal displays, retain Retina detail, bound render-target memory.
     return Math.min(2,Math.max(1.5,ratio),Math.sqrt(12000000/Math.max(1,width*height)));
   }
@@ -87,7 +89,7 @@ window.OrbitStudio = (function(T) {
     return env.texture;
   }
   function init(){
-    renderer=new T.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'});
+    renderer=new T.WebGLRenderer({alpha:true,antialias:true,powerPreference:window.NaBisLyrics?'default':'high-performance'});
     renderer.setClearColor(0,0);
     renderer.domElement.className='orbitModel';
     renderer.domElement.setAttribute('aria-hidden','true');
@@ -104,6 +106,7 @@ window.OrbitStudio = (function(T) {
     scene.add(new T.HemisphereLight(0xfff6ff,0xdedaff,.46));
   }
   function attach(s) {
+    T ||= window.THREE;
     if(failed || !T || !CSS.supports('clip-path', 'path(evenodd, "M0 0 H10 V10 Z")'))return false;
     try{
       if(!renderer)init();
@@ -113,6 +116,23 @@ window.OrbitStudio = (function(T) {
       s.layer.append(renderer.domElement);
       return true;
     } catch(e) {console.error(e);failed=true;return false}
+  }
+  function release() {
+    if(!window.NaBisLyrics || !renderer)return;
+    // The phone only builds one model. Free its geometry before the audio
+    // pair and background video take over, including GPU-backed textures.
+    for(const actor of stash.values())actor.root.traverse(node=>{
+      node.geometry?.dispose();
+      for(const material of [node.material].flat()){
+        material?.map?.dispose();
+        material?.dispose();
+      }
+    });
+    stash.clear();
+    scene?.environment?.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss();
+    renderer=scene=camera=rig=glow=old=null;
   }
 // A single coordinate system for the prop and the edge which uncovers the stage.
   // Local X points towards the exit. The Y axis spans the trail.
@@ -148,8 +168,7 @@ window.OrbitStudio = (function(T) {
   }
   // The target stays opaque. Cutting a moving hole in all loading UI at once
   // lets text and controls emerge in the same pass, without a second dissolve.
-// Geometry is in CSS pixels. The button centre is measured before the
-  // request, then normalised so it also survives rotation or window resizing.
+  // Normalised coordinates also survive rotation and a change of screen.
   function flyIn(s,enter,w,h,scale,cy){
     const from=s.origin;
     const sourceX=from.x*w,sourceY=from.y*h;
@@ -157,12 +176,12 @@ window.OrbitStudio = (function(T) {
     const targetY=cy*h-(s.variant==='trumpet'?-9:14)*scale;
     const x=targetX-sourceX,y=targetY-sourceY,dist=Math.hypot(x,y);
     const dx=dist>.1?x/dist:0,dy=dist>.1?y/dist:-1;
-    // Leave the button only after the miniature has had time to appear.
-    const u=unit((enter-.046)/.954),f=1-(1-u)**2.35;
+    // The prop and the first ripple depart together on a song tap.
+    const u=s.tap?enter:unit((enter-.046)/.954),f=1-(1-u)**2.35;
     const lift=Math.min(67*scale,dist*.132)*Math.sin(PI*f);
     const offsetX=sourceX+x*f;
     const offsetY=sourceY+y*f-lift;
-    const seed=Math.max(2,Math.min(from.width*.13,from.height*.32))*ramp(enter,0,.048);
+    const seed=s.tap?4:Math.max(2,Math.min(from.width*.13,from.height*.32))*ramp(enter,0,.048);
     const fit=Math.hypot(Math.max(targetX,w-targetX),Math.max(targetY,h-targetY));
     const footprint=unit(seed*2.35/(530*scale));
     const grow=Math.max(.0001,footprint+(1-footprint)*(1-(1-enter)**2.41));
@@ -172,6 +191,34 @@ window.OrbitStudio = (function(T) {
     const length=seed+lip+dist*f+fit*.84*ramp(enter,0,.915);
     const spread=seed+fit*1.45*ramp(enter,0,.99);
     return {dx,dy,grow,offsetX,offsetY,lip,length,spread};
+  }
+
+  // Five concentric lines keep their centre at the finger even as the
+  // instrument travels to the middle of a differently sized display.
+  function ripple(s,enter,w,h,dpr){
+    const x=s.origin.x*w,y=s.origin.y*h;
+    const reach=Math.hypot(Math.max(x,w-x),Math.max(y,h-y));
+    const radius=4+reach*(1-(1-enter)**1.78);
+    const W=Math.round(w*dpr),H=Math.round(h*dpr);
+    if(s.ribbon.width!==W||s.ribbon.height!==H){s.ribbon.width=W;s.ribbon.height=H}
+    const g=s.ribbon.getContext('2d');
+    g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
+    const z=Math.min(1.25,Math.max(.65,Math.min(w,h)/690));
+    g.save();
+    const tone=s.paperInk || s.look.color;
+    for(let i=0;i<5;i++){
+      g.beginPath();
+      g.arc(x,y,radius+(i*6+i*i*1.65)*z*ramp(enter,0,.23),0,2*PI);
+      g.globalAlpha=(1-ramp(enter,.74,1))*(i===0?1:.72-i*.12);
+      g.strokeStyle=tone;
+      g.lineWidth=(i===0?3.6:1.65)*z;
+      g.shadowColor=tone;
+      g.shadowBlur=i===0?14*z*dpr:0;
+      g.stroke();
+      if(!i){g.lineWidth=1.25*z;g.strokeStyle='#fff';g.stroke();}
+    }
+    g.restore();
+    s.sheet.style.clipPath='circle('+radius+'px at '+x+'px '+y+'px)';
   }
 
   function uncover(s,track,leadX,leadY,q,w,h,dpr,incoming=false){
@@ -199,11 +246,11 @@ window.OrbitStudio = (function(T) {
     const clip=incoming?"path('"+hole+"')":"path(evenodd, 'M -2 -2 H "+(w+2)+" V "+(h+2)+" H -2 Z "+hole+"')";
     // Five fine lines like a stave. The illuminated lip is fixed to the very
     // same contour used by the cut-out. No artificial streak across the lyrics.
-    const z=Math.min(w/1040,h/670,1.3);
+    const z=Math.max(s.paperInk ? .66 : 0,Math.min(w/1040,h/670,1.3));
     const on=incoming?ramp(q,0,.042)*(1-ramp(q,.73,.975))
                      :ramp(q,.009,.155)*(1-ramp(q,.71,.99));
     g.setTransform(dpr,0,0,dpr,0,0);g.save();
-    const tone=s.look.color;
+    const tone=s.paperInk || s.look.color;
     g.globalAlpha=on;
     const edge=new Path2D(hole);
     g.strokeStyle=tone;g.lineWidth=3.4*z;g.shadowBlur=22*z*dpr;g.shadowColor=tone;g.stroke(edge);
@@ -211,13 +258,14 @@ window.OrbitStudio = (function(T) {
     g.shadowBlur=0;g.strokeStyle=tone;
     for(let i=1;i<=4;i++){
       g.lineWidth=z*(1.55-i*.11);
-      g.globalAlpha=on*(.62-i*.105);
+      g.globalAlpha=on*((s.paperInk ? .78 : .62)-i*.105);
       g.stroke(new Path2D(outline(z*(2.5+i*6+i*i*1.35)*ramp(q,0,.24))));
     }
     g.restore();
     return clip;
   }
   function draw(s,t,enter,exit,p,w,h,scale,cy,dpr){
+    if(window.NaBisLyrics && renderer.getContext().isContextLost())throw Error('WebGL context lost');
     configure(w,h,scale,cy,dpr);
     const path=pathData(s,w,h,scale,cy);
     const {ax,ay,dx,dy,ox,oy,distance}=path;
@@ -247,9 +295,10 @@ window.OrbitStudio = (function(T) {
     rig.scale.setScalar(k0);
     s.actor.animate(t,enter,q,p);
     const canvas=renderer.domElement;
-    canvas.style.opacity=inlet?ramp(enter,0,.042):ramp(enter,.002,.196);
+    canvas.style.opacity=inlet?(s.tap?1:ramp(enter,0,.042)):ramp(enter,.002,.196);
     renderer.render(scene,camera);
-    if(inlet){
+    if(inlet && s.tap)ripple(s,enter,w,h,dpr);
+    else if(inlet){
       const {dx,dy,offsetX,offsetY,lip}=inlet;
       s.sheet.style.clipPath=uncover(s,inlet,offsetX+dx*lip,offsetY+dy*lip,enter,w,h,dpr,true);
     }else if(q>0){
@@ -262,66 +311,93 @@ window.OrbitStudio = (function(T) {
   }
   // Theme changes share the song's expanding outline and five-line rim.
   // The new page is the reveal surface. No scene, model or audio is started.
-  let themeTransition;
+  let cancelWave;
   function revealTheme(button, apply) {
-    themeTransition?.skipTransition();
+    cancelWave?.();
     const root = document.documentElement;
     const rect = button.getBoundingClientRect();
     const w = innerWidth, h = innerHeight;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const ribbon = document.createElement('canvas');
+    if (!w || !h || reduced.matches || !window.Path2D || !ribbon.getContext('2d')) return apply();
     const origin = {x:(rect.x+rect.width/2)/w, y:(rect.y+rect.height/2)/h,
                     width:rect.width, height:rect.height};
+    let transition, frame, spin, changed = false;
+    function finish() {
+      if (cancelWave !== stop) return;
+      cancelWave = null;
+      cancelAnimationFrame(frame);
+      ribbon.remove();
+      root.style.removeProperty('--theme-mask');
+      root.classList.remove('themeWave');
+      window.removeEventListener('resize',stop);
+      document.removeEventListener('visibilitychange',stop);
+      reduced.removeEventListener('change',stop);
+      // Skipping the snapshot can precede its update callback.
+      if (!changed) apply();
+    }
+    function stop() {
+      transition?.skipTransition();
+      spin?.cancel();
+      finish();
+    }
     function change() {
+      if (cancelWave !== stop || changed) return;
+      changed = true;
       apply();
+      document.body.append(ribbon);
+      if (transition) root.classList.add('themeWave');
       const svg = button.querySelector('svg');
       const tilt = button.value === 'light' ? -95 : button.value === 'dark' ? 45 : -12;
-      svg.animate([
+      spin = svg?.animate?.([
         {transform:'scale(.64) rotate('+tilt+'deg)'},
         {transform:'scale(1.25) rotate('+(-tilt*.18)+'deg)', offset:.55},
         {transform:'scale(1) rotate(0)'}
       ], {duration:560, easing:'ease-out', delay:80, fill:'backwards'});
     }
-    if (!document.startViewTransition) return change();
-
-    const ribbon = document.createElement('canvas');
-    ribbon.className = 'themeRim';
-    ribbon.setAttribute('aria-hidden','true');
-    const transition = document.startViewTransition(() => {
-      if (themeTransition !== transition) return;
-      change();
-      document.body.append(ribbon);
-      root.classList.add('themeWave');
-    });
-    themeTransition = transition;
-    let frame;
-    transition.ready.then(() => {
-      if (themeTransition !== transition) return;
+    function animate() {
+      if (cancelWave !== stop) return;
       const color = getComputedStyle(document.body).getPropertyValue('--rim').trim();
       const wave = {origin, ribbon, look:{color}};
       const duration = EncoreTurn.arrival * 1000;
-      const clock = root.animate({opacity:[1,1]}, {
+      const start = performance.now();
+      const clock = transition && root.animate({opacity:[1,1]}, {
         duration, pseudoElement:'::view-transition-new(root)'
       });
       const scale = Math.min(w/1040,h/670,1.3);
+      const density = renderDensity(w,h);
       const drawWave = () => {
-        if (themeTransition !== transition) return;
-        const q = unit(clock.currentTime / duration);
+        if (cancelWave !== stop) return;
+        const q = unit((clock ? clock.currentTime : performance.now()-start) / duration);
         const inlet = flyIn(wave,q,w,h,scale,.5);
         const {dx,dy,offsetX,offsetY,lip} = inlet;
         const clip = uncover(wave,inlet,offsetX+dx*lip,offsetY+dy*lip,q,
-                             w,h,renderDensity(w,h),true);
-        root.style.setProperty('--theme-mask',clip);
+                             w,h,density,true);
+        if (transition) root.style.setProperty('--theme-mask',clip);
         if (q < 1) frame = requestAnimationFrame(drawWave);
+        else if (!transition) finish();
       };
       drawWave();
-    }, () => {}); // A resize or a second choice may skip the animation.
-    transition.finished.finally(() => {
-      cancelAnimationFrame(frame);
-      ribbon.remove();
-      if (themeTransition !== transition) return;
-      themeTransition = null;
-      root.style.removeProperty('--theme-mask');
-      root.classList.remove('themeWave');
-    });
+    }
+    ribbon.className = 'themeRim';
+    ribbon.setAttribute('aria-hidden','true');
+    cancelWave = stop;
+    window.addEventListener('resize',stop);
+    document.addEventListener('visibilitychange',stop);
+    reduced.addEventListener('change',stop);
+    if (document.startViewTransition && root.animate) {
+      try { transition = document.startViewTransition(change); }
+      catch { /* The browser may refuse to capture this document. */ }
+    }
+    if (transition) {
+      transition.ready.then(animate).catch(stop);
+      transition.finished.then(finish,finish);
+    } else {
+      // Older browsers can still draw the moving rim over the new theme,
+      // without duplicating the live karaoke view or starting WebGL.
+      change();
+      animate();
+    }
   }
-  return {attach,draw,revealTheme,renderDensity,prewarm};
+  return {attach,draw,ripple,revealTheme,renderDensity,prewarm,release};
 })(window.THREE);

@@ -351,6 +351,119 @@ def _check_early_words(words, samples, marks, starts, tails):
     return releases
 
 
+def _repeat_grid(block, marks, samples, width):
+    """Estimate repeated word times from the stem and independent CTC matches."""
+    count = len(block) // width
+    first, end = block[0][1], block[-1][2]
+    base = np.array([w[1] for w in block]).reshape(count, width)
+    # Only investigate runs with a compressed or stretched repetition.
+    typical = (end - first) / count
+    if not .75 <= typical <= 6 or np.max(abs(np.diff(base[:, 0]) - typical)) < .4 * typical:
+        return
+    rate = 2000
+    region = samples[round(first * RATE):round(end * RATE)]
+    if len(region) < 2 * RATE:
+        return
+    clip = signal.resample_poly(region, 1, RATE // rate)
+    if clip @ clip < len(clip) * 1e-5:
+        return
+    # Reject low correlation and ambiguous peaks (e.g. a sustained pitch).
+    corr = signal.correlate(clip, clip, mode="full", method="fft")[len(clip)-1:]
+    lo, hi = round(.74 * typical * rate), round(1.26 * typical * rate)
+    peaks = signal.find_peaks(corr[lo:hi], distance=rate // 10, height=.1 * corr[0])[0] + lo
+    if not len(peaks):
+        return
+    ranked = peaks[np.argsort(corr[peaks])]
+    if len(peaks) > 1 and corr[ranked[-1]] < 1.4 * corr[ranked[-2]]:
+        return
+    period = float(ranked[-1]) / rate
+    # The recognizer can place an entire phrase on its neighbour. Fold all
+    # matching sounds onto one cycle, independent of the original line breaks.
+    center = (first + end - count * period) / 2
+    votes = np.zeros(count, dtype=int)
+    template = []
+    for j in range(width):
+        prior = center + period * j / width
+        hits = {}
+        for match in marks[j::width]:
+            if 0 not in match or not any(k > 0 and t - match[0] < .4 for k, t in match.items()):
+                continue
+            start = match[0] - .06
+            slot = round((start - prior) / period)
+            if 0 <= slot < count:
+                hits[slot] = start - slot * period
+        if len(hits) < 3:
+            return
+        median = np.median(list(hits.values()))
+        close = [k for k, t in hits.items() if abs(t - median) < .09]
+        if len(close) < max(3, count * .3, len(hits) * .6):
+            return
+        votes[close] += 1
+        template.append(np.median([hits[k] for k in close]))
+    if (min(np.diff(template + [template[0] + period])) < .08
+            or abs(template[0] - first) > period * .55
+            or abs(template[0] + count * period - end) > period * .55):
+        return
+    proposed = np.round(np.array(template) + period * np.arange(count)[:, None], 3)
+    # Compare the body of each take, away from overlapping attacks and tails.
+    # Require a matching waveform for each displaced repetition. A different
+    # ending, spoken aside or tempo change must not be forced onto this grid.
+    take = round(period * rate * .4)
+    margin = rate // 100
+
+    def excerpt(i):
+        a = round((proposed[i, 0] + .42 * period - first) * rate)
+        return clip[a-margin:a+take+margin]
+
+    sources = np.flatnonzero(votes >= min(width, 3))
+    if len(sources) < 2:
+        return
+    for i, err in enumerate(np.max(abs(base - proposed), axis=1)):
+        if err < .18:
+            proposed[i] = base[i]
+            continue
+        target = excerpt(i)
+        if len(target) != take + 2 * margin:
+            return
+        for source in sources:
+            ref = excerpt(source)[margin:-margin]
+            if source == i or len(ref) != take:
+                continue
+            norm = np.sqrt((ref @ ref) * (target @ target) + 1e-9)
+            if np.max(signal.correlate(target, ref, mode="valid")) >= .55 * norm:
+                break
+        else:
+            if err > .35:
+                return
+            proposed[i] = base[i]
+    if np.min(np.diff(np.r_[proposed.ravel(), end])) >= .06 and np.any(proposed != base):
+        return proposed.ravel().tolist()
+
+
+def _repeated_phrases(words):
+    """Search contiguous multi-word repeats, even if a line split bisects one."""
+    tokens = [letters(w[0]) for w in words]
+    i = 0
+    while i < len(tokens):
+        for width in range(2, min(12, (len(tokens) - i) // 4) + 1):
+            if tokens[i] != tokens[i+width]:
+                continue
+            phrase = tokens[i:i+width]
+            if not all(phrase) or len(set(phrase)) < 2:
+                continue
+            stop = i + width
+            while tokens[stop:stop+width] == phrase:
+                stop += width
+            if stop - i < width * 4:
+                continue
+            if stop - i <= width * 24:
+                yield i, stop, width
+            i = stop
+            break
+        else:
+            i += 1
+
+
 def sync_phrases(rows, samples, logits=None):
     """Recheck displaced words across line breaks on an isolated vocal stem."""
     words = [w for row in rows for w in row]
@@ -429,7 +542,19 @@ def sync_phrases(rows, samples, logits=None):
             if len(voice) and voice.max() > 1e-4:
                 starts[i] = round(nxt - .11, 3)
 
-    releases = _check_early_words(words, samples, marks, starts, tails) if logits is not None else {}
+    releases = {}
+    if logits is not None:
+        releases = _check_early_words(words, samples, marks, starts, tails)
+        for left, right, width in _repeated_phrases(words):
+            grid = _repeat_grid(words[left:right], marks[left:right], samples, width)
+            if (not grid or (left and grid[0] < starts[left-1] + .06)
+                    or (right < len(words) and grid[-1] > starts[right] - .06)):
+                continue
+            # The old tail peaks can belong to a different repetition too.
+            starts[left:right] = grid
+            for i in range(left, right):
+                if starts[i] != words[i][1]:
+                    releases[i] = starts[i+1] if i+1 < right else words[i][2]
 
     result = []
     i = 0

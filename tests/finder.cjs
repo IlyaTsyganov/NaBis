@@ -40,7 +40,6 @@ function page({hints=true, onStage=false}={}) {
     append(child) {child.parentElement=this;}, before(child) {child.parentElement=this.parentElement;},
     focus(){}, blur(){}, replaceChildren(){},
   };
-  $('source').value='yt';
   $('results').hidden=true;
   for (const id of ['savedHits','tempHits','onlineHits']) {
     const list=$(id);
@@ -58,10 +57,9 @@ function page({hints=true, onStage=false}={}) {
       list.writes++;
     };
   }
-  $('picker').append($('source'));
   $('search').querySelector('.tools').append($('upload'));
   const tracks = [
-    {id:'kept', artist:'Nena', title:'99 Luftballons'},
+    {id:'kept', artist:'Nena', title:'99 Luftballons',source:'YouTube Music'},
     {id:'live', artist:'Nena', title:'99 Luftballons · Live', temporary:true},
     {id:'other',artist:'IU',title:'Good Day'},
   ];
@@ -71,7 +69,7 @@ function page({hints=true, onStage=false}={}) {
   const forbidden = () => assert.fail('A background preparation took over the stage');
   const scope = {
     $, data, byId, main:$('main'), icons:{}, flags:{services}, options:{queue:false}, live:true,
-    document:{createElement}, i18n:{onChange(){},message:String}, IntersectionObserver,
+    loadNo:1,display:false,preparation:null,document:{createElement,addEventListener(){}}, i18n:{onChange(){},message:String}, IntersectionObserver,
     requestAnimationFrame:fn=>{frames.add(fn);return fn;},cancelAnimationFrame:fn=>frames.delete(fn),
     tr:String, esc:String, time:String, round:()=>'', icon:()=>'', keepButton:()=>'', notify(){},
     pref:{get:(k,fallback)=>k==='onlineHints'?hints:fallback, set(){}},
@@ -87,12 +85,13 @@ function page({hints=true, onStage=false}={}) {
     window:{
       NaBisDesk:{view:'search',searched(){},sourceKey:r=>r.videoId||r.recording||'',
         recording:r=>r,tiles:()=>'',favoriteButton:()=>''},
-      NaBisSidebar:{open:()=>onStage,playing:()=>onStage,inSettings:()=>false,
+      NaBisSidebar:{syncEscape(){},open:()=>onStage,playing:()=>onStage,inSettings:()=>false,
         currentTrack:r=>onStage && r.id===tracks[2].id ? tracks[2] : null},
       NaBisLibrary:{markCurrent(){}}, Encore:{begin:forbidden,close:forbidden},
     },
     song:onStage?tracks[2]:null, audio:{paused:false,currentTime:84,pause:forbidden,play:forbidden},
     choose:forbidden, stopSong:forbidden, openPreparation:forbidden, enterPlayer:forbidden,
+    startLocalPreparation:forbidden,
     api(path,body) {
       return new Promise((resolve,reject)=>calls.push({path,body,resolve,reject}));
     },
@@ -105,73 +104,88 @@ function page({hints=true, onStage=false}={}) {
     $('query').value=query;
     $('search').events.submit({preventDefault(){}});
   }
-  function select(source) {
-    $('source').value=source;
-    $('source').onchange();
-  }
   function type(query) {
     $('query').value=query;
     $('query').events.input();
     for (const fn of timers) {timers.delete(fn);fn();}
   }
-  function action(act,id) {
+  function action(act,id,origin) {
     const buttons=$('onlineHits').innerHTML.match(/<button\b[^>]*>/g)||[];
     const button=buttons.find(b=>b.includes('data-act="'+act+'"')&&b.includes('data-id="'+id+'"'));
     assert(button && !button.includes('disabled'), 'Expected an enabled '+act+' button for '+id);
-    return ui.action({dataset:{act,id}});
+    return ui.action({dataset:{act,id}},origin);
   }
-  return {$,data,byId,scope,ui,submit,select,type,action,calls,path:p=>calls.filter(c=>c.path===p),
+  return {$,data,byId,scope,ui,submit,type,action,calls,path:p=>calls.filter(c=>c.path===p),
     flush,frames,tail:()=>observed,approach:node=>signal(node)};
 }
 
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
-const remote=(id,service='yt')=>({id,service,title:id,artist:'Nena',source:service,videoId:id});
+const names={yt:'YouTube Music',youtube:'YouTube',sc:'SoundCloud'};
+const remote=(id,service='yt')=>({id,service,title:id,artist:'Nena',source:names[service],videoId:id});
 
 async function independentGroups() {
-  const {$,submit,select,path,byId}=page();
+  const {$,submit,path,byId}=page();
   submit('Nena');
-  const local=path('library-search')[0], first=path('search')[0];
-  assert.equal(first.body.service,'yt');
-  // Change the provider before either response. The original local request
-  // must still contribute a lyric match that cannot be found by title.
-  select('sc');
+  const local=path('library-search')[0], [yt,youtube,sc]=path('search');
+  assert.deepEqual(path('search').map(c=>c.body.service),['yt','youtube','sc']);
+  assert(path('search').every(c=>c.body.serviceOnly));
+  // The original local request must still contribute a lyric match that
+  // cannot be found by title, independent of the parallel online requests.
   assert.equal(path('library-search').length,1);
-  const second=path('search')[1];
-  assert.equal(second.body.service,'sc');
   local.resolve([byId.kept,byId.live,{...byId.other,why:'words'}]);
   await settle();
   assert.equal($('savedGroup').hidden,false);
   assert.equal($('tempGroup').hidden,false);
   assert.match($('savedHits').innerHTML,/99 Luftballons/);
+  assert.doesNotMatch($('savedHits').innerHTML,/hitProvider/);
   assert.match($('savedHits').innerHTML,/Good Day/);
   assert.doesNotMatch($('savedHits').innerHTML,/Live/);
   assert.match($('tempHits').innerHTML,/Live/);
   const writes=()=>[$('savedHits').writes,$('tempHits').writes];
   const before=writes();
-  second.resolve([remote('Remix','sc')]);
-  await settle();
-  first.resolve([remote('Original')]);
+  sc.resolve([remote('Remix','sc')]);
   await settle();
   assert.match($('onlineHits').innerHTML,/Remix/);
   assert.doesNotMatch($('onlineHits').innerHTML,/Original/);
-  select('yt');
-  assert.match($('onlineHits').innerHTML,/Original/);
-  assert.doesNotMatch($('onlineHits').innerHTML,/Remix/);
-  select('auto');
-  assert.equal(path('search').length,3,'Only the missing provider should be requested');
-  path('search')[2].reject(new Error('offline'));
+  yt.resolve([remote('Original')]);
+  youtube.reject(new Error('offline'));
   await settle();
-  assert.match($('onlineHits').innerHTML,/Original/);
-  assert.match($('onlineHits').innerHTML,/Remix/);
+  assert.deepEqual($('onlineHits').children.map(n=>n.dataset.hit),['Original','Remix']);
+  assert.match($('onlineStatus').innerHTML,/Часть источников недоступна/);
+  $('matches').events.click({target:{closest:()=>true}});
+  assert.deepEqual(path('search').map(c=>c.body.service),['yt','youtube','sc','youtube']);
+  path('search').at(-1).resolve([remote('Second','youtube')]);
+  await settle();
+  assert.deepEqual($('onlineHits').children.map(n=>n.dataset.hit),['Original','Second','Remix']);
   assert.equal(path('library-search').length,1);
-  assert.deepEqual(writes(),before,'Switching providers should not replace focused local rows');
+  assert.deepEqual(writes(),before,'A retry should not replace focused local rows');
+}
+
+async function providerPriority(onStage) {
+  const {$,submit,path,flush}=page({onStage});
+  submit('Nena Song');
+  const [yt,youtube,sc,resolver]=path('search');
+  assert.equal(resolver.body.service,'auto');
+  const artist='Extremely long name '.repeat(8);
+  sc.resolve([remote('sc','sc')]);
+  resolver.resolve([remote('also-sc','sc'),remote('also-yt','yt'),remote('also-youtube','youtube')]);
+  await settle();flush();
+  const list=$('onlineHits');
+  assert.deepEqual(list.children.map(n=>n.dataset.hit),['also-yt','also-youtube','sc','also-sc']);
+  youtube.resolve([{...remote('video','youtube'),artist}]);
+  yt.resolve([remote('music'),{...remote('other-id'),videoId:'also-yt'}]);
+  await settle();flush();
+  assert.deepEqual(list.children.map(n=>n.dataset.hit),['music','other-id','video','also-youtube','sc','also-sc']);
+  assert(list.children[2].html.includes(artist+'</bdi>'));
+  assert.doesNotMatch(list.innerHTML,/hitProvider|YouTube|SoundCloud/);
+  assert.doesNotMatch(list.innerHTML,/Звук подберём/);
 }
 
 async function supersededSearch() {
   const {$,submit,path,byId}=page();
   submit('Nena');
   submit('IU');
-  const [oldLocal,local]=path('library-search'), [oldRemote,current]=path('search');
+  const [oldLocal,local]=path('library-search'), [oldRemote,current]=path('search').filter(c=>c.body.service==='yt');
   local.resolve([byId.other]);
   current.resolve([{...remote('Blueming'),artist:'IU'}]);
   await settle();
@@ -204,7 +218,7 @@ async function repeatSearch(onStage) {
   late.resolve([words]);
   await settle();flush();
   assert.equal($('savedGroup').hidden,true,'late replies cannot restore the removed words');
-  assert.equal(path('search').length,1,'keep usable provider results');
+  assert.equal(path('search').length,3,'keep usable and pending provider results');
 
   const link='https://youtu.be/vTEST000001';
   submit(link);
@@ -216,7 +230,7 @@ async function repeatSearch(onStage) {
   if (onStage) {
     // Repeat immediately after deleting, while the old poll is still visible.
     submit(link);
-    assert.equal(path('search').length,3);
+    assert.equal(path('search').length,5);
     path('search').at(-1).resolve([remote('fresh','youtube')]);
     path('library-search').at(-1).resolve([]);
     await settle();flush();
@@ -226,36 +240,84 @@ async function repeatSearch(onStage) {
   ui.sync();
   path('library-search').at(-1).resolve([]);
   await settle();flush();
-  assert.equal(path('search').length,onStage?3:2,'a poll never starts a network search');
+  assert.equal(path('search').length,onStage?5:4,'a poll never starts a network search');
   if (!onStage) {
     submit(link);
     path('library-search').at(-1).resolve([]);
     path('search').at(-1).resolve([remote('fresh','youtube')]);
     await settle();flush();
   }
-  assert.equal(path('search').length,3);
+  assert.equal(path('search').length,5);
+  assert(path('search').slice(3).every(c=>c.body.service==='auto'),'a link has only one resolver');
   assert.match($('onlineHits').innerHTML,/fresh/);
+  assert.doesNotMatch($('onlineHits').innerHTML,/Звук подберём/);
   assert.equal($('savedGroup').hidden,true);
 }
 
 async function privateTyping() {
-  const {type,submit,select,path,$,byId}=page({hints:false});
+  const {type,submit,path,$,byId}=page({hints:false});
   type('Nena');
   path('library-search')[0].resolve([byId.kept]);
   await settle();
   assert.match($('savedHits').innerHTML,/Luftballons/);
-  select('sc');
   assert.equal(path('search').length,0);
   submit('Nena');
-  assert.equal(path('search').length,1);
-  assert.equal(path('search')[0].body.service,'sc');
-  path('search')[0].resolve([]);
+  assert.deepEqual(path('search').map(c=>c.body.service),['yt','youtube','sc']);
+  for (const batch of path('search')) batch.resolve([]);
   await settle();
+}
+
+async function mergedResults(onStage) {
+  const {$,submit,path,flush}=page({onStage});
+  submit('A song');
+  const [yt,youtube,sc]=path('search');
+  assert(yt.body.searchId && yt.body.searchId===sc.body.searchId);
+  sc.resolve([{...remote('group','yt'),title:'Merged',aliases:['yt:one','sc:two']}]);
+  await settle();flush();
+  yt.resolve([{...remote('group','sc'),title:'Stale',aliases:['sc:two']}]);
+  youtube.resolve([remote('another','youtube')]);
+  await settle();flush();
+  assert.deepEqual($('onlineHits').children.map(n=>n.dataset.hit),['group','another']);
+  assert.match($('onlineHits').innerHTML,/Merged/);
+  assert.doesNotMatch($('onlineHits').innerHTML,/Stale|hitProvider/);
+  assert.doesNotMatch($('matches').innerHTML,/onlineFilter/);
+}
+
+async function singOnline(onStage) {
+  const {$,scope,submit,path,action,flush}=page({onStage});
+  const opened=[];
+  scope.startLocalPreparation=(...args)=>opened.push(args);
+  scope.options.queue=true;
+  submit('Example');
+  path('search')[0].resolve([remote('Slow'),remote('Sing'),remote('Queue'),remote('Late')]);
+  await settle();flush();
+  assert.match($('onlineHits').innerHTML,/class="accent" data-act="prepare"[^>]*>Спеть</);
+  const origin={x:.4,y:.7}, one=action('prepare','Slow'), two=action('prepare','Sing',origin);
+  const queue=action('enqueue','Queue');
+  const [old,job,queued]=path('prepare');
+  assert.equal(job.body.queue,false);
+  assert.equal(queued.body.queue,true);
+  old.resolve({id:'first'});queued.resolve({id:'next'});
+  await Promise.all([one,queue]);
+  assert.equal(opened.length,0,'only the latest explicit selection may launch');
+  job.resolve({id:'second'});
+  await two;
+  assert.equal(opened.length,1);
+  assert.equal(opened[0][0],'second');
+  assert.equal(opened[0][1].title,'Sing');
+  assert.equal(opened[0][1].origin,origin);
+  const late=action('prepare','Late');
+  scope.loadNo++;
+  path('prepare').at(-1).resolve({id:'late'});
+  await late;
+  assert.equal(opened.length,1,'a new player owns the stage');
 }
 
 async function backgroundActions(paused) {
   const {$,submit,action,data,byId,scope,path,ui,flush}=page({onStage:true});
   scope.audio.paused=paused;
+  // An occupied remote screen must not be interrupted by new requests.
+  data.tv={id:'other',screen:'busy'};
   submit('Nena');
   path('library-search')[0].resolve([byId.kept,byId.live]);
   path('search')[0].resolve([remote('First'),remote('Next')]);
@@ -344,14 +406,17 @@ async function failedSubmission() {
   assert.match($('onlineHits').innerHTML,/Повторить поиск/);
   await action('enqueue','First');
   assert.equal(path('prepare').length,2,'never substitute an expired ID');
-  assert.equal(path('search').length,2,'request fresh results even for the same query');
+  assert.equal(path('search').length,6,'request fresh results even for the same query');
   assert.equal($('keepTrack').checked,true);
-  path('search')[1].resolve([remote('Fresh')]);
+  path('search')[3].resolve([remote('Fresh')]);
   await settle();flush();
+  let opened;
+  scope.startLocalPreparation=id=>opened=id;
   const fresh=action('prepare','Fresh');
   assert.equal(path('prepare')[2].body.save,true,'the fresh recording uses the original save choice');
   path('prepare')[2].resolve({id:'job'});
   await fresh;
+  assert.equal(opened,'job');
   assert.equal($('keepTrack').checked,false,'a successful submission clears the save choice');
   $('keepTrack').checked=true;
   submit('Other');
@@ -361,9 +426,8 @@ async function failedSubmission() {
 }
 
 async function progressiveList() {
-  const {$,submit,path,select,tail,approach,flush,frames,ui}=page({onStage:true});
+  const {$,submit,path,tail,approach,flush,frames,ui}=page({onStage:true});
   const list=$('onlineHits');
-  select('auto');
   submit('Nena');
   const yt=path('search').find(c=>c.body.service==='yt');
   const sc=path('search').find(c=>c.body.service==='sc');
@@ -454,13 +518,16 @@ function refreshedResultFocus() {
   refreshedResultFocus();
   await progressiveList();
   await independentGroups();
+  await providerPriority(false);
+  await providerPriority(true);
   await supersededSearch();
   await repeatSearch(false);
   await repeatSearch(true);
   await privateTyping();
+  for (const stage of [false,true]) {await mergedResults(stage);await singOnline(stage);}
   await backgroundActions(false);
   await backgroundActions(true);
   await queueToggle();
   await failedSubmission();
-  console.log('Finder: independent sources, stale replies, local-only typing and background jobs OK');
+  console.log('Finder: automatic provider priority, stale replies, local-only typing, unified results, Sing and background jobs OK');
 })().catch(error=>{console.error(error);process.exitCode=1;});

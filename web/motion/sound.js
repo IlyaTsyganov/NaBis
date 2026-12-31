@@ -6,6 +6,20 @@ window.EncoreSound = (() => {
   const player = document.getElementById('sound');
   let context, output, glassReady, ready=Promise.resolve();
   const clips = {};
+  // All animation sounds, including the loop, meet at this output. The
+  // effect level is independent of the mix, but master mute still wins.
+  let master = player.muted ? 0 : player.volume, level = 100;
+  function syncGain() {
+    if (output) output.gain.value = master * (level / 100);
+  }
+  function setMaster(value) {
+    master = value;
+    syncGain();
+  }
+  function setLevel(percent) {
+    level = Number.isFinite(percent) ? Math.min(100,Math.max(0,Math.round(percent))) : 100;
+    syncGain();
+  }
   async function load(name) {
     try {
       const response = await fetch('/motion/' + name + '.wav');
@@ -16,9 +30,8 @@ window.EncoreSound = (() => {
     context = window.NaBisDesktop.audioContext();
     output = context.createGain();
     output.connect(context.destination);
-    const volume = () => { output.gain.value = player.muted ? 0 : player.volume; };
-    volume();
-    player.addEventListener('volumechange', volume);
+    syncGain();
+    player.addEventListener('volumechange', () => setMaster(player.muted ? 0 : player.volume));
     const pressReady=load('press');
     const boomReady=load('boom');
     glassReady = load('glass');
@@ -26,7 +39,7 @@ window.EncoreSound = (() => {
   } catch { /* Keep button interactions available without Web Audio. */ }
 
   function play(name, target = output) {
-    if (!clips[name] || context.state === 'closed') return;
+    if (!level || !clips[name] || context.state === 'closed') return;
     if (context.state === 'suspended') context.resume().catch(() => {});
     const source = context.createBufferSource();
     source.buffer = clips[name];
@@ -112,5 +125,5 @@ window.EncoreSound = (() => {
     if (e.target === held?.button) clear();
   });
   window.addEventListener('blur', clear);
-  return {ambience, release, ready, get decoded() { return Object.keys(clips).length; }};
+  return {ambience, release, ready, setLevel, setMaster, get level() { return level; }, get decoded() { return Object.keys(clips).length; }};
 })();

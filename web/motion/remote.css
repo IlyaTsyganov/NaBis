@@ -1,0 +1,255 @@
+/* One controller for the browser and the native host. The same controls and
+   album image stay mounted when switching between compact and full views. */
+#stagePrev svg {transform:scaleX(-1)}
+body[data-layout] #stage .hud #stageMode.enabledMode {color:var(--mark);background:var(--selected)}
+#stage #stagePrev:disabled {opacity:.4}
+#stage .transport>div:nth-child(2) {flex:none}
+@container karaoke (max-width:680px) {
+  body[data-sidebar] #stage .transport>div:nth-child(2) {gap:4px}
+  body[data-sidebar] #stage .transport>div {min-width:0;gap:3px}
+  body[data-sidebar] #stage #volume {width:clamp(36px,12cqw,72px)}
+  body[data-sidebar] #stage .transport .round:not(.big) {width:34px;height:34px}
+}
+@container karaoke (max-width:480px) {
+  body[data-sidebar] #stage .transport>div {flex:none}
+  body[data-sidebar] #stage #volume {display:none}
+  body[data-sidebar] #stage .transport>div:nth-child(2) {gap:2px}
+  body[data-sidebar] #stage .transport .round:not(.big) {width:min(9.5cqw,36px);height:min(9.5cqw,36px)}
+  body[data-sidebar] #stage .transport .big {width:44px;height:44px}
+  body[data-sidebar] #stage .transport .round:not(.big) svg {width:18px;height:18px}
+}
+body.remoteExpanded > :is(header,main,#mini,#sideJobs) {visibility:hidden;pointer-events:none}
+body.remoteExpanded.remotePeeking > :is(header,main,#mini,#sideJobs) {visibility:visible}
+body[data-sidebar].remotePeeking #remote.isFull {box-shadow:0 -3px 30px #160d2526}
+body[data-sidebar] #remote {
+  --remote-peach:#ffac91;
+  --remote-halo:color-mix(in srgb,var(--remote-peach) 21%,var(--paper));
+  --remote-accent:var(--mark);
+  order:999;flex:none;position:sticky;bottom:0;z-index:4;
+  margin:8px 0 0;padding:8px 10px;border:0;border-radius:16px;
+  color:var(--ink);background:var(--remote-halo);overflow:hidden;
+  box-shadow:0 4px 18px #170c230c;
+}
+body[data-theme=light] #remote {--remote-accent:#b43e1d}
+/* On light paper the peach fill and the empty rail have nearly equal
+   luminance. Use the existing thumb colour for the filled portion. */
+body[data-lan][data-theme=light] #remote {--remote-fill:var(--remote-accent)}
+#remote .remoteBody {display:flex;align-items:center;gap:6px}
+#remote .remoteSummary {
+  display:flex;flex:1;align-items:center;gap:10px;position:relative;min-width:0;
+}
+#remote .remoteNames {min-width:0;line-height:1.32}
+#remote .remoteNames strong {font-size:14px}
+#remote small {margin:1px 0 0;color:var(--soft);font-size:12px}
+#remote #remoteArt {width:42px;flex:none;aspect-ratio:1;display:grid;place-items:center}
+#remote #remoteArt .artwork {display:block;width:100%;height:100%;border-radius:9px}
+#remote #remoteArt > svg {width:60%;height:60%;color:var(--remote-accent)}
+#remote #remoteSettings {background:none;color:var(--ink);padding:0 6px;min-height:44px}
+#remote:not(.isFull) .remoteSummary {cursor:pointer}
+body[data-lan] :is(#mini,#remote:not(.isFull):not(.isIdle)) {
+  touch-action:pan-y pinch-zoom;-webkit-user-select:none;user-select:none;
+}
+#remote #remoteSettings svg {height:17px;width:17px}
+#remote:not(.isFull) :is(.remoteHeader,#remoteTimeline,.remoteMixer,.remoteActions,#remotePrev,#remoteBack,#remoteForward),
+#remote.isFull :is(#remoteSettings,#remoteLine),#remote.isIdle :is(#remoteLine,#remoteTimeline,.remoteActions,#remotePrev,#remoteBack,#remoteForward) {display:none}
+#remote:not(.isFull) .remoteControls {display:contents}
+#remote #remoteTransport {display:flex;align-items:center;justify-content:center;gap:4px}
+#remote #remoteTransport .round {width:44px;height:44px;background:none;color:var(--ink)}
+#remote #remoteTransport .round:hover {background:var(--selected)}
+#remote #remoteTransport .round svg {width:22px;height:22px}
+#remote #remoteLine {
+  position:absolute;inset:auto 0 0;height:3px;transform-origin:left center;
+  background:var(--remote-accent);pointer-events:none;
+}
+#remote .remoteHeader {display:grid;grid-template-columns:minmax(44px,1fr) auto minmax(44px,1fr);
+  flex:none;position:relative;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;
+  gap:10px;align-items:center;text-align:center;line-height:1.25;font-size:14px;
+  padding:calc(15px + env(safe-area-inset-top)) max(18px,3.5vw,env(safe-area-inset-right))
+          12px max(18px,3.5vw,env(safe-area-inset-left));
+  border-bottom:1px solid var(--rule);background:var(--paper);
+}
+#remote .remoteHeader::before {
+  content:"";position:absolute;top:calc(7px + env(safe-area-inset-top));left:50%;
+  transform:translateX(-50%);width:40px;height:4px;border-radius:4px;background:var(--soft);opacity:.43;
+}
+#remote .remoteHeader:active {cursor:grabbing}
+#remote .remoteHeader .brand {justify-self:start;color:var(--remote-accent);font-size:21px}
+#remote .remoteHeader .brandMark {height:24px;width:27px;top:0}
+#remote .remoteHeader .round {justify-self:end;background:var(--tone);width:44px;height:44px;touch-action:none}
+#remote .remoteHeader .remotePhone {display:none}
+#remote .remoteHeader small {white-space:normal}
+body[data-sidebar] #remote.isFull {
+  --remote-gap:clamp(22px,6vw,96px);
+  --remote-left:max(24px,6vw,env(safe-area-inset-left));
+  --remote-right:max(24px,6vw,env(safe-area-inset-right));
+  position:fixed;inset:var(--caption-height,0px) 0 0;z-index:19;
+  display:flex;flex-direction:column;border-radius:0;overflow-y:auto;overscroll-behavior:contain;
+  margin:0;padding:0;box-shadow:none;background:var(--paper);
+  background-image:radial-gradient(ellipse at 20% 68%,var(--selected),transparent 62%),
+    linear-gradient(150deg,transparent,color-mix(in srgb,var(--remote-peach) 7%,transparent));
+}
+#remote.isFull :is(.remoteMixer,.remoteBody) {
+  width:100%;max-width:1350px;margin-inline:auto;padding-inline:var(--remote-left) var(--remote-right);
+}
+#remote.isFull .remoteBody {
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,1fr);grid-template-rows:auto auto;
+  flex:1 0 auto;align-content:center;gap:14px var(--remote-gap);
+  padding-block:28px max(28px,env(safe-area-inset-bottom));
+}
+#remote.isFull .remoteSummary {display:contents}
+#remote.isFull #remoteArt {
+  grid-area:1/1/3/2;justify-self:center;align-self:center;
+  width:min(100%,51vh,495px);width:min(100%,51dvh,495px);
+}
+#remote.isFull #remoteArt .artwork {
+  border-radius:22px;box-shadow:0 12px 32px #170c231c,0 0 0 1px var(--rule);
+}
+#remote.isFull .remoteNames {grid-area:1/2;text-align:center;align-self:end}
+#remote.isFull .remoteNames strong {
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  font-size:28px;font-weight:780;line-height:1.23;letter-spacing:-.035em;
+  white-space:normal;overflow-wrap:anywhere;
+}
+#remote.isFull .remoteNames small {margin-top:4px;font-size:17px}
+#remote.isFull .remoteControls {display:grid;grid-area:2/2;gap:18px;align-self:start;min-width:0}
+#remote .remoteClocks,#remote output {
+  color:var(--soft);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;
+}
+#remote .remoteClocks {display:flex;justify-content:space-between}
+#remote input[type=range] {width:100%;min-width:0;height:32px;touch-action:pan-y;accent-color:var(--remote-accent)}
+#remote input[type=range]::-webkit-slider-runnable-track {
+  height:5px;background:linear-gradient(to right,var(--remote-fill,var(--remote-peach)) var(--ratio),var(--track-rail) var(--ratio));
+}
+#remote input[type=range]::-webkit-slider-thumb {
+  width:15px;height:15px;margin-top:-5px;background:var(--remote-accent);
+}
+#remote input[type=range]::-moz-range-track {height:5px;background:var(--track-rail)}
+#remote input[type=range]::-moz-range-progress {height:5px;background:var(--remote-fill,var(--remote-peach))}
+#remote input[type=range]::-moz-range-thumb {height:15px;width:15px;border:0;background:var(--remote-accent)}
+#remote.isFull #remoteTransport {gap:clamp(2px,4vw - 23px,24px)}
+#remote.isFull #remoteTransport .round {width:48px;height:48px}
+#remote #remotePrev svg {transform:scaleX(-1)}
+#remote #remoteTransport :is(#remoteBack,#remoteForward) svg {width:27px;height:27px}
+#remote.isFull #remoteTransport #remoteToggle {
+  width:70px;height:70px;background:var(--remote-peach);color:#311c18;
+}
+#remote.isFull #remoteToggle svg {width:26px;height:26px}
+#remote.isFull .remoteMixer {
+  display:flex;flex:none;align-items:end;justify-content:center;gap:var(--remote-gap);
+  padding-block:clamp(10px,2.4vh,24px) 0;
+}
+#remote.isFull .remoteLevel {
+  display:grid;grid-template-columns:fit-content(36%) minmax(0,1fr) 42px;
+  width:calc((100% - var(--remote-gap))/2);gap:0 10px;align-items:center;min-height:44px;
+}
+#remote .remoteLevel button {
+  justify-content:start;text-align:start;min-width:0;min-height:44px;gap:6px;
+  padding:0;white-space:normal;overflow-wrap:anywhere;background:none;color:var(--soft);
+}
+#remote .remoteLevel button[aria-pressed=true] {color:var(--remote-accent)}
+#remote .remoteLevel button span {min-width:0}
+#remote .remoteLevel :is(button,output) {font-weight:650}
+#remote .remoteLevel output {text-align:right;white-space:nowrap}
+/* Keep both targets fixed through mode changes. On wider screens the
+   two buttons stay centred together, with spare room for the caption. */
+#remote .remoteActions {
+  display:grid;grid-template-columns:minmax(0,1fr) 44px minmax(0,1fr);
+  align-items:center;gap:12px;padding-inline-end:clamp(0px,100% - 344px,140px);
+}
+#remote #remoteModeHint {
+  height:44px;display:grid;align-content:center;text-align:end;
+  color:var(--remote-accent);font-size:13px;line-height:15px;font-weight:700;
+  white-space:normal;overflow-wrap:anywhere;text-wrap:balance;pointer-events:none;
+}
+#remote .remoteActions button {
+  min-width:0;min-height:44px;white-space:normal;
+  overflow-wrap:anywhere;background:var(--tone);color:var(--ink);
+}
+#remote .remoteActions #remoteMode {flex:none;width:44px;height:44px;padding:0}
+#remote #remoteMode.enabledMode {color:var(--remote-accent);background:var(--selected)}
+#remote .remoteActions #stopRemote {
+  width:min(128px,100%);justify-self:start;border-radius:22px;padding:9px 6px;
+}
+#remote .remoteActions button:hover {background:var(--selected)}
+#remote :is(.remoteActions,.remoteLevel) svg {width:18px;height:18px;flex:none}
+#remote #remoteMode svg {width:21px;height:21px}
+@media (max-width:819px) {
+  #remote.isFull .remoteLevel {grid-template-columns:minmax(0,1fr) auto;column-gap:4px}
+  #remote .remoteLevel button {min-height:38px;gap:4px}
+  #remote .remoteLevel input {grid-area:2/1/3/3;height:30px}
+}
+@media (max-width:599px){
+  body[data-sidebar] #remote.isFull {--remote-left:22px;--remote-right:22px;--remote-gap:22px}
+  #remote .remoteHeader {padding:calc(14px + env(safe-area-inset-top)) 14px 8px}
+  #remote .remoteHeader .brand span {display:none}
+  #remote.isFull :is(.remoteMixer,.remoteBody) {max-width:438px}
+  #remote.isFull .remoteMixer {padding-top:8px}
+  #remote.isFull .remoteBody {
+    grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto;
+    gap:17px;padding-block:18px max(16px,env(safe-area-inset-bottom));
+  }
+  #remote.isFull #remoteArt {
+    grid-area:1/1;width:min(74%,240px,clamp(94px,100vh - 492px,240px));
+    width:min(74%,240px,clamp(94px,100dvh - 492px - env(safe-area-inset-top) - env(safe-area-inset-bottom),240px));
+  }
+  #remote.isFull .remoteNames {grid-area:2/1}
+  #remote.isFull .remoteNames strong {font-size:21px}
+  #remote.isFull .remoteNames small {font-size:14px}
+  #remote.isFull .remoteControls {grid-area:3/1;gap:14px}
+  #remote.isFull #remoteTransport {gap:clamp(4px,6vw - 14px,16px)}
+  #remote.isFull #remoteTransport #remoteToggle {width:62px;height:62px}
+  #remote :is(.remoteClocks,output) {font-size:12px}
+  #remote :is(.remoteLevel,.remoteActions) button {font-size:13px}
+  #remote .remoteSummary {gap:7px}
+}
+@media (max-width:390px){
+  #remote .remoteNames strong {font-size:13px}
+  #remote #remoteSettings {padding:0}
+  #remote #remoteArt {width:37px}
+  body[data-sidebar] #remote.isFull {--remote-left:14px;--remote-right:14px;--remote-gap:16px}
+}
+@media (max-height:635px){
+  #remote.isFull .remoteBody {row-gap:9px;padding-block:10px max(10px,env(safe-area-inset-bottom))}
+  #remote.isFull .remoteMixer {padding-top:3px}
+  #remote.isFull .remoteControls {gap:9px}
+}
+@media (min-width:530px) and (max-height:500px){
+  body[data-sidebar] #remote.isFull {
+    --remote-left:max(15px,env(safe-area-inset-left));
+    --remote-right:max(15px,env(safe-area-inset-right));--remote-gap:20px;
+  }
+  #remote .remoteHeader {padding-block:calc(9px + env(safe-area-inset-top)) 2px}
+  #remote .remoteHeader::before {top:calc(4px + env(safe-area-inset-top));height:3px}
+  #remote .remoteHeader .brand span {display:none}
+  #remote.isFull :is(.remoteMixer,.remoteBody) {max-width:850px}
+  #remote.isFull .remoteBody {
+    grid-template-columns:minmax(0,1fr) minmax(252px,1.2fr);
+    grid-template-rows:auto;gap:20px;padding-block:8px max(8px,env(safe-area-inset-bottom));
+  }
+  #remote.isFull .remoteSummary {display:grid;text-align:center;justify-items:center;gap:10px}
+  #remote.isFull #remoteArt {grid-area:auto;width:min(100%,36vh,180px);width:min(100%,36dvh,180px)}
+  #remote.isFull .remoteNames {grid-area:auto;width:100%}
+  #remote.isFull .remoteNames strong {font-size:21px}
+  #remote.isFull .remoteNames small {font-size:14px}
+  #remote.isFull .remoteControls {grid-area:1/2;gap:5px;align-self:center}
+  #remote.isFull #remoteTransport {gap:clamp(2px,5vw - 24px,16px)}
+  #remote.isFull #remoteTransport #remoteToggle {width:48px;height:48px}
+  #remote.isFull .remoteLevel {
+    grid-template-columns:fit-content(39%) minmax(0,1fr) 38px;column-gap:7px;min-height:36px;
+  }
+  #remote.isFull .remoteLevel button {min-height:36px}
+  #remote.isFull .remoteLevel input {grid-area:auto}
+  #remote input[type=range] {height:24px}
+}
+@media (pointer:coarse) and (max-width:599px),(pointer:coarse) and (max-height:500px) {
+  #remote .remoteHeader .remoteDesktop {display:none}
+  #remote .remoteHeader .remotePhone {display:inline}
+}
+@media (prefers-reduced-motion:no-preference) {
+  #remote.isFull .remoteBody {animation:remoteEnter .32s cubic-bezier(.2,.8,.25,1)}
+  #remote.isFull.isPlaying .remoteRecord {transform-origin:100px 100px;animation:remoteSpin 9s linear infinite}
+  #remote.isFull:not(.isPlaying) .remoteRecord {transform-origin:100px 100px;animation:remoteSpin 9s linear paused infinite}
+  #remote.isPlaying #remoteLine {transition:transform .12s linear}
+  @keyframes remoteEnter {from{opacity:0;transform:translateY(36px)}}
+  @keyframes remoteSpin {to{transform:rotate(360deg)}}
+}

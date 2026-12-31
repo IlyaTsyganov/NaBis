@@ -142,7 +142,7 @@ def _read_catalog(query, service):
                 seen.add(sig)
         return tuple(valid)
     except Exception as exc:
-        raise UserError(f"Нет ответа от {SOURCES[service]}. Попробуй другой источник.") from exc
+        raise UserError(SOURCES[service] + " · Сервис не ответил") from exc
 
 
 def catalog_query(query):
@@ -420,6 +420,18 @@ def _combine(rows):
     return out
 
 
+def youtube_editions(artist, title, lengths=()):
+    """Raw matching uploads, in provider order. Reuse completed searches."""
+    query = catalog_query(artist + " " + title)
+    clips = _collect(query, ["youtube"], timeout=12)[0].get("youtube", ())
+    return [
+        row for row in clips
+        if row.get("service") == "youtube" and identify.compatible_audio(row, artist, title)
+        and (not lengths or any(abs(row["duration"] - seconds) <= identify.studio_tolerance(seconds)
+                                for seconds in lengths))
+    ]
+
+
 def _resolve(query, artist, title, service):
     primary = _primaries(service)
     target = identity(artist, title)
@@ -428,7 +440,16 @@ def _resolve(query, artist, title, service):
     hits = [
         r for s in primary for r in (*results.get(s, ()), *_cached(query, s)) if _sig(r) == target
     ]
-    other = {}
+    lengths = [
+        r["duration"] for k in ("dz", "lr", "apple") for r in _cached(query, k)
+        if _sig(r) == target and r.get("duration")
+    ]
+    if not hits and service == "auto":
+        clips = youtube_editions(artist, title, lengths)
+        if waiting:
+            hits = [r for r in _cached(by_name, "yt") if _sig(r) == target]
+        if not hits and clips:
+            return clips[:3]
     if not hits and service == "auto":
         # Use the known artist, not another performer who happens to share a title.
         lead, simple = identify.studio_names(artist, title)
@@ -438,17 +459,13 @@ def _resolve(query, artist, title, service):
         if not hits and compact != by_name:
             more, _ = _collect(by_name, ["sc"], timeout=8)
             hits = [r for r in more.get("sc", ()) if identify.same_recording(r, artist, title)]
-        if not hits and waiting:
-            hits = [r for s in primary for r in _cached(by_name, s) if _sig(r) == target]
+        if waiting:
+            hits = [r for r in _cached(by_name, "yt") if _sig(r) == target] or hits
     if not hits and service != "auto" and not results:
-        raise UserError("Нет ответа от " + SOURCES[service] + ". Попробуй «Все источники».")
+        raise UserError(SOURCES[service] + " · Сервис не ответил")
     if hits and hits[0]["service"] == "sc":
         # Compare lengths with independent editions when possible. A title alone
         # does not distinguish a studio recording from an excerpt.
-        lengths = [
-            r["duration"] for k in ("dz", "lr", "apple") for r in _cached(query, k) if _sig(r) == target
-        ]
-
         def distance(r):
             return min((abs(r["duration"] - t) for t in lengths), default=0)
 
@@ -467,12 +484,6 @@ def _resolve(query, artist, title, service):
                 -r.get("plays", 0),
             )
         )
-    if not hits and service == "auto":
-        lengths = [
-            r["duration"] for k in ("dz", "lr") for r in _cached(query, k) if _sig(r) == target
-        ]
-        clips = _collect(by_name, ["youtube"], timeout=12)[0].get("youtube", ())
-        return videos.matches(clips, artist, title, lengths)
     return _combine(hits)[:10]
 
 
@@ -492,7 +503,7 @@ def search(query, service="auto", *, suggest=False, selected=None, service_only=
         # other name indices or resolve a different provider's top release.
         data, _ = _collect(query, ["sc"])
         if "sc" not in data:
-            raise UserError("Нет ответа от SoundCloud. Попробуй другой источник.")
+            raise UserError("SoundCloud · Сервис не ответил")
         rows = [
             row for row in data["sc"]
             if row.get("service") == "sc" and text_score(query, row["title"], row["artist"])
@@ -538,8 +549,11 @@ def search(query, service="auto", *, suggest=False, selected=None, service_only=
         and not any(data.get(k) for k in primary)
         and not identify.rank_names(query, data)
     ):
-        # If both name indices and the studio catalogues missed the query,
-        # a direct SoundCloud lookup may still return matching metadata.
+        # Preserve the same provider priority when the query has no known
+        # studio credits yet, e.g. a new release missing from name indices.
+        clips, _ = _video_results(query, strict=True)
+        if clips:
+            return clips[:6]
         more, _ = _collect(query, ["sc"])
         data.update(more)
         primary.append("sc")

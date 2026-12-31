@@ -12,13 +12,16 @@ body[data-lan] {
   -webkit-text-size-adjust:100%;text-size-adjust:100%;
 }
 body[data-lan] > header {flex:none;padding-top:var(--safe-top)}
+body[data-lan]:not(.sideStage) > header {position:relative}
 body[data-lan] .frame.bar {width:var(--frame-width);height:var(--bar-height)}
 body[data-lan] #controls #display {display:grid}
+/* The LAN header only has one folding action next to theme and help. */
+body[data-lan] #display .captionSlot {max-width:max(0px,100cqi - 1100px)}
 body[data-lan] #help {display:inline-flex}
 body[data-lan] #sideDesk:not([data-side]) {
   display:flex;flex-direction:column;flex:1 1 0;min-height:0;
   width:var(--frame-width);overflow:hidden;
-  padding:calc(12px + 12 * var(--room)) 0 max(8px,var(--safe-bottom));
+  padding:max(16px,12px + 12 * var(--room)) 0 max(8px,var(--safe-bottom));
 }
 body[data-lan] .lower,
 body[data-lan] .lower > section,
@@ -41,14 +44,44 @@ body[data-lan] #browse #searchTitle {
 }
 body[data-lan] #search {margin-top:calc(19px * var(--headline,1))}
 body[data-lan] #sideDesk #search .tools {display:none}
-body[data-lan] #preferences label > span:first-child {color:var(--soft)}
 body[data-lan] #sideDesk.hasResults #searchTitle {display:none}
 body[data-lan] #sideDesk.hasResults #search {margin-top:0}
 body[data-lan] #sideDesk #results {flex:1 1 0;margin:0}
 body[data-lan] #mini {position:static;flex:none}
 body[data-lan] #mini .row {width:var(--frame-width);padding:8px 0}
-body[data-lan] #remote {margin-bottom:12px}
-body[data-lan] #remote .row {padding:5px 0}
+/* When connected as a remote, keep the same compact control above
+   every list. The local filter stays private until explicit submission. */
+body[data-lan].lanRemote #sideDesk:not([data-side]) > .hero,
+body[data-lan].lanRemote #sideDesk:not([data-side]) #sideLookup {
+  margin:0 auto 13px;width:min(100%,570px);
+}
+body[data-lan].lanRemote #sideDesk #searchTitle,
+body[data-lan].lanRemote #sideDesk #find span,
+body[data-lan].lanRemote #sideLookup > svg {display:none}
+body[data-lan].lanRemote #sideDesk:not([data-side]) #search {margin:0}
+body[data-lan].lanRemote #sideDesk #search .fields,
+body[data-lan].lanRemote #sideDesk:not([data-side]) #sideLookup {
+  height:46px;padding-block:3px;padding-inline:15px 4px;gap:4px;
+}
+body[data-lan].lanRemote #sideLookup:focus-within {box-shadow:0 0 0 4px var(--selected)}
+body[data-lan].lanRemote .input-wrap {--query-inset:0px}
+body[data-lan].lanRemote #sideDesk :is(#query,#sideFilter) {height:38px;font-size:16px}
+body[data-lan].lanRemote #sideDesk #query {padding-inline:0 40px}
+body[data-lan].lanRemote #sideDesk #emptyQuery {right:auto;inset-inline-end:4px}
+body[data-lan].lanRemote #sideDesk :is(#find,#remoteFind) {
+  width:36px;min-width:36px;height:36px;flex:0 0 36px;padding:0;
+  background:#ffac91;color:#311c18;border-radius:50%;position:relative;
+}
+body[data-lan].lanRemote #sideDesk :is(#find,#remoteFind)::after {content:"";position:absolute;inset:-4px}
+body[data-lan].lanRemote #sideDesk :is(#find,#remoteFind) svg {width:18px;height:18px}
+body[data-lan].lanRemote #sideDesk #remoteFind:hover {filter:brightness(1.07)}
+body[data-lan].lanRemote #deskNav button[aria-current] {background:var(--selected)}
+html[dir=rtl] body[data-lan] #deskNav .captionMask {
+  inset:0 0 0 auto;mask-image:linear-gradient(to left,#000 var(--slot),transparent);
+}
+html[dir=rtl] body[data-lan] #deskNav .captionText {margin-inline:var(--inset) 0}
+body[data-lan].lanRemote #sideDesk .heading h2 {font-size:19px}
+body[data-lan].lanRemote #library .songs .round {background:none}
 body[data-lan] #sideJobs {max-height:calc(100dvh - var(--side-height) - var(--safe-bottom) - 12px)}
 body[data-lan] #sideDesk[data-side].frame:not([hidden]) {
   padding-right:max(13px,env(safe-area-inset-right));
@@ -119,7 +152,7 @@ body[data-lan] #stage #toggleVocal {white-space:normal}
   body[data-lan] .bar .captionSlot {display:none}
   body[data-lan]:has(#controls[hidden]) {--bar-height:54px}
   body[data-lan] .bar:has(#controls[hidden]) {display:flex;justify-content:center}
-  body[data-lan] #sideDesk:not([data-side]) {padding-top:14px}
+  body[data-lan] #sideDesk:not([data-side]) {padding-top:16px}
   body[data-lan] #sideDesk:not([data-side]) .heading {flex-wrap:wrap}
   body[data-lan] #sideDesk #browse #searchTitle {
     font-size:30px;line-height:1.16;height:auto;opacity:1;filter:none;
@@ -129,8 +162,7 @@ body[data-lan] #stage #toggleVocal {white-space:normal}
   body[data-lan] #sideDesk #find {flex-basis:48px;width:48px;min-width:48px}
   body[data-lan] #find span {display:none}
   body[data-lan] #search .fields {padding-left:6px}
-  body[data-lan] #sideDesk :is(#sideFilter,#source,#preferences select) {font-size:16px}
-  body[data-lan] #sideDesk #source {height:40px}
+  body[data-lan] #sideDesk :is(#sideFilter,#preferences select) {font-size:16px}
   body[data-lan] #sideDesk #matches {padding-inline:1px}
   body[data-lan] #sideDesk #matches .track {
     display:grid;grid-template-columns:42px minmax(0,1fr);gap:8px 10px;
@@ -140,13 +172,10 @@ body[data-lan] #stage #toggleVocal {white-space:normal}
   body[data-lan] #sideDesk #matches .hitActions .favorite {margin-inline-end:auto}
   body[data-lan] #sideDesk #matches .hitActions :is(.round,.accent,.prepareTrack) {min-height:40px}
   body[data-lan] #sideDesk #matches .hitActions .round {min-width:38px}
-  body[data-lan] :is(#lineup,#popup) {padding:14px}
+  body[data-lan] #popup {padding:14px}
   body[data-lan] #lineup .row {gap:6px}
-  body[data-lan] #sideDesk #remote {padding:4px 10px}
-  body[data-lan] :is(#remote,#mini) .row {gap:3px}
-  body[data-lan] :is(#remote,#mini) .round {width:40px;height:40px}
-  body[data-lan] #remote .row>i {display:none}
-  body[data-lan] #remote input {height:28px}
+  body[data-lan] #mini .row {gap:3px}
+  body[data-lan] #mini .round {width:40px;height:40px}
   body[data-lan] #preferences .prefsColumn {width:min(100% - 12px,660px)}
   body[data-lan] #preferences label:not(.check) {grid-template-columns:minmax(0,1fr)}
   body[data-lan] #preferences select {height:44px}
@@ -172,6 +201,15 @@ body[data-lan] #stage #toggleVocal {white-space:normal}
 @media (max-width:540px) {
   body[data-lan] #sideDesk #historyTabs {order:1}
   body[data-lan] #sideDesk #clearHistory {order:2}
+  body[data-lan] #sideDesk:not([data-side])[data-view=history] #collection>.heading {
+    display:grid;grid-template-columns:max-content minmax(0,1fr) max-content;row-gap:5px;
+  }
+  body[data-lan] #sideDesk:not([data-side]) #size {justify-self:start}
+  body[data-lan] #sideDesk:not([data-side]) #historyTabs {
+    grid-row:2;grid-column:1 / 3;justify-self:start;max-width:100%;
+  }
+  body[data-lan] #sideDesk:not([data-side]) #historyTabs button {white-space:normal;padding:7px 8px;overflow-wrap:anywhere}
+  body[data-lan] #sideDesk:not([data-side]) #clearHistory {grid-row:2;grid-column:3}
   body[data-lan] #sideDesk #viewPicker {margin-inline-start:auto}
   body[data-lan] #sideDesk #viewPicker button {height:36px;width:38px}
   body[data-lan] #library .songs {--length:46px;--actions:118px;--px:2px}
@@ -194,9 +232,8 @@ body[data-lan] #stage #toggleVocal {white-space:normal}
   body[data-lan] #sideDesk:not([data-side]) > .hero {margin-bottom:8px}
 }
 @media (max-height:500px) {
-  body[data-lan] #sideDesk:not([data-side]) {padding-top:6px}
-  body[data-lan] #sideDesk:not([data-side]):has(#remote:not([hidden])) {overflow-y:auto}
-  body[data-lan] #sideDesk:not([data-side]):has(#remote:not([hidden])) :is(#results,.lower) {min-height:148px}
+  body[data-lan].lanRemote #sideDesk:not([data-side]) {overflow-y:auto;overscroll-behavior:contain}
+  body[data-lan].lanRemote #sideDesk:not([data-side]) :is(#results,.lower) {min-height:146px}
   body[data-lan] #gate {gap:10px;padding-block:10px;max-width:540px}
   body[data-lan] #gate h1 {font-size:28px}
   body[data-lan] #login {display:flex;gap:10px}
@@ -222,7 +259,7 @@ body[data-lan] #stage #toggleVocal {white-space:normal}
 }
 @media (pointer:coarse) {
   body[data-lan] #stage input[type=range] {height:34px;touch-action:pan-y}
-  body[data-lan] #sideDesk :is(#sideFilter,#source,#preferences select) {font-size:16px}
+  body[data-lan] #sideDesk :is(#sideFilter,#preferences select) {font-size:16px}
   body[data-lan] #popup :is(input:not([type=checkbox],[type=range]),select,textarea) {font-size:16px}
   body[data-lan] #sideDesk[data-side] .row .round {width:36px;height:38px}
   body[data-lan] #songActions button {min-height:44px}

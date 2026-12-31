@@ -155,108 +155,137 @@ final class MacInstall {
     }
 }
 
-// The UI never waits for a network response, disk image or candidate launch.
-// Only the final atomic exchange is performed during a normal, confirmed quit.
+// Updates own the launch screen only. There is no update worker, timer,
+// network observer or pending installation once the local server starts.
 @MainActor final class MacUpdates {
     static let shared = MacUpdates()
-    private let network = NWPathMonitor()
+    private enum Phase { case idle, checking, starting, ready, stopped }
+    private var phase = Phase.idle
     private var install: MacInstall?
-    private var checking: Task<Void,Never>?
-    private var lastCheck = Date.distantPast
-    private var staged: String?
-    private var timer: Timer?
-    private var watching = false
     private var booting = false
     private var failedBoot = false
-    private var finishing = false
 
-    func launch() {
-        guard let base = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first,
-              let job = try? MacInstall(app:Bundle.main.bundleURL,support:base.appendingPathComponent("NaBis Sidebar"))
-        else { return }
-        do {
-            if try job.beginBoot() { relaunch(job); return }
-            booting = job.pending
-            install = job
-        } catch { return }
-    }
-    private func relaunch(_ job: MacInstall) {
-        let exe = job.app.appendingPathComponent("Contents/MacOS/NaBis")
-        execv(exe.path,CommandLine.unsafeArgv)
-    }
-    func ready() {
-        guard let job = install, !watching, !finishing else { return }
-        if booting {
-            do { try job.confirmBoot(); booting = false } catch { return }
+    // Stop listening after the initial snapshot, including an offline one.
+    private nonisolated static func online() async -> Bool {
+        let monitor = NWPathMonitor()
+        let (paths, signal) = AsyncStream<Bool>.makeStream()
+        monitor.pathUpdateHandler = { path in
+            signal.yield(path.status == .satisfied && !path.isConstrained && !path.isExpensive)
+            signal.finish()
         }
-        watching = true
-        Task.detached(priority:.utility) {
-            job.clean()
-            await MacUpdates.shared.monitor()
-        }
+        let queue = DispatchQueue(label:"NaBis.LaunchPath",qos:.utility)
+        queue.asyncAfter(deadline:.now()+0.6) { signal.finish() }
+        monitor.start(queue:queue)
+        defer { monitor.cancel() }
+        for await allowed in paths { return allowed }
+        return false
     }
-    private func monitor() {
-        guard !finishing else { return }
-        network.pathUpdateHandler = { path in
-            guard path.status == .satisfied else { return }
-            Task { @MainActor in MacUpdates.shared.check() }
-        }
-        network.start(queue:DispatchQueue(label:"NaBis.Network",qos:.utility))
-        timer = Timer.scheduledTimer(withTimeInterval:3600,repeats:true) { _ in
-            Task { @MainActor in MacUpdates.shared.check() }
-        }
-    }
-    private func check() {
-        guard !finishing, let job = install, checking == nil, staged == nil,
-              network.currentPath.status == .satisfied,
-              !network.currentPath.isConstrained, !network.currentPath.isExpensive,
-              Date().timeIntervalSince(lastCheck) > 1800,
-              let repo = Bundle.main.object(forInfoDictionaryKey:"NaBisUpdateRepository") as? String,
+
+    private nonisolated static func prepare(_ job: MacInstall, progress: @escaping SidebarFeed.Progress) async throws -> String? {
+        guard let repo = Bundle.main.object(forInfoDictionaryKey:"NaBisUpdateRepository") as? String,
               let pub = Bundle.main.object(forInfoDictionaryKey:"NaBisUpdateKey") as? String,
-              let key = Data(base64Encoded:pub), key.count == 32 else { return }
-        lastCheck = Date()
-        checking = Task.detached(priority:.utility) {
-            let dir = job.root.appendingPathComponent(UUID().uuidString,isDirectory:true)
-            var ready: String?
-            do {
-                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
-                if let item = try await SidebarFeed.fetch(current:job.version,repository:repo,
-                        publicKey:key,into:dir,excluding:job.rejected), !Task.isCancelled {
-                    try job.prepare(image:item.dmg,next:item.version)
-                    ready = item.version
-                }
-            } catch {
-                NSLog("NaBis: update unavailable (%@)", String(describing:type(of:error)))
-            }
+              let key = Data(base64Encoded:pub), key.count == 32 else { return nil }
+        let dir = job.root.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
+        defer {
             if !FileManager.default.fileExists(atPath:dir.appendingPathComponent("mount").path) {
                 try? FileManager.default.removeItem(at:dir)
             }
-            if ready == nil { job.clean() }
-            await MacUpdates.shared.checked(ready)
+        }
+        guard let item = try await SidebarFeed.fetch(current:job.version,repository:repo,
+            publicKey:key,into:dir,excluding:job.rejected,progress:progress) else { return nil }
+        try Task.checkCancellation()
+        try job.prepare(image:item.dmg,next:item.version)
+        return item.version
+    }
+
+    private static func relaunch(_ job: MacInstall) throws {
+        let exe = job.app.appendingPathComponent("Contents/MacOS/NaBis")
+        execv(exe.path,CommandLine.unsafeArgv)
+        // A successful exec replaces this process and never returns.
+        throw MacInstall.Failure.failed
+    }
+
+    func launch(progress: @escaping @MainActor (String, Int) -> Void) async -> Bool {
+        guard phase == .idle else { return false }
+        let base = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first
+        let job = base.flatMap { try? MacInstall(app:Bundle.main.bundleURL,
+            support:$0.appendingPathComponent("NaBis Sidebar")) }
+        return await start(job, online:Self.online, stage:{ job in
+            try await Self.prepare(job) { version, percent in
+                DispatchQueue.main.async {
+                    if self.phase == .checking { progress(version,percent) }
+                }
+            }
+        }, restart:Self.relaunch)
+    }
+
+    // Only the caller receiving true may open the library and begin a session.
+    func start(_ job: MacInstall?, online: () async -> Bool,
+               stage: (MacInstall) async throws -> String?,
+               restart: (MacInstall) throws -> Void) async -> Bool {
+        guard phase == .idle, !Task.isCancelled else { return false }
+        phase = .checking
+        guard let job else { phase = .starting; return true }
+        install = job
+        do {
+            if try job.beginBoot() {
+                try restart(job)
+                return false
+            }
+            booting = job.pending
+            // A just-installed build needs to prove it can start. Do not fetch
+            // another update on its internal relaunch.
+            if !booting {
+                await Self.clean(job)
+                if phase == .checking, !Task.isCancelled, await online(),
+                   phase == .checking, !Task.isCancelled, let next = try await stage(job) {
+                    guard phase == .checking, !Task.isCancelled else { return false }
+                    try job.commit(next)
+                    do { try restart(job); return false }
+                    catch {
+                        try job.rollback()
+                        await Self.clean(job)
+                    }
+                }
+            }
+        } catch {
+            if !job.pending { await Self.clean(job) }
+            NSLog("NaBis: starting without an update (%@)", String(describing:type(of:error)))
+        }
+        guard phase == .checking, !Task.isCancelled else { return false }
+        phase = .starting
+        return true
+    }
+
+    private nonisolated static func clean(_ job: MacInstall) async { job.clean() }
+
+    func ready() {
+        guard phase == .starting else { return }
+        phase = .ready
+        if let job = install, booting {
+            booting = false
+            do {
+                try job.confirmBoot()
+                Task.detached(priority:.utility) { job.clean() }
+            } catch { NSLog("NaBis: could not confirm startup") }
         }
     }
-    private func checked(_ version: String?) {
-        staged = version
-        checking = nil
-    }
+
     func startupFailed() -> Bool {
-        failedBoot = booting
+        failedBoot = phase == .starting && booting
         return failedBoot
     }
+
     func stop() {
-        finishing = true
-        checking?.cancel()
-        timer?.invalidate()
-        network.cancel()
-        guard let job = install else { return }
-        if booting {
-            do {
-                try job.rollback()
-                if failedBoot { relaunch(job) }
-            } catch { NSLog("NaBis: could not restore previous version") }
-        } else if let version = staged {
-            do { try job.commit(version) }
-            catch { NSLog("NaBis: could not install update, current version retained") }
-        }
+        let restore = phase == .starting && failedBoot
+        phase = .stopped
+        // Only a failed first boot can request recovery. A normal quit never
+        // installs a package, even when the network has just become available.
+        guard restore, let job = install else { return }
+        do {
+            try job.rollback()
+            try Self.relaunch(job)
+        } catch { NSLog("NaBis: could not relaunch the previous version") }
     }
 }

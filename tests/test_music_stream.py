@@ -265,6 +265,167 @@ class MusicStream(unittest.TestCase):
         self.assertTrue(call["stream"])
         self.assertTrue(all(not call[1]["allow_redirects"] for call in self.http.ranges))
 
+    def test_alternate_audio_only_formats_preserve_payload_extension_and_progress(self):
+        formats = self.http.reply["streamingData"]["adaptiveFormats"]
+        for mime, codec, suffix in (
+            ('audio/webm; codecs="opus"', "Opus", ".webm"),
+            ('audio/mp4; codecs="opus"', "Opus", ".m4a"),
+            ('audio/webm; codecs="vorbis"', "Vorbis", ".webm"),
+            ('audio/ogg; codecs="opus"', "Opus", ".ogg"),
+            ('audio/mpeg', "MP3", ".mp3"), ('audio/aac', "AAC", ".aac"),
+            ('audio/flac', "FLAC", ".flac"), ('audio/opus', "Opus", ".opus"),
+        ):
+            with self.subTest(mime=mime), tempfile.TemporaryDirectory() as tmp:
+                formats[1].update(mimeType=mime, itag=251)
+                self.client._cache.clear()
+                notices = []
+                path = self.client.download(KEY, Path(tmp), "result", on_status=notices.append)
+                self.assertEqual(self.client.resolve(KEY).codec, codec)
+                self.assertEqual(path.suffix, suffix)
+                self.assertEqual(path.read_bytes(), DATA)
+                self.assertEqual([p for p in notices if isinstance(p, int)],
+                                 [i * 100 // len(DATA) for i in range(0, len(DATA), music.WINDOW)] + [100])
+
+    def test_no_video_dubbed_encrypted_or_oversized_streams(self):
+        formats = self.http.reply["streamingData"]["adaptiveFormats"]
+        native = formats[1]
+        opus = dict(native, mimeType='audio/webm; codecs="opus"', itag=251, bitrate=160000)
+        formats.append(opus)
+        self.assertEqual(self.client.resolve(KEY, fresh=True).itag, 140)
+        native["contentLength"] = str(music.MAX_BYTES + 1)
+        self.assertEqual(self.client.resolve(KEY, fresh=True).itag, 251)
+        formats[:] = [native]
+        with self.assertRaises(music.StreamError) as exc:
+            self.client.resolve(KEY, fresh=True)
+        self.assertEqual(exc.exception.facts["reason"], "TOO_LARGE")
+        formats[:] = [None, 123, {}, dict(opus, mimeType="video/webm"),
+                      dict(opus, mimeType='audio/mp4; codecs="avc1.4d"'),
+                      dict(opus, audioTrack={"audioIsDefault":False}),
+                      dict(opus, drmFamilies=["WIDEVINE"]), dict(opus, signatureCipher="secret")]
+        with self.assertRaises(music.StreamError) as exc:
+            self.client.resolve(KEY, fresh=True)
+        self.assertEqual(exc.exception.facts["reason"], "NO_AUDIO_FORMAT")
+        self.assertEqual(self.http.ranges, [])
+
+    def test_html_error_page_is_not_an_audio_window(self):
+        stream = self.client.resolve(KEY)
+        payload = b"\xef\xbb\xbf  <!DoCtYpE html><html>secret"
+        for reply in (response(payload, **{"Content-Type": "text/html;charset=utf-8"}),
+                      response(payload, 206, **{"Content-Type": "application/octet-stream",
+                               "Content-Range": f"bytes 0-{len(payload)-1}/{len(DATA)}"})):
+            self.http.failure = reply
+            with self.assertRaises(music.StreamError) as caught:
+                list(self.client.read(stream, end=len(payload)-1))
+            self.assertEqual(caught.exception.facts["reason"], "HTML_RESPONSE")
+            self.assertNotIn("secret", describe(caught.exception) + str(caught.exception))
+        self.sleep.assert_not_called()
+        with patch.object(self.http, "post", return_value=response(payload)):
+            with self.assertRaises(music.StreamError) as caught:
+                self.client.resolve(KEY, fresh=True)
+            self.assertEqual(caught.exception.facts["reason"], "HTML_RESPONSE")
+
+    def test_rate_limit_requires_explicit_short_retry_after(self):
+        stream = self.client.resolve(KEY)
+        for headers in ({}, {"Retry-After":"unknown"}, {"Retry-After":"42"}):
+            self.http.redirects = [response(status=429, **headers)]
+            with self.assertRaises(music.StreamError) as caught:
+                list(self.client.read(stream, 0, 100))
+            self.assertEqual(caught.exception.facts["reason"], "HTTP_429")
+        self.assertIn("retry_after=42", describe(caught.exception))
+        self.sleep.assert_not_called()
+        self.http.redirects = [response(status=429, **{"Retry-After":"3"})]
+        with patch("music_stream.random.uniform", return_value=4) as delay:
+            self.assertEqual(b"".join(self.client.read(stream, 0, 100)), DATA[:101])
+        delay.assert_called_once_with(3, 5)
+        self.sleep.assert_called_once_with(4)
+
+    def checkpoint(self, folder, status=503):
+        events = []
+        def notify(value):
+            events.append(value)
+        notify.resume_dir = folder / "private"
+        get = self.http.get
+        def interrupt(url, **kw):
+            reply = get(url, **kw)
+            if kw["headers"]["Range"].startswith(f"bytes={music.WINDOW}-"):
+                return response(status=status)
+            return reply
+        with patch.object(self.http, "get", interrupt), self.assertRaises(music.StreamError):
+            self.client.download(KEY, folder, "part", on_status=notify)
+        self.assertFalse((folder / "part.m4a.part").exists())
+        self.assertFalse((folder / "part.m4a").exists())
+        self.http.ranges.clear()
+        events.clear()
+        return notify, events
+
+    def test_manual_retry_resumes_verified_blocks_after_fresh_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            notify, events = self.checkpoint(path)
+            [saved] = notify.resume_dir.iterdir()
+            self.assertNotIn(b"private=token", saved.read_bytes())
+            self.http.reply["streamingData"]["adaptiveFormats"][1]["url"] += "&new=1"
+            target = self.client.download(KEY, path, "again", on_status=notify)
+            self.assertEqual(target.read_bytes(), DATA)
+            self.assertIn("&new=1", self.http.ranges[0][0])
+            self.assertEqual(self.http.ranges[0][1]["headers"]["Range"], "bytes=262144-524287")
+            self.assertEqual([p for p in events if isinstance(p, int)][0], music.WINDOW * 100 // len(DATA))
+            self.assertEqual(events[-1], 100)
+            self.assertFalse(list(notify.resume_dir.iterdir()))
+
+    def test_resume_rejects_changed_identity_corruption_and_access_denial(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            for case in ("modified", "itag", "codec", "language", "corrupt"):
+                self.http.reply = player()
+                self.client._cache.clear()
+                notify, events = self.checkpoint(path)
+                track = self.http.reply["streamingData"]["adaptiveFormats"][1]
+                if case == "modified":
+                    track["lastModified"] = "456"
+                elif case == "itag":
+                    track["itag"] = 141
+                elif case == "codec":
+                    track["mimeType"] = 'audio/webm; codecs="opus"'
+                elif case == "language":
+                    track["audioTrack"] = {"id": "en.4", "audioIsDefault": True}
+                else:
+                    [file] = notify.resume_dir.iterdir()
+                    file.write_bytes(b"broken" + file.read_bytes()[6:])
+                target = self.client.download(KEY, path, "again-" + case, on_status=notify)
+                self.assertEqual(self.http.ranges[0][1]["headers"]["Range"], "bytes=0-262143", case)
+                self.assertEqual(target.read_bytes(), DATA)
+                self.assertFalse(list(notify.resume_dir.iterdir()))
+            self.checkpoint(path, 403)
+            self.assertFalse(list(notify.resume_dir.iterdir()))
+
+    def test_manual_retry_cannot_restore_a_refused_url(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            notify, events = self.checkpoint(path)
+            self.http.reply = player("LOGIN_REQUIRED")
+            with self.assertRaises(music.AccessDenied):
+                self.client.download(KEY, path, "again", on_status=notify)
+            self.assertNotIn(KEY, self.client._cache)
+            self.assertFalse(list(notify.resume_dir.iterdir()))
+            self.assertFalse(self.http.ranges)
+
+    def test_progress_waits_for_complete_windows_and_releases_capacity(self):
+        self.http.redirects = [response(status=503)]
+        notices = []
+        with tempfile.TemporaryDirectory() as temp, patch("media_transfer.yield_to_player") as throttle:
+            self.client.download(KEY, Path(temp), "copy", on_status=notices.append)
+        self.assertEqual(sum(c.args[0] for c in throttle.call_args_list), len(DATA))
+        self.assertEqual(throttle.call_count, 10)
+        self.assertEqual([value for value in notices if isinstance(value, int)],
+                         [i * 100 // len(DATA) for i in range(0, len(DATA), music.WINDOW)] + [100])
+
+    def test_no_checkpoint_without_stable_last_modified(self):
+        self.http.reply["streamingData"]["adaptiveFormats"][1].pop("lastModified")
+        with tempfile.TemporaryDirectory() as temp:
+            notify, _ = self.checkpoint(Path(temp))
+            self.assertFalse(notify.resume_dir.exists())
+
     def test_seek_across_old_boundary_keeps_the_signed_url_and_one_request(self):
         stream = self.client.resolve(KEY)
         start, end = 1048570, 1048586
@@ -526,7 +687,7 @@ class MusicStream(unittest.TestCase):
         with self.assertRaisesRegex(UserError, "изменился"): b"".join(self.client.read(stream, 0, 9))
 
     def test_karaoke_uses_the_same_native_source_and_cleans_failed_partial(self):
-        with tempfile.TemporaryDirectory() as temp, patch("music_stream.client", self.client), patch("catalog.subprocess.run") as legacy:
+        with tempfile.TemporaryDirectory() as temp, patch("music_stream.client", self.client), patch("catalog._run_downloader") as legacy:
             path = catalog.download({"service":"yt", "key":KEY}, Path(temp), "original")
             self.assertEqual(path.read_bytes(), DATA)
             self.http.failure = response(status=403)

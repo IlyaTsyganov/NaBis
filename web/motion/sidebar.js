@@ -35,6 +35,7 @@ window.NaBisSidebar = (() => {
       <input id="sideFilter" type="text" maxlength="180" autocomplete="off" spellcheck="false"
              aria-label="Искать в моих песнях" placeholder="Искать в моих песнях">
       ${small('sideClear','Очистить поиск','close')}
+      ${guest ? small('remoteFind','Искать в сети','search') : ''}
     </div>
     <p id="sideNone" hidden>Нет совпадений</p>`);
   main.insertAdjacentHTML('beforeend',`<button id="sideOnline" hidden>Искать в сети ${icon('search')}</button>
@@ -96,29 +97,56 @@ window.NaBisSidebar = (() => {
 
   const normalized = value => value.normalize('NFKD').toLowerCase()
     .replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-  let previousList, previousQuery, matchedCount = 0;
+  const filters = new Map();
+  const touchRemote = () => guest && body.classList.contains('lanRemote') && matchMedia('(pointer:coarse)').matches;
+  let filterScope = 'mine', previousList, previousQuery, previousScope, matchedCount = 0;
+  function syncLookup(section) {
+    const remote = guest && body.classList.contains('lanRemote') && !section;
+    const visible = desk.view === 'mine' || (remote && desk.view !== 'search');
+    $('sideLookup').hidden = !visible;
+    if (!guest) return;
+    $('remoteFind').hidden = !remote;
+    const queries = desk.view === 'history' && $('viewPicker').hidden;
+    const next = remote && visible ? (queries ? 'queries' : desk.view) : 'mine';
+    if (filterScope !== next) {
+      filterScope = next;
+      filter.value = filters.get(next) || '';
+    }
+    const hint = tr(!remote ? 'Искать в моих песнях' : queries ? 'Поиск' : 'Песня или исполнитель');
+    if (filter.placeholder !== hint) {
+      filter.placeholder=hint;
+      filter.setAttribute('aria-label',hint);
+    }
+  }
   function filterLibrary() {
-    const mine = desk.view === 'mine';
-    const tokens = mine ? normalized(filter.value).split(' ').filter(Boolean) : [];
+    const visible = !$('sideLookup').hidden;
+    const queue = desk.view === 'queue';
+    const rows = queue ? $('queue') : list;
+    const counter = queue ? $('qlen') : $('size');
+    const tokens = visible ? normalized(filter.value).split(' ').filter(Boolean) : [];
     const query = tokens.join(' ');
     $('sideClear').hidden = !filter.value;
-    if (previousQuery === query && previousList === list.firstElementChild) {
-      if (query) $('size').textContent=matchedCount;
+    if (previousQuery === query && previousList === rows.firstElementChild && previousScope===desk.view) {
+      if (query) counter.textContent=matchedCount;
       return;
     }
+    previousScope = desk.view;
     previousQuery = query;
-    previousList = list.firstElementChild;
+    previousList = rows.firstElementChild;
     let matches = 0;
     const visibleGroups = new Set();
-    for (const row of list.querySelectorAll('.track')) {
-      const label = row.querySelector('.coverPlay')?.title || '';
-      row.hidden = !!query && !tokens.every(word=>normalized(label).includes(word));
+    const items = rows.querySelectorAll(queue ? '.queueItem' : '.track,.queryRow');
+    for (const row of items) {
+      const label = !query ? '' : queue ? row.querySelector('.stretch').textContent :
+        row.dataset.again || row.querySelector('.coverPlay')?.title || '';
+      const text = query && normalized(label);
+      row.hidden = !!query && !tokens.every(word=>text.includes(word));
       if (!row.hidden) {
         matches++;
         if (guest) visibleGroups.add(row.querySelector('.retention') ? '1' : '0');
       }
     }
-    for (const group of list.querySelectorAll('.retentionGroup')) {
+    for (const group of rows.querySelectorAll('.retentionGroup')) {
       const row = group.nextElementSibling;
       const isTable = row?.tagName === 'TABLE';
       const visible = guest ? visibleGroups.has(group.dataset.temp) : isTable ? !!row.querySelector('.track:not([hidden])') :
@@ -127,12 +155,23 @@ window.NaBisSidebar = (() => {
       if (isTable) row.hidden = !visible;
     }
     matchedCount=matches;
-    if (query) $('size').textContent=matches;
-    $('sideNone').hidden = !mine || !query || matches !== 0 || !data.tracks.length;
+    if (query) counter.textContent=matches;
+    $('sideNone').hidden = !query || matches !== 0 || !items.length;
   }
-  filter.oninput = () => {list.scrollTop=0; $('size').textContent=data.tracks.length; filterLibrary();};
+  filter.oninput = () => {
+    if (guest && !window.NaBisGuide?.active()) filters.set(filterScope,filter.value);
+    if (desk.view==='queue') {
+      $('queue').scrollTop=0;
+      $('qlen').textContent=data.queue.length;
+    } else {
+      list.scrollTop=0;
+      if (desk.view==='mine') $('size').textContent=data.tracks.length;
+      else desk.sync();
+    }
+    filterLibrary();
+  };
   $('sideClear').onclick = () => {filter.value='';filter.oninput();filter.focus();};
-  $('sideOnline').onclick = () => {
+  function searchFromList() {
     const term = filter.value.trim();
     revealSearch();
     if (term) {
@@ -140,7 +179,21 @@ window.NaBisSidebar = (() => {
       $('query').dispatchEvent(new Event('input',{bubbles:true}));
       $('search').requestSubmit();
     }
-  };
+  }
+  $('sideOnline').onclick = searchFromList;
+  if (guest) {
+    filter.inputMode = filter.enterKeyHint = 'search';
+    filter.maxLength = 2048;
+    $('remoteFind').onclick = searchFromList;
+    $('search').addEventListener('submit',()=>{
+      if (touchRemote() && $('query').value.trim()) $('query').blur();
+    });
+    filter.addEventListener('keydown',e=>{
+      if (e.key!=='Enter' || e.isComposing || $('remoteFind').hidden) return;
+      e.preventDefault();
+      searchFromList();
+    });
+  }
 
   function sync() {
     const current = data.jobs.find(j=>j.state==='working') || data.jobs.find(j=>j.state==='pending');
@@ -162,7 +215,7 @@ window.NaBisSidebar = (() => {
     const section = main.dataset.side;
     $('sideTitle').hidden = !section;
     $('sideTitle').querySelector('h2').textContent = section ? tr(tabs[section]) : '';
-    $('sideLookup').hidden = desk.view !== 'mine';
+    syncLookup(section);
     $('sideOnline').hidden = section !== 'mine';
     collection.dataset.presentation = section ? 'compact' : desk.presentation;
     filterLibrary();
@@ -173,8 +226,11 @@ window.NaBisSidebar = (() => {
   function select(section) {
     if (inSettings()) closeSettings();
     if (!playing()) {
-      desk.navigate(section);
-      if (section==='mine') filter.focus({preventScroll:true});
+      // On a touch remote, browsing a section must not pull up the
+      // keyboard and cover the very list the user came to see.
+      const focus = !touchRemote();
+      desk.navigate(section,focus);
+      if (section==='mine' && focus) filter.focus({preventScroll:true});
       return;
     }
     if (main.dataset.side === section && !slidingOut) hide();
@@ -385,6 +441,8 @@ window.NaBisSidebar = (() => {
     closeSettings(false);
     leave();
     filter.value='';
+    filters.clear();
+    body.classList.remove('lanRemote');
     scroll.clear();
     window.NaBisFinder?.resetGuest();
     $('pin').value='';
@@ -444,12 +502,16 @@ window.NaBisSidebar = (() => {
     if (!track) return false;
     if (item.ready || item.act === 'play') return track.id === item.id;
     if (item.externalUrl && item.externalUrl === track.external_url) return true;
+    if (item.aliases?.some(key=>[track.music_id && 'yt:'+track.music_id,
+      track.youtube_audio_id && 'youtube:'+track.youtube_audio_id, track.recording && 'sc:'+track.recording,
+      ...(track.aliases||[])].includes(key))) return true;
     if (item.service==='sc' && item.recording && track.recording)
       return String(item.recording)===String(track.recording);
     if (!item.videoId) return false;
     if (item.service === 'yt') return item.videoId === track.music_id;
     // YouTube suggestions can omit the service. Music always specifies "yt".
-    return (!item.service || item.service === 'youtube') && item.videoId === track.youtube_id;
+    return (!item.service || item.service === 'youtube') &&
+      (item.videoId === track.youtube_id || item.videoId === track.youtube_audio_id);
   }
   function currentTrack(item) {
     if (!item || display) return null;
@@ -464,7 +526,8 @@ window.NaBisSidebar = (() => {
     if (track !== song) {
       // Bring the existing TV controls into view without sending Play.
       if (playing()) minimize(true);
-      $('remoteToggle').focus();
+      if (window.NaBisRemote) window.NaBisRemote.open();
+      else $('remoteToggle').focus();
     } else if (!playing()) enterPlayer();
     else {
       hide();
@@ -479,7 +542,12 @@ window.NaBisSidebar = (() => {
     if (e.defaultPrevented || e.button !== 0 || e.target.closest('button,a,input,label,select')) return;
     const row = e.target.closest('.track');
     const action = row?.querySelector('[data-act="play"],[data-act="prepare"],.coverPlay[data-again]');
-    if (action && (action.dataset.act !== 'prepare' || current(action.dataset))) action.click();
+    if (!action || (action.dataset.act === 'prepare' && !current(action.dataset))) return;
+    // A synthetic click() discards the point on the caption or table row.
+    if (action.dataset.act === 'play' && e.detail && !action.disabled)
+      action.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,
+        detail:e.detail,clientX:e.clientX,clientY:e.clientY}));
+    else action.click();
   });
   // On macOS contextmenu can precede pointerup. Opening an auto popover
   // between the two events lets that same release dismiss it immediately.

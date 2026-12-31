@@ -134,10 +134,11 @@ def source(path):
     ]
 
 
-def decode(path, directory, name="mix", rate=SR, channels=2, limit=LIMIT):
+def decode(path, directory, name="mix", rate=SR, channels=2, limit=LIMIT, *, verify_download=False):
     raw = Path(directory) / (name + ".pcm")
     media_cmd(
         [
+            *(["-xerror"] if verify_download else []),
             *source(path),
             "-vn",
             "-sn",
@@ -324,6 +325,17 @@ def _separate_worker(mix, key, script, progress):
         )
     except OSError as exc:
         raise UserError(f"Не удалось запустить {label}. Проверь файлы приложения.") from exc
+
+    # Only the disposable inference worker gets a lower priority. The server,
+    # native audio graph and WebView keep their normal scheduling.
+    import media_transfer
+    if media_transfer.playing():
+        import psutil
+        try:
+            process = psutil.Process(child.pid)
+            process.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else max(5, process.nice()))
+        except (OSError, psutil.Error):
+            pass
 
     def exchange(dry, wet):
         child.stdin.write(memoryview(dry).cast("B"))

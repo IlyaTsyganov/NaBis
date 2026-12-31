@@ -42,10 +42,10 @@
     // residual speed carries through without adding a delay to playback.
     return remaining-track.travel*exit*exit*(1.39-.39*exit);
   }
-  function createClock(){
+  function createClock(maxStep=1000/30){
     let value=0,last=null;
     return {get value(){return value},step(stamp){
-      if(last!==null)value+=Math.min(1000/30,Math.max(0,stamp-last));
+      if(last!==null)value+=Math.min(maxStep,Math.max(0,stamp-last));
       last=stamp;
       return value;
     }};

@@ -1,4 +1,5 @@
 """Offline fine alignment of romanized singing to the isolated 16 kHz stem."""
+from itertools import groupby
 import re
 import threading
 import unicodedata
@@ -19,7 +20,7 @@ ALPHABET = "____aienoutsrmkldghybpwcvjzf'qx"
 _model_lock = threading.Lock()
 
 
-def emissions(samples, *, latin=None):
+def emissions(samples, *, latin=None, focus=()):
     """Bound attention memory, keep overlapping context and discard edge predictions."""
     path = audio_engine.MODELS / MODEL
     if not path.is_file() or not audio_engine.verify(path, SHA256):
@@ -43,6 +44,21 @@ def emissions(samples, *, latin=None):
             logits = model.run(None, {"input_values": block.astype("f", copy=False)})[0][0]
             first = (i-a)//HOP
             parts[i] = logits[first:first+stride].copy()
+
+        if focus:
+            # Only the blocks surrounding ambiguous pickups are needed.
+            for t in focus:
+                for dt in (-.6, .6):
+                    i = int((t+dt)*RATE) // block_size * block_size
+                    if i in blocks and i not in parts:
+                        infer(i)
+            if not parts:
+                return None
+            sparse = np.zeros((len(samples)//HOP+1, len(ALPHABET)), dtype="f")
+            sparse[:, :4] = 10
+            for i, values in parts.items():
+                sparse[i//HOP:i//HOP+len(values)] = values
+            return sparse
 
         if latin and len(blocks) > 4:
             # Sample different verses before committing to a full CPU pass.
@@ -366,7 +382,101 @@ def _latin_onset(time, index, features, half_phone):
     return round(max(0., estimate), 3)
 
 
-def _latin_align(lines, samples, previous):
+def _repeat_intervals(db, voiced, left, right, count):
+    """Require a one-to-one match of separated, regularly sung notes."""
+    active = np.flatnonzero(db[left:right] > -22) + left
+    strokes = [r for r in np.split(active, np.flatnonzero(np.diff(active) > 13)+1)
+               if len(r) >= 9]
+    if len(strokes) != count:
+        return None
+    if any(voiced[r].mean() < .55 for r in strokes):
+        return None
+    gaps = np.diff([r[0] for r in strokes])
+    if np.max(abs(gaps - np.median(gaps))) > .18 * np.median(gaps):
+        return None
+    return [(int(r[0])/100, int(r[-1]+1)/100) for r in strokes]
+
+
+def _recover_sparse(lines, words, samples, logits):
+    """Repair only automatic marks when a global alignment is unreliable."""
+    runs = []
+    for name, group in groupby(range(len(words)), key=lambda i: words[i][0]):
+        indices = list(group)
+        if name and len(indices) >= 4:
+            runs.append(indices)
+    # A large silent portion of a word after a rest is suspicious. Require
+    # sustained voicing on the far side and check the phones independently.
+    flat = [w for row in lines for w in row]
+    starts = [i for i, (_, a, b) in enumerate(words[:-1])
+              if b-a >= .65 and (not i or a-words[i-1][2] >= .45)
+              and 0 < words[i+1][1]-a <= 3.5]
+    if not starts and not runs:
+        return lines
+    db, voiced, hits = _features(samples)
+    fixes = {}
+    for run in runs:
+        i, j = run[0], run[-1]
+        a = words[i][1]
+        left = max(words[i-1][2] if i else 0, a-.6)
+        right = words[j+1][1] if j+1 < len(words) else len(samples)/RATE
+        intervals = _repeat_intervals(db, voiced, int(np.ceil(left*100)), int(right*100), len(run))
+        if (not intervals or abs(intervals[0][0]-a) > .4 or intervals[-1][1] > right
+                or sum(abs(words[k][1]-t) > .25 for k, (t, _) in zip(run, intervals)) < 2):
+            continue
+        for k, (t, end) in zip(run, intervals):
+            fixes[k] = [flat[k][0], t, end]
+
+    pickups = {}
+    for i in starts:
+        if i in fixes or i+1 in fixes:
+            continue
+        a, limit = round(words[i][1]*100), round(words[i+1][1]*100)
+        if limit > len(db) or np.max(db[a:a+50], initial=-100) > -33:
+            continue
+        onset = hits[(hits >= a+50) & (hits <= limit-8)]
+        if not len(onset):
+            continue
+        t = int(onset[0])
+        if (np.max(db[a:t-3], initial=-100) > -31 or voiced[t:t+42].sum() < 18
+                or np.max(db[t:t+25], initial=-100) < -20):
+            continue
+        pickups[i] = t/100
+    if pickups and logits is None:
+        # Cap extra inference even if a file contains mostly wrong lyrics.
+        logits = _predict(samples, focus=list(pickups.values())[:4])
+    joined = set()
+    if logits is not None:
+        for i, onset in pickups.items():
+            first, second = _peaks(words[i:i+2], logits, spelling=True)
+            if not first or first[0][0] != 0 or first[0][2] <= .5 or abs(first[0][1]-onset) > .24:
+                continue
+            boundary = words[i+1][1]
+            if (len(second) >= 2 and second[0][0] == 0 and min(second[0][2], second[1][2]) > .5
+                    and second[1][1]-second[0][1] <= .24):
+                t = round(second[0][1]-(second[1][1]-second[0][1])/2, 3)
+                if boundary < t < min(boundary+.35, words[i+1][2]-.1):
+                    boundary = t
+            elif len(first) < 2 or first[1][2] <= .5 or first[1][1]-first[0][1] > .24:
+                continue
+            if not .14 <= boundary-onset <= .85:
+                continue
+            fixes[i] = [flat[i][0], onset, boundary]
+            fixes[i+1] = [flat[i+1][0], boundary, flat[i+1][2]]
+            joined.add(i)
+    if not fixes:
+        return lines
+    out, pos = [], 0
+    for row in lines:
+        part = [fixes.get(pos+k, w) for k, w in enumerate(row)]
+        if out and len(out[-1]) == 1 and pos-1 in joined:
+            out[-1].extend(part)
+        else:
+            out.append(part)
+        pos += len(row)
+    return out
+
+
+def _latin_align(lines, samples, previous, *, recover=False):
     """Align in the original spelling, without a language-specific time offset."""
     fallback = (previous["lines"], previous.get("syllables", {})) if previous else (lines, {})
     pieces = [readings.latin_parts(w[0]) for row in lines for w in row]
@@ -375,10 +485,12 @@ def _latin_align(lines, samples, previous):
     if sum(bool(w[0]) for w in words) < max(3, len(words)*.8):
         return fallback
     logits = _predict(samples, words)
-    if logits is None:
-        return fallback
-    matches = _peaks(words, logits, spelling=True)
-    if not _evidence(words, matches):
+    matches = _peaks(words, logits, spelling=True) if logits is not None else []
+    if not matches or not _evidence(words, matches):
+        if recover and not fallback[1]:
+            fixed = _recover_sparse(lines, words, samples, logits)
+            if fixed != lines:
+                return fixed, {}
         return fallback
 
     features = _features(samples)
@@ -412,15 +524,17 @@ def _latin_align(lines, samples, previous):
     return _apply(lines, units, groups, np.array(starts), features, tails=tails)
 
 
-def _predict(samples, words=None):
+def _predict(samples, words=None, *, focus=()):
     with _model_lock:
         try:
+            if focus:
+                return emissions(samples, focus=focus)
             return emissions(samples, latin=words) if words else emissions(samples)
         except (OSError, ImportError, RuntimeError, ValueError):
             return None
 
 
-def align(lines, samples, language="auto", *, previous=None):
+def align(lines, samples, language="auto", *, previous=None, recover=False):
     """Return original word records and optional intervals indexed by flat word number."""
     fallback = (previous["lines"], previous.get("syllables", {})) if previous else (lines, {})
     if not lines or samples is None or len(samples) < RATE:
@@ -429,7 +543,7 @@ def align(lines, samples, language="auto", *, previous=None):
     if np.max(np.abs(samples)) < .001:
         return fallback
     if lang not in EAST_ASIAN:
-        return _latin_align(lines, samples, previous)
+        return _latin_align(lines, samples, previous, recover=recover)
     pairs = readings.display_lines(lines, lang)
     if not pairs:
         return fallback

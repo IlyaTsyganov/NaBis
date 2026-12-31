@@ -12,6 +12,7 @@ window.NaBisDesk = (() => {
   let presentation;
   const sidebar = document.body.dataset.sidebar != null;
   const guest = sidebar && document.body.dataset.lan != null;
+  const controlling = () => guest && live && !display && !!data.tv;
   const pages = {search:'Поиск', ...(sidebar ? {mine:'Мои песни'} : {}),
     history:'История', favorites:'Избранное', queue:'Очередь'};
   const inLibrary = () => view === 'history' || view === 'favorites';
@@ -25,8 +26,9 @@ window.NaBisDesk = (() => {
   // Keep the provider in each key, even when two services use the same ID.
   const sourceKeys = s => [
     s.externalUrl || s.external_url, s.music_id && 'yt:'+s.music_id,
-    s.youtube_id && 'youtube:'+s.youtube_id, s.videoId && s.service+':'+s.videoId,
-    s.recording && 'sc:'+s.recording
+    s.youtube_audio_id && 'youtube:'+s.youtube_audio_id, s.youtube_id && 'youtube:'+s.youtube_id,
+    s.videoId && s.service+':'+s.videoId,
+    s.recording && 'sc:'+s.recording, ...(s.aliases || [])
   ].filter(Boolean);
   const sourceKey = s => sourceKeys(s)[0] || '';
   let indexedTracks;
@@ -35,8 +37,8 @@ window.NaBisDesk = (() => {
     if (!sidebar || !s) return s;
     if (byId[s.id]) return byId[s.id];
     if (s.local) return s;
-    const ref = sourceKey(s);
-    if (!ref) return s;
+    const refs = sourceKeys(s);
+    if (!refs.length) return s;
     // Poll replaces the tracks array, newest first. Index it only on demand.
     if (indexedTracks!==data.tracks) {
       indexedTracks=data.tracks;
@@ -45,7 +47,7 @@ window.NaBisDesk = (() => {
         for (const source of sourceKeys(track))
           if (!bySource.has(source)) bySource.set(source,track);
     }
-    return bySource.get(ref) || s;
+    return bySource.get(refs.find(ref=>bySource.has(ref))) || s;
   };
   const favorites = new Map(read('favorites').map(s => [key(s), s]));
   const favoriteId = target => {
@@ -72,15 +74,15 @@ window.NaBisDesk = (() => {
     if (group || !sidebar || target.local || byId[target.id]) return group;
     // An expired temporary file can still be found by its exact source.
     // Never use that fallback to identify a different prepared mix.
-    const ref=sourceKey(target);
-    if (ref) for (const entry of index.values()) {
+    const refs=sourceKeys(target);
+    if (refs.length) for (const entry of index.values()) {
       const file=entry.target;
-      if (file.ephemeral && !byId[file.id] && sourceKeys(file).includes(ref)) return entry;
+      if ((!file.local || file.ephemeral) && !byId[file.id] && sourceKeys(file).some(ref=>refs.includes(ref))) return entry;
     }
   }
   const isFavorite = s => !!favoriteGroup(s);
   let history = read('played'), queries = read('queries');
-  let view = 'search', queryList = false;
+  let view = 'search', queryList = false, firstLibrary = true;
   changeSearchTitle();
   const labels = {search:'search', mine:'books', history:'history', favorites:'heart', queue:'list'};
   Object.assign(icons, {
@@ -173,12 +175,15 @@ window.NaBisDesk = (() => {
     });
   };
 
+  const preferred = pref.get('presentation', '');
+  let automatic = guest && !Object.hasOwn(views,preferred);
   function setPresentation(value, save = true) {
     const previous = presentation;
     presentation = Object.hasOwn(views, value) ? value : 'grid';
     library.dataset.presentation = presentation;
     pressed('viewPicker', presentation);
     if (save) {
+      automatic = false;
       pref.set('presentation', presentation);
       render();
       if (presentation !== previous) revealCovers();
@@ -188,7 +193,7 @@ window.NaBisDesk = (() => {
     const button = e.target.closest('button');
     if (button) setPresentation(button.value);
   };
-  setPresentation(pref.get('presentation','grid'), false);
+  setPresentation(preferred, false);
 
   // CSS handles all continuous spacing. Finish each discrete transition
   // even if the user stops resizing halfway through the range.
@@ -462,7 +467,7 @@ window.NaBisDesk = (() => {
     const selector = [
       'header .brand', '#deskNav button', '#themePicker', '#controls > button',
       '#find', '#upload', '#search .tools .source', '#emptyQuery svg',
-      'main svg:not(.coverPlay svg, #search svg)', '.hint > i',
+      'main svg:not(.coverPlay svg, #search svg, .remoteVinyl)', '.hint > i',
       'main .coverPlay', 'main .artwork:not(.coverPlay .artwork)',
       '#popup svg', '#stage button svg',
     ].join(',');
@@ -566,6 +571,8 @@ window.NaBisDesk = (() => {
     const theme = palette();
     document.body.dataset.theme = theme;
     document.documentElement?.setAttribute('data-theme',theme);
+    const chrome = guest && document.querySelector('meta[name="theme-color"]');
+    if (chrome) chrome.content = getComputedStyle(document.body).getPropertyValue('--paper').trim();
     window.NaBisWindowTheme?.(theme);
     pressed('themePicker', mode);
   }
@@ -633,10 +640,10 @@ window.NaBisDesk = (() => {
   }
 
   function metadata(s) {
-    const {id,title,artist,duration,cover,externalUrl,external_url,videoId,service,music_id,youtube_id,recording} = s;
+    const {id,title,artist,duration,cover,externalUrl,external_url,videoId,service,music_id,youtube_id,youtube_audio_id,recording,aliases} = s;
     return {id,title,artist:artist||'',duration,cover,...(sidebar?{
       local:!!(s.local||byId[id]), ephemeral:!!(byId[id]?.temporary ?? s.ephemeral),
-      externalUrl,external_url,videoId,service,music_id,youtube_id,recording
+      externalUrl,external_url,videoId,service,music_id,youtube_id,youtube_audio_id,recording,aliases
     }:{})};
   }
   function favoriteButton(s) {
@@ -678,13 +685,21 @@ window.NaBisDesk = (() => {
     const track=JSON.parse(b.dataset.track);
     setFavorite(track,!isFavorite(track));
   });
-  let lastSong=null;
+  let lastSong=null, sent;
+  function recordPlay(track) {
+    history=[{...metadata(track),at:Date.now()},...history.filter(t=>key(t)!==key(track))].slice(0,100);
+    pref.set('played',history);
+  }
   function played() {
     if (!song || song===lastSong) return;
     lastSong=song;
-    history=[{...metadata(song),at:Date.now()},...history.filter(t=>key(t)!==key(song))].slice(0,100);
-    pref.set('played',history);
+    recordPlay(song);
     render();
+  }
+  // Only add this controller's own selection after the display reports
+  // actual playback. Polling, joining a room and resuming cannot add entries.
+  function sentToScreen(id) {
+    if (sidebar && data.tv) sent={id,screen:data.tv.screen,previous:data.tv.playback};
   }
   audio.addEventListener('playing', played);
   function searched(q) {
@@ -701,16 +716,28 @@ window.NaBisDesk = (() => {
     if (!img.classList?.contains('albumCover') || !img.parentElement) return;
     const parent = img.parentElement, fallback = img.dataset.fallback;
     img.remove();
-    if (/^art\d$/.test(fallback)) parent.classList.add(fallback);
+    if (fallback === 'vinyl') parent.innerHTML = vinyl;
+    else if (/^art\d$/.test(fallback)) parent.classList.add(fallback);
     else if (fallback === 'record') parent.textContent = tr('на бис');
     else if (['play','disk','music'].includes(fallback)) parent.innerHTML = icon(fallback);
   }, true);
-  function image(s, fallback='') {
+  function image(s, fallback='', eager=false) {
     return /^(?:[a-f0-9]{20}|[a-f0-9]{32})$/.test(s.cover || '')
-      ? `<img class="albumCover" loading="lazy" decoding="async" draggable="false" alt="" data-fallback="${esc(fallback)}" src="/covers/${s.cover}">`
+      ? `<img class="albumCover" loading="${eager?'eager':'lazy'}" decoding="async" draggable="false" alt="" data-fallback="${esc(fallback)}" src="/covers/${s.cover}">`
       : '';
   }
-  function tiles(s) {
+  const vinyl = `<svg class="remoteVinyl" viewBox="0 0 200 200" aria-hidden="true">
+    <rect width="200" height="200" fill="#ffdcbc"/><circle cx="20" cy="162" r="128" fill="#ca6645"/><circle cx="186" cy="9" r="86" fill="#723752" opacity=".72"/>
+    <g class="remoteRecord"><circle cx="100" cy="100" r="82" fill="#723752"/>
+      <path d="M25 100a75 75 0 1 0 150 0a75 75 0 1 0-150 0M33 100a67 67 0 1 0 134 0a67 67 0 1 0-134 0M41 100a59 59 0 1 0 118 0a59 59 0 1 0-118 0M49 100a51 51 0 1 0 102 0a51 51 0 1 0-102 0M57 100a43 43 0 1 0 86 0a43 43 0 1 0-86 0" fill="none" stroke="#ffdcbc" opacity=".23"/>
+      <path d="M43 69A65 65 0 0 1 101 35M153 137A65 65 0 0 1 116 163" fill="none" stroke="#ffdcbc" opacity=".28" stroke-width="14"/>
+      <circle cx="100" cy="100" r="33" fill="#ffdcbc"/><circle cx="100" cy="100" r="5" fill="#723752"/><path d="M79 91q19-30 43-6" fill="none" stroke="#ca6645" stroke-width="6" stroke-linecap="round"/>
+    </g><path d="M179 22v63l-22 41" fill="none" stroke="#ffdcbc" stroke-width="5" stroke-linecap="round"/><path d="m157 126-9 13" stroke="#ffdcbc" stroke-width="10" stroke-linecap="round"/><circle cx="179" cy="21" r="10" fill="#ca6645" stroke="#ffdcbc" stroke-width="4"/></svg>`;
+  function remoteArt(s, lazy=false) {
+    return `<i class="artwork remoteArt" aria-hidden="true">${image(s,'vinyl',!lazy) || vinyl}</i>`;
+  }
+  function tiles(s, grid=false) {
+    if (sidebar && !grid) return remoteArt(s,true);
     let n=0;
     for(const c of key(s)) n=(31*n+c.charCodeAt(0))>>>0;
     const art = 'art' + (n%10), cover = image(s,art);
@@ -722,7 +749,8 @@ window.NaBisDesk = (() => {
       : `data-again="${esc([s.artist,s.title].filter(Boolean).join(' — '))}" aria-label="${tr('Найти')} ${title}"`;
     const detail=view==='history'?new Date(s.at).toLocaleDateString(i18n.lang,{day:'numeric',month:'short'}):'';
     const extra=s.temporary?`<div class="retention">${tr('Не сохранена')} ${keepButton(s)}</div>`:'';
-    const cover = `<button class="coverPlay" title="${esc([s.artist,s.title].filter(Boolean).join(' — '))}" ${link}>${tiles(s)}${icon(available?'play':'search')}</button>`;
+    const grid = presentation === 'grid' && !window.NaBisSidebar?.open();
+    const cover = `<button class="coverPlay" title="${esc([s.artist,s.title].filter(Boolean).join(' — '))}" ${link}>${tiles(s, grid)}${icon(available?'play':'search')}</button>`;
     const actions = available ? round('add','add',tr('В очередь'),id)+round('dots','info',tr(sidebar?'Действия с песней':'Подробнее'),id)
       : `<button class="sub refind" ${link}>${tr('Найти')}</button>`;
     if (presentation === 'table' && !window.NaBisSidebar?.open()) {
@@ -740,13 +768,35 @@ window.NaBisDesk = (() => {
   }
   function songList(rows) {
     if (presentation === 'grid' || window.NaBisSidebar?.open()) return rows;
+    const combined = sidebar ? `<span aria-hidden="true" class="combinedColumn"> · ${tr('Исполнитель')}</span>` : '';
     return `<table class="songs" aria-label="${inLibrary() ? tr(pages[view]) : tr('Мои песни')}">
-      <thead><tr><th scope="col">${tr('Песня')}</th><th scope="col" class="artist"><span>${tr('Исполнитель')}</span></th>
+      <thead><tr><th scope="col">${tr('Песня')}${combined}</th><th scope="col" class="artist"><span>${tr('Исполнитель')}</span></th>
       ${view === 'history' ? `<th scope="col" class="date">${tr('Когда')}</th>` : ''}
       <th scope="col" class="length replacement" title="${tr('Длительность')}" aria-label="${tr('Длительность')}"><span>${tr('Длительность')}</span>${icon('clock')}</th>
       <th scope="col"><span class="reader">${tr('Действия')}</span></th></tr></thead><tbody>${rows}</tbody></table>`;
   }
+  function syncController() {
+    if (guest) {
+      const remote=controlling();
+      document.body.classList.toggle('lanRemote',remote);
+      if (firstLibrary && live) {
+        firstLibrary=false;
+        if (remote && view==='search' && !$('query').value && !song) view='mine';
+      }
+      const layout=remote ? 'table' : 'grid';
+      if (automatic && presentation!==layout) setPresentation(layout,false);
+    }
+    if (sent) {
+      if (!data.tv || sent.screen!==data.tv.screen || !byId[sent.id] ||
+          (data.tv.playback!=null && sent.previous!==data.tv.playback && sent.id!==data.tv.id)) sent=null;
+      else if (sent.id===data.tv.id && data.tv.playing && !data.tv.loading) {
+        recordPlay(byId[sent.id]);
+        sent=null;
+      }
+    }
+  }
   function libraryRows(saved) {
+    syncController();
     if(view==='history' && queryList) {
       return queries.map(q=>`<button class="queryRow" data-again="${esc(q)}">${icon('history')}<span>${esc(q)}</span>${icon('search')}</button>`).join('')
         || empty('search',tr('Здесь появятся запросы'),tr('Найди песню в разделе «Поиск».'));
@@ -770,7 +820,7 @@ window.NaBisDesk = (() => {
       return songRow(track?{...track,at:item.at}:item,!!track);
     }).join(''));
   }
-  return {guest, sync, played, recording, sourceKey, libraryRows, tiles, image, favoriteButton, isFavorite, setFavorite, searched, viewSetting, setPresentation, revealDesk,
+  return {guest, sync, played, sentToScreen, recording, sourceKey, libraryRows, tiles, image, remoteArt, favoriteButton, isFavorite, setFavorite, searched, viewSetting, setPresentation, revealDesk,
     navigate, rememberView, get view() {return view;}, get presentation() {return presentation;}};
 })();
 // The first local poll may have finished before this script loaded.

@@ -1,0 +1,68 @@
+/* Host-only device chooser and the room code. Keep the PIN and the copy
+   target separate, and leave the QR on a white ground in both themes. */
+body[data-layout] #popup:has(.pairing) {width:min(100%,520px);padding:22px 26px}
+body[data-layout] #popup:has(.pairRoom) {
+  width:min(100%,640px);
+  background:radial-gradient(ellipse at 2% 110%,var(--selected),transparent 58%),
+    radial-gradient(ellipse at 107% -4%,#9975e61f,transparent 58%),var(--surface);
+}
+#popup:has(.pairing) .heading {margin-bottom:14px}
+#popup .pairing {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:13px;
+  line-height:1.45;font-size:14px;overflow-wrap:anywhere;
+}
+#popup .pairing button {white-space:normal}
+#popup .pairing p {font-size:14px}
+#popup .pairing:not(.pairRoom)>p {font-size:13px}
+#popup .pairing .pairChoice {
+  display:grid;grid-template-columns:80px minmax(0,1fr);padding:16px;gap:14px;
+  text-align:start;align-items:center;border-radius:17px;background:var(--tone);
+}
+#popup .pairing button.pairChoice {grid-template-columns:80px minmax(0,1fr) 18px}
+body[data-layout] #popup .pairing .pairChoice:is(button:hover,button:focus-visible) {
+  border-color:var(--rim);background:var(--selected);
+}
+#popup .pairPicture {width:100%;height:auto;display:block}
+#popup .pairChoice b {display:block;font-size:16px;font-weight:730;line-height:1.28;margin-bottom:4px}
+#popup .pairChoice small {display:block;font-size:13px;font-weight:500;line-height:1.42}
+#popup .pairChoice>svg:last-child {width:18px;height:18px;transform:rotate(-90deg);color:var(--soft)}
+#popup .pairBar,#popup .pairWifi,#popup .pairPin {display:flex;align-items:center;gap:9px}
+#popup .pairWifi {font-size:13px;font-weight:560}
+#popup .pairWifi svg,#popup #pairBack svg {color:var(--mark);width:17px;height:17px;flex-shrink:0}
+#popup #pairBack svg {transform:rotate(90deg)}
+html[dir=rtl] #popup .pairChoice>svg:last-child {transform:rotate(90deg)}
+html[dir=rtl] #popup #pairBack svg {transform:rotate(-90deg)}
+#popup .pairBar {justify-content:space-between;flex-wrap:wrap}
+#popup .pairing .sub {
+  background:none;color:var(--soft);min-height:32px;font-size:13px;padding:4px 0;
+  justify-self:start;gap:5px;font-weight:620;
+}
+#popup .pairing #unshare {justify-self:center;text-decoration:underline;text-underline-offset:3px}
+#popup .pairing .sub:hover {color:var(--mark)}
+#popup .pairJoin {display:grid;grid-template-columns:166px minmax(0,1fr);gap:24px;align-items:center}
+#popup .pairJoin img {padding:10px;height:auto;aspect-ratio:1;border-radius:16px;box-shadow:0 4px 14px #27101a12}
+#popup .pairSteps {display:grid;gap:8px;font-size:14px}
+#popup .pairSteps p {display:flex;align-items:flex-start;gap:8px}
+#popup .pairSteps p svg {color:var(--mark);flex:none;margin-top:1px;width:18px;height:18px}
+#popup .pairSteps :is(.lanAddressRow,.pairPin) {margin-inline-start:26px}
+#popup .pairSteps .lanAddressRow {justify-content:flex-start;flex-wrap:wrap;gap:7px}
+#popup .pairSteps #lanAddress {min-width:0;font-size:15px;font-weight:690;font-variant-numeric:tabular-nums}
+#popup .pairPin {flex-wrap:wrap;font-size:13px;color:var(--soft)}
+#popup .pairPin b {font-size:22px;font-weight:760;color:var(--mark);letter-spacing:.13em;font-variant-numeric:tabular-nums}
+#stage .hud.top:has(#showPairing) {gap:10px}
+#stage .hud.top:has(#showPairing) .stretch {min-width:0}
+#stage .hud.top:has(#showPairing) :is(#now,#by) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:570px) {
+  body[data-layout] #popup:has(.pairing) {padding:16px}
+  #popup .pairing button.pairChoice {grid-template-columns:58px minmax(0,1fr) 15px;gap:9px;padding:13px 10px}
+  #popup .pairJoin {grid-template-columns:minmax(0,1fr);gap:14px}
+  #popup .pairJoin img {width:138px}
+}
+@media (max-height:590px) {
+  body[data-layout] #popup:has(.pairing) {padding-block:14px}
+  #popup .pairing {gap:10px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  #popup .pairing {animation:openPairing .18s ease-out}
+  @keyframes openPairing {from {opacity:0;transform:translateY(5px)}}
+}

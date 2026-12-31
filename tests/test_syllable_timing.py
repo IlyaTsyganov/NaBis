@@ -186,3 +186,50 @@ class Syllables(unittest.TestCase):
             self.peak("o", 1.65)
             correct = [[["Ma", .45, 1.01], ["la", 1.01, 1.52], ["no", 1.52, 2.2]]]
             self.assertEqual(st.align(correct, self.x, "es"), (correct, {}))
+
+
+class SparseAlignment(unittest.TestCase):
+    def test_repetition_requires_regular_voiced_notes_and_exact_count(self):
+        db = np.full(300, -80.)
+        for i in range(4):
+            db[i*60+12:i*60+40] = -7
+        marks = st._repeat_intervals(db, db > -20, 0, 300, 4)
+        self.assertEqual(marks, [(.12, .4), (.72, 1.), (1.32, 1.6), (1.92, 2.2)])
+        self.assertIsNone(st._repeat_intervals(db, db > -20, 0, 300, 5))
+        self.assertIsNone(st._repeat_intervals(db, db > 0, 0, 300, 4))
+        db[192:220] = -80
+        db[249:275] = -7
+        self.assertIsNone(st._repeat_intervals(db, db > -20, 0, 300, 4))
+
+    def test_auto_only_retimes_repeats_across_two_rows(self):
+        samples = np.zeros(48000, dtype='f')
+        for i in range(4):
+            t = 3200+i*9600
+            samples[t:t+4800] = .3*np.sin(np.arange(4800)*2*np.pi*220/16000)
+        rows = [[["la",.2,.4],["la",.4,.6]],[["la",.6,.8],["la",.8,1.]]]
+        before = deepcopy(rows)
+        with patch.object(st, "_predict", return_value=None):
+            self.assertEqual(st.align(rows, samples, "it"), (rows, {}))
+            fixed, _ = st.align(rows, samples, "it", recover=True)
+            self.assertAlmostEqual(fixed[1][-1][1], 2, delta=.025)
+            self.assertEqual(st.align(fixed, samples, "it", recover=True)[0], fixed)
+            self.assertEqual(before, rows)
+
+    def test_lone_word_in_rest_requires_phone_and_voice_confirmation(self):
+        rows = [[["tea", .2, 1.1]], [["cup", 1.65, 2.5]]]
+        words = [w for row in rows for w in row]
+        signal = np.zeros(48000, dtype='f')
+        signal[22400:40000] = .3*np.sin(np.arange(17600)*2*np.pi*210/16000)
+        logits = np.zeros((150, len(st.ALPHABET)), dtype='f')
+        logits[:, 0] = 9
+        self.assertEqual(st._recover_sparse(rows, words, signal, logits), rows)
+        for t,c in [(1.44,'t'),(1.56,'e'),(1.82,'c'),(1.90,'u')]:
+            logits[round(t*50),st.ALPHABET.index(c)] = 15
+        result = st._recover_sparse(rows, words, signal, logits)
+        self.assertEqual(len(result),1)
+        self.assertAlmostEqual(result[0][0][1],1.4,delta=.03)
+        self.assertEqual(result[0][0][2],result[0][1][1])
+        self.assertEqual(result[0][1][2],2.5)
+        noise = np.random.default_rng(32).normal(0,.05,17600)
+        signal[22400:40000] = noise
+        self.assertEqual(st._recover_sparse(rows, words, signal, logits),rows)

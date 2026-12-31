@@ -55,6 +55,17 @@
     tip.hidden = false;
     const w = tip.offsetWidth, h = tip.offsetHeight;
     const top = ($('windowBar')?.getBoundingClientRect().bottom || 0) + 6;
+    if (el.id === 'copyAddress') {
+      // Avoid covering either the QR code or the PIN while sharing an address.
+      const rtl = document.documentElement.dir === 'rtl';
+      const side = rtl ? rect.left - w - 7 : rect.right + 7;
+      const beside = side >= 8 && side + w <= innerWidth - 8;
+      const pin = $('content').querySelector('.code').getBoundingClientRect();
+      const y = beside ? rect.top + (rect.height-h)/2 : pin.bottom + 5;
+      tip.style.left = Math.round(beside ? side : (innerWidth-w)/2)+'px';
+      tip.style.top = Math.round(clamp(y,top,innerHeight-h-8))+'px';
+      return;
+    }
     const above = el.closest('.fields,#sideLookup') && rect.top - h - 9 >= top;
     const y = above || rect.bottom + h + 14 > innerHeight ? rect.top - h - 7 : rect.bottom + 7;
     tip.style.left = Math.floor(clamp(rect.left + (rect.width-w)/2,8,innerWidth-w-8))+'px';

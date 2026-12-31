@@ -176,11 +176,11 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
     let test = CommandLine.arguments.contains("--self-test")
     let probe = CommandLine.arguments.contains("--self-test") && CommandLine.arguments.contains("--update-probe")
     let address = URL(string: "http://127.0.0.1:\(port)/")!
+    #if NABIS_UPDATES
+    private var startup: Task<Void,Never>?
+    #endif
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        #if NABIS_UPDATES
-        if sidebar && !test { MacUpdates.shared.launch() }
-        #endif
         installMenu()
         window = NSWindow(contentRect: NSRect(x:0,y:0,width:1180,height:755),
             styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
@@ -267,6 +267,25 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps:true)
         }
+        #if NABIS_UPDATES
+        if sidebar && !test {
+            startup = Task { @MainActor in
+                let open = await MacUpdates.shared.launch { version, percent in
+                    self.installStatus.stringValue = percent < 100
+                        ? "NaBis \(version)  ↓  \(percent)%"
+                        : localized("На бис · Проверяем компоненты", "NaBis · Checking components")
+                }
+                guard open, !self.ending, !Task.isCancelled else { return }
+                self.installStatus.stringValue = localized("На бис · Открываем сцену", "NaBis · Setting the stage")
+                self.startServer()
+            }
+            return
+        }
+        #endif
+        startServer()
+    }
+
+    private func startServer() {
         let root = Bundle.main.resourceURL!
         task.executableURL = root.appendingPathComponent("runtime/bin/python3.12")
         task.currentDirectoryURL = root.appendingPathComponent("app")
@@ -446,6 +465,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
           const root=document.documentElement, one=s=>document.querySelector(s);
           if (!root.classList.contains('motion-ready') || one('#startupCover')) return '';
           const warm=window.Encore?.warmup;
+          const versionRect=one('#windowBar #appVersion')?.getBoundingClientRect();
           const ok = warm && !warm.fallback && (warm.prepared===10 || warm.reduced) &&
             warm.sounds===3 && warm.worklets===2 && warm.fonts>0 &&
             root.classList.contains('mac-window') && one('#windowBar') && !one('.windowGrip') &&
@@ -454,15 +474,18 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
             document.scrollingElement.scrollWidth<=innerWidth+1 &&
             typeof window.NaBisDesktop?.loadPair==='function' && window.NaBisSky && one('#deskNav') && one('#themePicker') &&
             (!\(sidebar ? "true" : "false") || (window.NaBisSidebar && window.NaBisLibrary && !window.NaBisSidebar.open() &&
-              window.NaBisFinder && one('#onlineHeading #source') && one('#savedHits') && one('#tempHits') &&
+              one('#windowBar #appVersion')?.textContent === '\(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")' &&
+              (root.classList.contains('native-fullscreen') ||
+                (versionRect.width>0 && versionRect.right<=innerWidth-8 && versionRect.right>=innerWidth-24)) &&
+              window.NaBisFinder && one('#onlineGroup #onlineHits') && !one('#source') && one('#savedHits') && one('#tempHits') &&
               one('#songActions') && one('#emptyQueue') && one('#sideFilter') && one('#display')?.hidden &&
               one('header #deskNav [data-view=mine]') && one('header #deskTasks') &&
               one('main #preferences')?.hidden && !one('#prefsBack') && one('#compactTip')?.hidden &&
               window.NaBisGuide && !window.NaBisGuide.active() && one('#guideFlight #guideLine') &&
               typeof createGuideEffect==='function' && one('#guideFX')?.hidden && one('#guideGreeting')?.hidden &&
               !one('#sideSwitch') && !one('#tune') && one('#sideJobs #working') && !one('main #working'))) &&
-            one('#source option') && (\(sidebar ? "true" : "false") ?
-              !one('#modelChoice') : one('#modelChoice option[value=kim]')) &&
+            (\(sidebar ? "true" : "false") ?
+              !one('#modelChoice') : one('#source option') && one('#modelChoice option[value=kim]')) &&
             one('#countArc') && one('#songProgress') && !one('#wordLine') &&
             document.scrollingElement.scrollHeight<=innerHeight+1 &&
             getComputedStyle(one('#library')).overflowY==='auto' &&
@@ -488,6 +511,9 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
                         try? Data(report.utf8).write(to:folder.appendingPathComponent("startup.json"), options:.atomic)
                     }
                     #if NABIS_UPDATES
+                    // The startup cover is gone. Layout assertions below are
+                    // for the isolated preflight, never a reason to interrupt
+                    // someone who already opened a panel or started karaoke.
                     MacUpdates.shared.ready()
                     #endif
                     return
@@ -606,6 +632,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         if installing && task.isRunning { task.terminate() }
         if task.isRunning { task.waitUntilExit() }
         #if NABIS_UPDATES
+        startup?.cancel()
         if !test { MacUpdates.shared.stop() }
         #endif
     }

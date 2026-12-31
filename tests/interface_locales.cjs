@@ -31,6 +31,24 @@ async function test() {
   const keys = Object.keys(JSON.parse(read('web/locales/uk.json'))).sort();
   const inline = JSON.parse(source.match(/const english = (\{[\s\S]*?\n  \});/)[1].replace(/,\s*\}$/, '}'));
   for (const k of Object.keys(inline)) assert(keys.includes(k), k);
+  const devices = read('web/main.js').split('async function copyAddress()')[1].split("click('network'")[0];
+  for (const [,label] of devices.matchAll(/(?:tr|i18n\.format)\('([^']+)'/g))
+    assert(inline[label], 'Missing device translation: ' + label);
+  assert(inline['Караоке откроется в этом окне. Телефон станет пультом.']);
+  // The same tour can use different copy for a host, remote, TV and
+  // playback without vocals. These labels go through tr() indirectly.
+  const tour = read('web/motion/guide.js').match(/function tour\(\) \{[\s\S]*?\n  \}/)[0];
+  for (const guest of [false,true]) {
+    for (const [tv,song,hidden] of [[false,null,false],[true,null,false],[false,{},true]]) {
+      const steps = vm.runInNewContext(tour + '\ntour()', {
+        guest, data:{tv}, song, $:()=>({hidden}), tr:key=>{
+          assert(inline[key], 'Missing guide translation: ' + key);
+          return inline[key];
+        },
+      });
+      assert.equal(steps.length,8);
+    }
+  }
   const fields = value => (value.match(/\{\d+\}/g) || []).sort();
   const englishTitles = new Set(Array.from({length:12},(await launch(['en'])).draw));
   for (const lang of languages) {

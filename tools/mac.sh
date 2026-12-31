@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 test "$(uname -sm)" = "Darwin arm64"
-version=1.6.0
-build=160
+version="$(cat VERSION)"
+build=176
 mode="${1:---dmg}"
 case "$mode" in
   --app|--dmg|--bootstrap|--offline-app) ;;
@@ -29,10 +29,10 @@ if [[ "$sidebar" == 1 ]]; then
   display="На бис · Панель"
   identifier="$identifier.sidebar"
   version="${NABIS_MAC_VERSION:-$version}"
-  build="${NABIS_MAC_BUILD:-161}"
+  build="${NABIS_MAC_BUILD:-$build}"
   [[ "$build" =~ ^[0-9]+$ ]] || exit 2
-  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 fi
+[[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 2
 app="$volume/$product.app"
 res="$app/Contents/Resources"
 runtime="$res/runtime"
@@ -72,6 +72,7 @@ py="$runtime/bin/python3.12"
 site="$runtime/lib/python3.12/site-packages"
 "$py" -I -B -c 'import platform,sys; assert sys.version_info[:2]==(3,12) and platform.machine()=="arm64"'
 cp -R web *.py tools/smoke.py "$res/app/"
+printf '%s\n' "$version" > "$res/app/VERSION"
 rm -f "$res/app/web/demo.mp3"
 if [[ "$mode" == --bootstrap ]]; then
   # The first-run edition installs a private copy outside the signed bundle.
@@ -82,6 +83,9 @@ if [[ "$mode" == --bootstrap ]]; then
 else
   if [[ "$mode" == --offline-app || "$sidebar" == 1 ]]; then
     "$py" -I -B -c 'import av, certifi, ctranslate2, fastapi, faster_whisper, imageio_ffmpeg, nodejs_wheel, onnxruntime, psutil, python_multipart, qrcode, scipy, uvicorn, yt_dlp, ytmusicapi, langdetect, opencc, pypinyin, pykakasi, korean_romanizer'
+    if [[ "$sidebar" == 1 ]]; then
+      "$py" -I -B -c 'from shazamio import Shazam; import importlib.metadata as m; assert m.version("shazamio") == "0.9.0"'
+    fi
     stage=(tools/mac_models.py "$res/app" --offline)
     if [[ "$sidebar" == 1 ]]; then
       stage+=(--timing-assets "$timing")

@@ -16,10 +16,12 @@ import requests
 
 import album_art
 import lyric_sources
+import media_transfer
+from app_version import VERSION
 from audio_engine import LIMIT, UserError, ffmpeg
 
 SERVICES = {"yt": "YouTube Music", "sc": "SoundCloud"}
-AGENT = "NaBis/1.6.0 (http://127.0.0.1:8765/)"
+AGENT = f"NaBis/{VERSION} (http://127.0.0.1:8765/)"
 _lrclock = threading.Lock()
 _lrctime = 0.0
 
@@ -117,6 +119,12 @@ def rank(row, artist, title, kind="song", duration=0):
         return 0
     a = max(match(artist, x) for x in (row.get("artists") or [row["artist"]]) + [row["artist"]])
     b = match(name, title)
+    if kind == "song" and a >= 0.67 and b < 0.6:
+        # A bilingual title in reverse order can score below the character
+        # similarity cutoff. Apply the same credit checks as the final choice.
+        from identify import compatible_audio
+        if compatible_audio(row, artist, title):
+            b = 0.95
     if a < 0.67 or b < 0.6:
         return 0
     if kind != "song" and (b < 0.81 or a < 0.78):
@@ -194,7 +202,7 @@ def soundcloud(query):
         # SoundCloud cover image. Only modify this one instance.
         searcher = dl.get_info_extractor("SoundcloudSearch")
         if hasattr(searcher, "_extract_thumbnails"):
-            searcher._extract_thumbnails = lambda info: []
+            searcher._extract_thumbnails = album_art.soundcloud_thumbnails
         results = dl.extract_info("scsearch24:" + query, download=False, ie_key="SoundcloudSearch")
         entries = results.get("entries") or []
         for t in entries:
@@ -207,7 +215,9 @@ def soundcloud(query):
             if duration <= 31 or not t.get("title"):
                 continue
             artists, title = sc_credit(t)
+            cover = album_art.thumbnail(t.get("thumbnails") or album_art.soundcloud_thumbnails(t))
             yield {
+                **({"cover_url": cover} if cover else {}),
                 "key": url,
                 "service": "sc",
                 "title": title,
@@ -239,9 +249,7 @@ def search(artist, title, service="yt", kind="song", duration=0):
                 results.append((score, row))
     except Exception as exc:
         if not results:
-            raise UserError(
-                "Нет ответа от " + SERVICES[service] + ". Выбери другой источник или свой файл."
-            ) from exc
+            raise UserError("Сервис не ответил") from exc
     return [r for s, r in sorted(results, key=lambda e: -e[0])][:7]
 
 
@@ -271,7 +279,95 @@ def node_path():
     return root / ("node.exe" if os.name == "nt" else "bin/node")
 
 
+def _run_downloader(cmd, *, on_status, timeout):
+    """Stream a bounded amount of output. Respect cancellation from report()."""
+    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
+        expired = threading.Event()
+
+        def expire():
+            expired.set()
+            child.kill()
+
+        timer = threading.Timer(timeout, expire)
+        timer.daemon = True
+        timer.start()
+        log = b""
+        try:
+            while line := child.stdout.readline(4096):
+                match = re.fullmatch(rb"NABIS_PROGRESS ([0-9]{1,2})", line.strip())
+                if match:
+                    if on_status:
+                        on_status(int(match[1]))
+                else:
+                    log = (log + line)[-8192:]
+            code = child.wait()
+            if expired.is_set():
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            return subprocess.CompletedProcess(cmd, code, stderr=log)
+        finally:
+            timer.cancel()
+            if child.poll() is None:
+                child.kill()
+
+
+def _download_error(service, result):
+    failure = media_transfer.TransferError
+    log = (result.stderr or b"").lower()
+    wait = re.search(rb"nabis_wait (\d{3}) (\d{1,12})", log)
+    if wait or b"http error 429" in log or b"too many requests" in log:
+        code = wait[1].decode() if wait else "429"
+        error = failure("HTTP_" + code, "Сервис временно ограничил запросы")
+        if wait and int(wait[2]):
+            error.facts["retry_after"] = int(wait[2])
+        return error
+    if b"no space left" in log or b"disk full" in log:
+        return failure("NO_SPACE", "Не хватает места на диске.")
+    if b"nabis_html" in log:
+        return failure("HTML_RESPONSE", "Сервис вернул веб-страницу вместо записи.")
+    if b"nabis_changed" in log:
+        return failure("AUDIO_CHANGED", "Найдена другая версия песни.")
+    status = re.search(rb"http(?: error)?[ :]+([45]\d\d)\b", log)
+    reason = "HTTP_" + status[1].decode() if status else "UNAVAILABLE"
+    if reason == "HTTP_403":
+        return failure(reason, "YouTube отказал в доступе к медиадорожке (HTTP 403). Открой «Свой файл» и выбери доступное видео или аудио."
+                       if service == "youtube" else "Запись недоступна")
+    if reason == "HTTP_401" or b"sign in" in log or b"private video" in log:
+        return failure("HTTP_401", "YouTube требует авторизацию. Выбери общедоступный ролик или «Свой файл»."
+                       if service == "youtube" else "Запись недоступна")
+    if any(token in log for token in (b"nabis_incomplete", b"fragment ", b"bytes read", b"content too short")):
+        return failure("INCOMPLETE", "Запись загружена не полностью.")
+    if b"requested format is not available" in log:
+        return failure("NO_FORMAT", "Нет подходящего формата аудио.")
+    if b"timed out" in log or b"timeout" in log:
+        return failure("TIMEOUT", "Сервис не ответил")
+    if any(token in log for token in (b"connection reset", b"connection refused", b"network is unreachable",
+                                     b"failed to resolve", b"temporary failure", b"remote end closed")):
+        return failure("NETWORK_ERROR", "Сервис не ответил")
+    if service == "youtube":
+        if not result.returncode:
+            return failure("NO_FORMAT",
+                           "YouTube не вернул подходящий файл. Выбери обычный ролик до 12 минут без прямой трансляции.")
+        return failure(reason, "YouTube не отдал звук ролика. Проверь доступ к видео или воспользуйся кнопкой «Свой файл».")
+    return failure(reason, "Запись недоступна")
+
+
 def download(item, folder, stem, video=False, *, picture_only=False, on_status=None):
+    service = item["service"]
+    media_transfer.check_service(service)
+    started = time.monotonic()
+    try:
+        path = _download(item, folder, stem, video, picture_only=picture_only, on_status=on_status)
+    except UserError as exc:
+        facts = getattr(exc, "facts", {})
+        if facts.get("reason"):
+            media_transfer.record(service, reason=facts["reason"], retry_after=facts.get("retry_after", 0))
+        raise
+    media_transfer.record(service, elapsed=time.monotonic() - started, size=path.stat().st_size)
+    return path
+
+
+def _download(item, folder, stem, video=False, *, picture_only=False, on_status=None):
     import external
 
     service, key = item["service"], item["key"]
@@ -306,11 +402,14 @@ def download(item, folder, stem, video=False, *, picture_only=False, on_status=N
         fmt = "ba[format_id!*=preview]/b[format_id!*=preview]"
     else:
         fmt = "ba/b"
+    resume = getattr(on_status, "resume_dir", None) if not video else None
+    resume_dir = str(resume) if isinstance(resume, Path) else ""
     cmd = [
         sys.executable,
-        "-B",  # No bytecode writes inside a signed app bundle.
-        "-m",
-        "yt_dlp",
+        "-I", "-B", "-u", "-X", "utf8",
+        str(Path(__file__).with_name("download_worker.py")),
+        resume_dir,
+        "--continue" if resume_dir else "--no-continue",
         "--ignore-config",
         "--no-playlist",
         "--no-progress",
@@ -331,7 +430,7 @@ def download(item, folder, stem, video=False, *, picture_only=False, on_status=N
         "--socket-timeout",
         "18",
         "--concurrent-fragments",
-        "4",
+        str(media_transfer.fragment_count(service)),
         "--max-filesize",
         "450M" if video else "85M",
         "-f",
@@ -341,6 +440,8 @@ def download(item, folder, stem, video=False, *, picture_only=False, on_status=N
         "-o",
         base + ".%(ext)s",
     ]
+    if media_transfer.playing():
+        cmd.extend(["--limit-rate", "4M"])
     # VK's media hosts need the default CA bundle, just like its metadata.
     if service != "vk":
         cmd.extend(["--compat-options", "no-certifi"])
@@ -354,11 +455,11 @@ def download(item, folder, stem, video=False, *, picture_only=False, on_status=N
         cmd.extend(["--match-filter", f"!is_live & !was_live & duration <= {LIMIT}"])
     cmd.append(url)
     try:
-        result = subprocess.run(
-            cmd, check=False, capture_output=True, timeout=210 if video else 150
-        )
+        result = _run_downloader(cmd, on_status=on_status, timeout=210 if video else 150)
         if not result.returncode:
             for file in folder.glob(stem + ".*"):
+                if file.stem != stem or file.is_symlink() or not file.is_file():
+                    continue  # Ignore temporary parts and unmerged per-track files.
                 if file.suffix.lower() in (
                     ".m4a",
                     ".opus",
@@ -371,43 +472,36 @@ def download(item, folder, stem, video=False, *, picture_only=False, on_status=N
                     ".mkv",
                     ".wav",
                 ):
+                    size = file.stat().st_size
+                    if not size:
+                        raise media_transfer.TransferError("INCOMPLETE", "Запись загружена не полностью.")
+                    if size > (450 if video else 85) * 1024 * 1024:
+                        message = "Запись недоступна" if video else "Аудиозапись превышает допустимый размер 85 МБ."
+                        raise media_transfer.TransferError("TOO_LARGE", message)
+                    if on_status:
+                        on_status(100)
                     return file
-        if service == "youtube":
-            log = result.stderr.lower()
-            if not result.returncode:
-                raise UserError(
-                    "YouTube не вернул подходящий файл. Выбери обычный ролик до 12 минут без прямой трансляции."
-                )
-            if b"403" in log:
-                raise UserError(
-                    "YouTube отказал в доступе к медиадорожке (HTTP 403). Открой «Свой файл» и выбери доступное видео или аудио."
-                )
-            if b"sign in" in log or b"private video" in log:
-                raise UserError(
-                    "YouTube требует авторизацию. Выбери общедоступный ролик или «Свой файл»."
-                )
-            raise UserError(
-                "YouTube не отдал звук ролика. Проверь доступ к видео или воспользуйся кнопкой «Свой файл»."
-            )
+        raise _download_error(service, result)
     except subprocess.TimeoutExpired as exc:
-        if service == "youtube":
-            raise UserError(
-                "YouTube не ответил вовремя. Повтори подготовку или выбери «Свой файл»."
-            ) from exc
-    raise UserError(
-        (SERVICES.get(service) or external.SITES[service])
-        + " не отдал запись. Попробуй другую версию, другой сервис или свой аудиофайл."
-    )
+        message = "YouTube не ответил вовремя. Повтори подготовку или выбери «Свой файл»." if service == "youtube" else "Сервис не ответил"
+        raise media_transfer.TransferError("TIMEOUT", message) from exc
 
 
 def lyric_candidates(item, artist, title, duration):
     from functools import partial
     import lyric_providers as providers
 
+    reference, artist, title = providers.lookup_recording(item, artist, title, duration)
+    red = providers.lrc_red
+    if reference.get("service") == "recognition" and reference.get("isrc"):
+        red = partial(red, expected_isrc=reference["isrc"])
     lookups = [partial(fetch, artist, title, duration) for fetch in (
-        providers.lrclib, providers.lrc_red, providers.lyricsplus, providers.unison, providers.kugou
+        providers.lrclib, red, providers.lyricsplus, providers.unison, providers.kugou
     )]
-    lookups.append(partial(providers.youtube, item, artist, title, duration))
+    lookups.append(partial(providers.youtube, reference, artist, title, duration))
+    if reference.get("service") == "recognition":
+        # Do not send the old upload's ID on this independent second pass.
+        return lyric_sources.collect(lookups, timeout=5.0)
     return lyric_sources.collect(lookups)
 
 
