@@ -590,7 +590,7 @@ def _provider_rows(plain, duration, samples, language, transcript=()):
     return rows, len(indexes) == 1, entrances
 
 
-def check_marks(lines, samples, language, model=None, progress=None):
+def check_marks(lines, samples, language, model=None, progress=None, *, evidence=None):
     """Check supplied timestamps without guessing missing text or rewriting pauses."""
     import vocal_timing
     if language == "ru":
@@ -600,11 +600,11 @@ def check_marks(lines, samples, language, model=None, progress=None):
             return word_timing.sync_phrases(lines, samples, scores)
         except (RuntimeError, ValueError, ImportError, OSError, UserError):
             pass
-    return vocal_timing.refine(lines, samples, language, model, progress=progress)
+    return vocal_timing.refine(lines, samples, language, model, progress=progress, evidence=evidence)
 
 
 def build(text, origin, samples, duration, language, progress, warnings, *, isolated=False,
-          provider=False, supplied=False):
+          provider=False, supplied=False, evidence=None):
     rows, plain = song_text(text, duration, language)
     preserve_text = provider or supplied
     trusted_plain = preserve_text and bool(plain) and not rows
@@ -644,7 +644,7 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
         if provider and isolated and lines:
             progress(.1, "Сверяю границы фраз с вокалом")
             lang = language_for(" ".join(r[2] for r in rows), language)
-            checked = check_marks(lines, samples, lang, progress=lambda s: progress(.1, s))
+            checked = check_marks(lines, samples, lang, progress=lambda s: progress(.1, s), evidence=evidence)
             if checked != lines:
                 return finish(checked, label + " · уточнение по вокалу")
         return finish(lines, label)
@@ -705,7 +705,7 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
             lines = compact(data, duration)
             if marked and provider and isolated:
                 progress(.99, "Сверяю границы фраз с вокалом")
-                checked = check_marks(lines, samples, lang, model)
+                checked = check_marks(lines, samples, lang, model, evidence=evidence)
                 if checked != lines:
                     lines = checked
                     label += " · уточнение по вокалу"
@@ -718,7 +718,7 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                 refined = sync_vocals(lines, samples, duration, scores, hints)
                 if lang != "ru":
                     import vocal_timing
-                    refined = vocal_timing.refine(refined, samples, language, model)
+                    refined = vocal_timing.refine(refined, samples, language, model, evidence=evidence)
                 if refined != lines:
                     lines = refined
                     label += " · уточнение по вокалу"
@@ -763,7 +763,7 @@ def build(text, origin, samples, duration, language, progress, warnings, *, isol
                 synced = sync_vocals(lines, samples, duration, scores)
                 if lang != "ru":
                     import vocal_timing
-                    synced = vocal_timing.refine(synced, samples, language, model)
+                    synced = vocal_timing.refine(synced, samples, language, model, evidence=evidence)
                 if synced != lines:
                     label += " · уточнение по вокалу"
                 lines = synced

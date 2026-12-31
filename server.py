@@ -44,6 +44,7 @@ from app_version import VERSION
 from audio_engine import UserError
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+import source_history
 from playback_log import PlaybackLog
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -169,7 +170,7 @@ def auth(req):
 
 
 def public_song(song, *, omit=()):
-    private = ("cover_url", "cover_urls", "artwork_lookup", "syllables", "sync_base", "lyrics_revision")
+    private = ("source_attempts", "cover_url", "cover_urls", "artwork_lookup", "syllables", "sync_base", "lyrics_revision", "performance")
     fields = {k: v for k, v in song.items() if k not in private and k not in omit}
     if fields.get("lines"):
         pairs = readings.display_lines(fields["lines"], song.get("language", "auto"), song.get("syllables"))
@@ -177,6 +178,13 @@ def public_song(song, *, omit=()):
             fields["playback_lines"] = pairs
         elif song.get("syllables"):
             fields["timed_lines"] = readings.timed_lines(fields["lines"], song["syllables"])
+        if song.get("performance"):
+            import vocal_parts
+            field = "playback_lines" if pairs else "timed_lines"
+            fields[field], parts = vocal_parts.playback(
+                fields.get(field, fields["lines"]), song["performance"], song["duration"])
+            if parts:
+                fields["voice_sections"] = parts
     return fields | album_art.library_key(song)
 
 
@@ -213,6 +221,7 @@ def worker():
                 job.update(state="working", progress=p, msg=msg)
 
         resume_dir = None
+        attempts = []
         try:
             with LOCK:
                 if SIDEBAR and job.get("cancel"):
@@ -224,6 +233,7 @@ def worker():
             if SIDEBAR:
                 # Only the host decides where local fingerprints may be read/written.
                 from lyric_cache import LyricCache
+                report.source_attempts = attempts
                 options = dict(options, _lyric_cache=LyricCache(STORE.library.parent),
                                _recognizer=recognizer)
             song = prepare.prepare(source, dest, item, files, options, report)
@@ -269,6 +279,8 @@ def worker():
                     )
             shutil.rmtree(dest, ignore_errors=True)
         finally:
+            if attempts:
+                source_history.record(STORE.library.parent, uid, attempts)
             if resume_dir is not None and (job.get("cancel") or job.get("state") != "error"
                     or job.get("reason") not in {"RATE_LIMIT", "NETWORK_ERROR", "INCOMPLETE"}):
                 shutil.rmtree(resume_dir, ignore_errors=True)
@@ -973,27 +985,39 @@ def preview_sync(req: Request, body: dict):
             text = " ".join(w[0] for row in lines for w in row)
             lang = lyrics.language_for(text, song.get("language", "auto"))
             base = syllable_timing.anchored_lines(lines, song.get("sync_base"), song["duration"])
+            evidence = {}
             if base:
                 result = base
             elif song.get("has_source_marks") or "Whisper" not in song.get("timing", ""):
-                result = lyrics.check_marks(lines, samples, lang)
+                result = lyrics.check_marks(lines, samples, lang, evidence=evidence)
             else:
                 scores = word_timing.emissions(samples, lambda *_: None) if lang == "ru" else None
                 result = lyrics.sync_vocals(lines, samples, song["duration"], scores)
                 if lang != "ru":
                     import vocal_timing
-                    result = vocal_timing.refine(result, samples, lang)
+                    result = vocal_timing.refine(result, samples, lang, evidence=evidence)
+            if base or (lang == "ru" and not evidence.get("checked")):
+                import vocal_timing
+                result = vocal_timing.recheck_track(result, samples, lang, evidence=evidence)
             response = {"revision": _lyrics_revision(uid, song)}
             prior = result
+            import vocal_parts
             result, syllables = syllable_timing.align(
-                prior, samples, lang, previous=song if base else None,
+                prior, samples, lang, previous=song if base and result == base else None, evidence=evidence,
                 recover=not song.get("has_source_marks") and "Whisper" in song.get("timing", "")
             )
-            if result != prior or syllables or base or lang in song_languages.EAST_ASIAN:
+            performance = vocal_parts.analyze(result, samples, song["duration"], scores=evidence.get("scores"))
+            if not performance and result == lines:
+                performance = song.get("performance", {})
+            if performance:
+                response["performance"] = performance
+            if (result != prior or performance or syllables or base or evidence.get("remapped")
+                    or lang in song_languages.EAST_ASIAN):
                 response["sync_base"] = syllable_timing.anchors(prior)
             if syllables:
                 response["syllables"] = syllables
-            changed = result != lines or response.get("syllables", {}) != song.get("syllables", {})
+            changed = (result != lines or response.get("syllables", {}) != song.get("syllables", {})
+                       or performance != song.get("performance", {}))
             return response | {"changed": changed, "text": lyrics.lrc(result, exact_gaps=True)}
     except (RuntimeError, ValueError, ImportError, OSError) as exc:
         raise UserError("Не удалось сверить слова с вокалом. Прежние метки сохранены.") from exc

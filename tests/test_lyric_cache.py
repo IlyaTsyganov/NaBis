@@ -102,6 +102,43 @@ class LocalLyrics(unittest.TestCase):
         self.assertFalse(own.get("lyrics_recognized"))
         self.assertEqual(self.cache.find(self.sig, 42)["lines"], SONG["lines"])
 
+    def test_pre_multivoice_cache_keeps_text_and_refreshes_parts(self):
+        old = {"marks": {"0": [1., 2.4]}, "sections": []}
+        new = {"marks": {"0": [1., 2.7]}, "sections": []}
+        self.cache = Mock(spec=LyricCache)
+        self.cache.find.return_value = dict(SONG, notes=[], performance=old)
+        with patch("vocal_parts.analyze", return_value=new) as analyze:
+            result = self.prepare()
+            self.assertEqual(result["lines"], SONG["lines"])
+            self.assertEqual(result["performance"], new)
+            self.cache.remember.assert_called_once()
+            self.cache.find.return_value = dict(SONG, notes=[], performance=new,
+                                                parts_version=lyric_cache.PARTS_VERSION)
+            self.assertEqual(self.prepare()["performance"], new)
+            analyze.assert_called_once()
+
+    def test_new_clock_supersedes_stale_marks_and_does_not_repeat_inference(self):
+        old = {"marks": {"0": [1., 2.4]}, "sections": []}
+        self.cache = Mock(spec=LyricCache)
+        self.cache.find.return_value = dict(SONG, notes=[], performance=old, parts_version=2)
+        corrected = [[["one", 4., 4.9], ["two", 6.2, 7.1]]]
+
+        def recheck(*args, evidence):
+            evidence["remapped"] = True
+            return corrected
+
+        with (patch("vocal_timing.recheck_track", side_effect=recheck) as clock,
+              patch("vocal_parts.analyze", return_value={}) as analyze):
+            song = self.prepare()
+            self.assertEqual(song["lines"], corrected)
+            self.assertNotIn("performance", song)
+            self.assertNotIn("syllables", song)
+            self.assertEqual(song["sync_base"], [[4., 4.9], [6.2, 7.1]])
+            self.cache.find.return_value = dict(song, parts_version=lyric_cache.PARTS_VERSION)
+            self.assertEqual(self.prepare()["lines"], corrected)
+            clock.assert_called_once()
+            analyze.assert_called_once()
+
     def test_silent_cached_timeline_realigns_and_prefers_fresh_catalogues(self):
         voice = np.zeros(42*16000, "f")
         for i in range(1, 39, 3):

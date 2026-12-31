@@ -15,7 +15,8 @@ class TransferPolicy(unittest.TestCase):
     def test_playback_lease_expires_and_cooldowns_are_scoped(self):
         with patch("media_transfer.time.monotonic", return_value=100) as now:
             transfer.record("yt", elapsed=1, size=2**21)
-            self.assertEqual(transfer.fragment_count("youtube"), 3)
+            self.assertEqual(transfer.fragment_count("yt"), 3)
+            self.assertEqual(transfer.fragment_count("youtube"), 2)
             transfer.playback_tick()
             self.assertEqual(transfer.fragment_count("youtube"), 1)
             with patch("media_transfer.time.sleep") as wait:
@@ -25,10 +26,14 @@ class TransferPolicy(unittest.TestCase):
             transfer.check_service("sc")
             now.return_value = 106
             self.assertFalse(transfer.playing())
+            transfer.check_service("youtube")
+            with self.assertRaises(transfer.TransferError):
+                transfer.check_service("yt")
+            transfer.record("youtube", reason="HTTP_429")
+            now.return_value = 113
+            transfer.check_service("yt")
             with self.assertRaises(transfer.TransferError):
                 transfer.check_service("youtube")
-            now.return_value = 113
-            transfer.check_service("youtube")
 
     def test_cache_size_and_untrusted_recording_key(self):
         with tempfile.TemporaryDirectory() as tmp:

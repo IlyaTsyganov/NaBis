@@ -23,7 +23,7 @@ class TrustedText(unittest.TestCase):
         self.model.transcribe.return_value = ([segment], SimpleNamespace(language="en"))
         self.enterContext(patch("lyrics.load_model", return_value=self.model))
         self.enterContext(patch("lyrics.sync_vocals", side_effect=lambda lines, *_: lines))
-        self.enterContext(patch("vocal_timing.refine", side_effect=lambda lines, *_: lines))
+        self.enterContext(patch("vocal_timing.refine", side_effect=lambda lines, *_, **kwargs: lines))
         self.enterContext(patch("word_timing.restore_repeats", side_effect=AssertionError))
 
     def build(self, text, language="en", **opts):

@@ -19,6 +19,7 @@ import lyric_sources
 import lyric_cache
 import lyrics
 import song_languages
+import source_history
 from song_recognition import SongRecognizer
 import music_stream
 import media_transfer
@@ -78,7 +79,7 @@ def transfer_status(report, progress):
     return update
 
 
-def studio_source(work, item, fallback, report, notes, *, show_clip=False):
+def studio_source(work, item, fallback, report, notes, *, show_clip=False, history=None):
     """Respect explicit links. Unified results prefer Music, YouTube, then SoundCloud."""
     automatic = bool(item.get("auto_audio"))
     selected_video = item["service"] in external.CLIPS or (item["service"] == "youtube" and not automatic)
@@ -97,9 +98,10 @@ def studio_source(work, item, fallback, report, notes, *, show_clip=False):
         tolerance = max(18, expected * .15) if selected_video else 2
     seen = set()
     blocked = set()
+    denied_uploads = set()
     errors = []
 
-    unified = bool(automatic and item.get("_versions") and fallback and expected
+    unified = bool(automatic and fallback and expected
                    and identify.studio_edition(item) and not by_credits)
 
     def priority(v):
@@ -108,20 +110,29 @@ def studio_source(work, item, fallback, report, notes, *, show_clip=False):
         length = v.get("duration") or 0
         return not (automatic and identify.music_video(v)), abs(length-expected)
 
+    def skip(other):
+        key = other["service"], other.get("key")
+        if key in seen:
+            return True
+        if key[0] == "youtube" and key[1] in denied_uploads:
+            source_history.add(history, key[0], "selection", "SAME_RESTRICTED_UPLOAD")
+            seen.add(key)
+            return True
+        return False
+
     def candidates():
         if not by_credits and not unified:
             yield item
             if not fallback or not expected or not identify.studio_edition(item):
                 return
-        if by_credits:
-            # References and pasted clips keep their separate studio lookup.
-            order = ("yt", "sc")
-        else:
-            order = ("yt", "youtube", "sc")
-            if not automatic:
-                order = tuple(dict.fromkeys((item["service"], *order)))
+        order = ("yt", "youtube", "sc")
+        if not automatic and not by_credits:
+            order = tuple(dict.fromkeys((item["service"], *order)))
         for service in order:
-            if service in blocked or (service != "youtube" and service not in catalog.SERVICES):
+            if service in blocked:
+                continue
+            if service != "youtube" and service not in catalog.SERVICES:
+                source_history.add(history, service, "search", "UNAVAILABLE")
                 continue
             if unified and service == item["service"]:
                 yield item
@@ -133,7 +144,7 @@ def studio_source(work, item, fallback, report, notes, *, show_clip=False):
                 for other in sorted(known, key=priority):
                     if service in blocked or attempts >= 2:
                         break
-                    if (service, other.get("key")) in seen:
+                    if skip(other):
                         continue
                     if identify.same_release(item, other) and other["duration"] <= LIMIT:
                         attempts += 1
@@ -143,15 +154,17 @@ def studio_source(work, item, fallback, report, notes, *, show_clip=False):
             report(5 if not seen else 6, "Ищу студийную запись · " + discovery.SOURCES[service])
             try:
                 if service == "youtube":
-                    found = discovery.youtube_editions(artist, lookup_title, () if automatic else (expected,))
+                    found = discovery.youtube_editions(artist, lookup_title, () if automatic else (expected,),
+                                                       require_response=True)
                 else:
                     found = catalog.search(lead, simple, service)
-            except UserError:
+            except UserError as exc:
+                source_history.add(history, service, "search", error=exc)
                 continue
             for other in sorted(found, key=priority):
                 if service in blocked or (not by_credits and attempts >= 2):
                     break
-                if (other["service"], other.get("key")) in seen:
+                if skip(other):
                     continue
                 if by_credits:
                     if not identify.same_recording(other, artist, title):
@@ -167,6 +180,8 @@ def studio_source(work, item, fallback, report, notes, *, show_clip=False):
                         continue
                 attempts += 1
                 yield other
+            if not attempts and not any(provider == service for provider, _ in seen):
+                source_history.add(history, service, "search", "NO_MATCH")
 
     for candidate in candidates():
         key = candidate["service"], candidate.get("key")
@@ -174,6 +189,7 @@ def studio_source(work, item, fallback, report, notes, *, show_clip=False):
             continue
         seen.add(key)
         report(6, "Получаю аудиорелиз · " + discovery.SOURCES[key[0]])
+        stage = "download"
         try:
             if automatic and identify.music_video(candidate):
                 # Decode against the clip's own listing. The same upload
@@ -186,19 +202,24 @@ def studio_source(work, item, fallback, report, notes, *, show_clip=False):
                 target = expected if not by_credits and candidate is not item else None
                 if unified and identify.music_video(item):
                     target = None
+                stage = "decode"
                 mix = decode_original(path, work, candidate, target=target)
         except UserError as exc:
+            source_history.add(history, key[0], stage, error=exc)
             if media_transfer.failure_reason(exc) == "NO_SPACE":
                 raise
-            # Never retry a denied request through a different YouTube URL.
-            # Rate limits also apply to the provider's sibling endpoints.
+            # A rejected Music upload must not hide other YouTube editions.
+            # Keep per-service backoff and never retry a restricted upload.
             facts = getattr(exc, "facts", {})
             if (isinstance(exc, music_stream.AccessDenied) or facts.get("retry_after")
                     or media_transfer.failure_reason(exc) in ("RATE_LIMIT", "ACCESS_DENIED")):
-                if not fallback or not automatic:
+                if not fallback or not (automatic or by_credits):
                     raise
-                blocked.update(("yt", "youtube") if key[0] in ("yt", "youtube") else (key[0],))
-            elif isinstance(exc, music_stream.LinkGone) and not automatic:
+                blocked.add(key[0])
+                if key[0] == "yt" and (isinstance(exc, music_stream.AccessDenied)
+                                       or media_transfer.failure_reason(exc) == "ACCESS_DENIED"):
+                    denied_uploads.add(key[1])
+            elif isinstance(exc, music_stream.LinkGone) and not (automatic or by_credits):
                 raise
             elif facts.get("reason") in ("TIMEOUT", "NETWORK_ERROR", "HTTP_503", "SESSION_MISSING"):
                 blocked.add(key[0])
@@ -207,6 +228,7 @@ def studio_source(work, item, fallback, report, notes, *, show_clip=False):
             if not errors:
                 errors.append(exc.with_traceback(None))
             continue
+        source_history.add(history, key[0], "selected")
         if key != (item["service"], item.get("key")) and (by_credits or errors):
             source = discovery.SOURCES[key[0]]
             if selected_video:
@@ -321,6 +343,9 @@ def prepare(work, dest, item, files, options, report):
     artist = item["artist"]
     title = item["title"]
     service = item.get("service", "local")
+    attempts = getattr(report, "source_attempts", None)
+    if not isinstance(attempts, list):
+        attempts = []
     offers = item.get("_versions", (item,))
     artwork = item.get("_artwork", {})
     automatic = item.get("auto_audio")
@@ -348,7 +373,7 @@ def prepare(work, dest, item, files, options, report):
     else:
         path, mix, release = studio_source(
             work, item, options.get("fallback", True), report, notes,
-            show_clip=online and options.get("video", True),
+            show_clip=online and options.get("video", True), history=attempts,
         )
         if release.get("_clip_audio"):
             background = release.get("_picture")
@@ -490,6 +515,7 @@ def prepare(work, dest, item, files, options, report):
                 ready, details, report,
             )
         provider_text = bool(text and not files.get("lyrics"))
+        evidence = {}
         timing_start = len(notes)
         report(66, "Настраиваю подсветку слов")
         if cached:
@@ -517,22 +543,43 @@ def prepare(work, dest, item, files, options, report):
                 notes,
                 isolated=vocal_ref is not None,
                 provider=provider_text,
-                supplied=bool(files.get("lyrics") and text),
+                supplied=bool(files.get("lyrics") and text), evidence=evidence,
             )
         source_marks = (cached["has_source_marks"] if cached else
                         bool(text and any(r[3] for r in lyrics.parse(text, duration)[0])))
         syllables = cached.get("syllables", {}) if cached else {}
         sync_base = cached.get("sync_base") if cached else None
-        if not cached and lines and not ready and vocal_ref is not None and (provider_text or not source_marks):
+        performance = cached.get("performance") if cached else None
+        check_voice = bool(lines and not ready and vocal_ref is not None
+                           and (cached or provider_text or not source_marks))
+        refresh_parts = bool(cached and cached.get("parts_version") != lyric_cache.PARTS_VERSION)
+        realigned = False
+        if check_voice and (refresh_parts or (not cached and not evidence.get("checked"))):
+            # Other fresh alignments already checked both Whisper windows.
+            # Older cache entries may still be timed for another edition.
+            import vocal_timing
+            report(86, "Сверяю границы фраз с вокалом")
+            checked = vocal_timing.recheck_track(lines, samples, options.get("lang", "auto"), evidence=evidence)
+            if checked != lines:
+                lines, syllables, sync_base, performance = checked, {}, None, None
+                realigned = True
+        if check_voice and (not cached or realigned):
             import syllable_timing
             report(86, "Сверяю слоги с вокалом")
             prior = lines
             lines, syllables = syllable_timing.align(
-                prior, samples, options.get("lang"), recover=not source_marks and "Whisper" in label
+                prior, samples, options.get("lang"), evidence=evidence,
+                recover=not source_marks and "Whisper" in label
             )
-            if (lines != prior or syllables or
+            if (lines != prior or syllables or evidence.get("remapped") or
                     song_languages.from_lines(prior, options.get("lang")) in song_languages.EAST_ASIAN):
                 sync_base = syllable_timing.anchors(prior)
+        # A current, verified cache entry without additional parts is a
+        # complete result too. Do not repeat the expensive voice pass.
+        if check_voice and (not cached or refresh_parts):
+            import vocal_parts
+            performance = vocal_parts.analyze(lines, samples, duration, scores=evidence.get("scores")) or performance
+        evidence.clear()
         timing_notes = notes[timing_start:]
         report(87, "Проверяю видеоряд")
         if video_task:
@@ -587,6 +634,8 @@ def prepare(work, dest, item, files, options, report):
         "notes": notes,
         "video": mapping,
     }
+    if len(attempts) > 1:
+        song["source_attempts"] = attempts
     if lines and not cached and label.startswith("Whisper") and not song["lyrics_source"]:
         song["lyrics_recognized"] = True
         notes.append("Текст распознан по вокалу. Возможны ошибки.")
@@ -594,6 +643,8 @@ def prepare(work, dest, item, files, options, report):
         song["recording"] = str(item["key"])
     if service == "youtube" and item.get("key") and not youtube:
         song["youtube_audio_id"] = item["key"]
+    if performance:
+        song["performance"] = performance
     if sync_base:
         song["sync_base"] = sync_base
     if syllables:
@@ -618,7 +669,7 @@ def prepare(work, dest, item, files, options, report):
                     album_art.save(dest, cover)
                     break
     save(song, dest)
-    if signature and not cached and details.get("verified"):
+    if signature and (refresh_parts or (not cached and details.get("verified"))):
         cache.remember(signature, song, timing_notes)
     return song
 

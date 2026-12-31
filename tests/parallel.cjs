@@ -215,3 +215,35 @@ console.log('Fixed-size lyrics, drawer resize, reading alignment and reverse see
   assert(el.children.every(part=>!part.classes.has('movingInk') && !part.children.length));
 }
 console.log('Drawer masks, measured syllables, rests, audio resync, pause and fallback OK');
+
+// Two independent parts still occupy the same two lyric slots, each with a reading.
+for (const lan of [false,true]) {
+  env.document.body={dataset:lan?{lan:''}:{}};
+  delete env.window.NaBisDesktop;
+  delete env.window.NaBisLyrics;
+  vm.runInContext(read('desktop.js'),env);
+  env.song={duration:14,lines:[],playback_lines:[
+    [['春',1,2,'haru']],
+    [['空',2,5,'sora']],
+    [['海',5.2,6,'umi']],
+    [['花',2.5,3.5,'hana']],
+    [['風',4,5.5,'kaze']],
+    [['星',6.1,7,'hoshi']]
+  ], voice_sections:[[1,2,2]]};
+  env.lineIndex=-1;
+  for (const [t, upper, lower] of [[3,'花','空'],[4.9,'風','空'],[5.4,'風','海'],
+                                  [6.2,'星',null],[3,'花','空']]) {
+    env.drawCue(t);
+    for(const [element,expected] of [[ids.current,upper],[ids.upcoming,lower]]){
+      if(!expected) continue;
+      const word=element.children[0];
+      assert.equal(word.children[0].dataset.word,expected);
+      assert.equal(word.children.length,2);
+      assert(!element.classes.has('preview'));
+      const value=parseFloat(word.style['--rest']);
+      assert(value>0 && value<100);
+    }
+    assert(ids.cue.classes.has('parallel'));
+  }
+}
+console.log('Overlapping vocals on desktop and LAN, four-line layout and reverse seeks OK');

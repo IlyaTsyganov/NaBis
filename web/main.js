@@ -1131,7 +1131,7 @@ async function info(id, action) {
       if (button.isConnected) dismiss();
     });
   if (!flags.host) return;
-  function editWords({ text, revision, changed: preview, sync_base, syllables }) {
+  function editWords({ text, revision, changed: preview, sync_base, syllables, performance }) {
     modal(
       preview ? tr('Сверка с вокалом') : tr('Текст и время'),
       `<p>${preview ? tr('Метки уточнены по отдельной дорожке голоса. Нажми «Сохранить», чтобы применить их, или закрой окно, чтобы оставить прежние.') : tr('Измени только время в квадратных скобках, чтобы сдвинуть всю строку. Если меняешь и угловые метки, время слов задают они. Можно вставить свой LRC целиком.')}</p>
@@ -1147,6 +1147,7 @@ async function info(id, action) {
       if (preview && sync_base && value === text) {
         payload.sync_base = sync_base;
         payload.syllables = syllables;
+        if (performance) payload.performance = performance;
       }
       button.disabled = words.readOnly = true;
       try {

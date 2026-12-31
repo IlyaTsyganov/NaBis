@@ -50,9 +50,67 @@ window.NaBisDesktop = (() => {
     return {slots, active, rest};
   }
 
+  // Keep the serial countdown and slot parity, but treat concurrent phrases
+  // as a single interval on that clock. Each voice advances on its own.
+  function timeline(display, sections) {
+    if (!sections?.length) {
+      const rows = splitRests(display);
+      return {rows, serial:rows, indices:null, parts:null};
+    }
+    const rows = [], serial = [], indices = [], parts = new Map();
+    const starts = new Map(sections.map(([i,a,b])=>[i,[a,b]]));
+    for (let i=0; i<display.length;) {
+      const sizes=starts.get(i);
+      if (!sizes) {
+        for (const row of splitRests([display[i++]])) {
+          indices.push(rows.length); rows.push(row); serial.push(row);
+        }
+        continue;
+      }
+      const lanes=sizes.map(n=>{
+        const lane=splitRests(display.slice(i,i+n));
+        i+=n;
+        return lane.map(row=>rows.push(row)-1);
+      });
+      const first=lanes[0][0];
+      const last=lanes.map(lane=>rows[lane.at(-1)].at(-1)).sort((a,b)=>b[2]-a[2])[0];
+      parts.set(serial.length,lanes);
+      indices.push(first);
+      serial.push([rows[first][0],last]);
+    }
+    return {rows,serial,indices,parts};
+  }
+
+  function partsAt(plan,time) {
+    const cue=cueAt(plan.serial,time);
+    if (!plan.parts) return cue;
+    const current=cue.slots[cue.active], lanes=plan.parts.get(current);
+    const slots=cue.slots.map(i=>plan.indices[i]??-1);
+    if (!lanes) return {...cue,slots};
+    const singing=[false,false];
+    lanes.forEach((lane,n)=>{
+      const slot=(cue.active+n)%2;
+      slots[slot]=-1;
+      for(let j=0;j<lane.length;j++){
+        const idx=lane[j], row=plan.rows[idx], end=row.at(-1)[2];
+        const next=plan.rows[lane[j+1]]?.[0][1]??Infinity;
+        if(time>=end+Math.min(.24,Math.max(0,(next-end)*.4)))continue;
+        if(time>=row[0][1]-3 || (!n && !j)){
+          slots[slot]=idx;
+          singing[slot]=time>=row[0][1];
+        }
+        break;
+      }
+    });
+    if(slots[1-cue.active]<0 && cue.slots[1-cue.active]>=0 &&
+       time>=plan.serial[current].at(-1)[2]-2)
+      slots[1-cue.active]=plan.indices[cue.slots[1-cue.active]];
+    return {...cue,slots,singing};
+  }
+
   const elements = ['current', 'upcoming'].map(id => document.getElementById(id));
   document.documentElement.classList.add('winPlayer');
-  let source, rows = [], visible = [-1, -1];
+  let source, plan, rows = [], visible = [-1, -1];
   function measure() {
     if (window.NaBisSidebar) return;
     // Use the actual Manrope glyphs, spacing and viewport. Both slots share
@@ -198,7 +256,8 @@ window.NaBisDesktop = (() => {
     if (changed) {
       source = display;
       elements[0].parentNode.classList.toggle('parallel', !!song.playback_lines);
-      rows = splitRests(source);
+      plan = timeline(source, song.voice_sections);
+      rows = plan.rows;
     }
     if (changed || invalid) {
       measure();
@@ -215,7 +274,7 @@ window.NaBisDesktop = (() => {
       }
       return;
     }
-    const {slots, active, rest} = cueAt(rows, time);
+    const {slots, active, rest, singing} = partsAt(plan, time);
     showCounter(rest);
     elements.forEach((element, index) => {
       const next = slots[index];
@@ -230,7 +289,7 @@ window.NaBisDesktop = (() => {
         }
       }
       if (!row) return;
-      element.classList.toggle('preview', index !== active);
+      element.classList.toggle('preview', singing ? !singing[index] : index !== active);
       const clock = window.NaBisSidebar?.open?.() && audio.paired && !audio.paused &&
         !lines.get(element)?.rtl ? document.timeline?.currentTime : null;
       row.forEach((record, i) => {
@@ -244,7 +303,7 @@ window.NaBisDesktop = (() => {
   // The shared renderer does not opt a LAN page into the native audio graph.
   // Keep the existing paired, rolling and fallback clocks in pair.js.
   if (document.body?.dataset?.lan != null) {
-    window.NaBisLyrics = {draw, cueAt, splitRests};
+    window.NaBisLyrics = {draw, cueAt, splitRests, timeline, partsAt};
     return;
   }
   // Connect the two existing local media elements once. During worklet
@@ -341,5 +400,5 @@ window.NaBisDesktop = (() => {
       }).catch(failed);
     } catch { failed(); }
   }
-  return {draw, cueAt, splitRests, attach, balance, audioContext, prepareAudio, loadPair};
+  return {draw, cueAt, splitRests, timeline, partsAt, attach, balance, audioContext, prepareAudio, loadPair};
 })();

@@ -210,7 +210,7 @@ def revise(song, body):
     text = body.get("text", "")
     if not isinstance(text, str):
         _bad(1)
-    preview = "sync_base" in body or "syllables" in body
+    preview = "sync_base" in body or "syllables" in body or "performance" in body
     original = "" if preview or not song["lines"] else lyrics.lrc(song["lines"], exact_gaps=True)
     if original and text.strip() == original.strip():
         return song
@@ -229,7 +229,14 @@ def revise(song, body):
     else:
         base, cuts = _transfer(song, lines, moves)
     result = dict(song, lines=lines)
-    for key, value in (("sync_base", base), ("syllables", cuts)):
+    # Manual edits can invalidate word indices, especially across two parts.
+    # Only a validated, unchanged sync preview may replace the performance.
+    performance = body.get("performance")
+    if performance is not None:
+        import vocal_parts
+        if not vocal_parts.valid(lines, performance, song["duration"]):
+            raise UserError(_BAD_PREVIEW)
+    for key, value in (("sync_base", base), ("syllables", cuts), ("performance", performance)):
         if value:
             result[key] = value
         else:

@@ -125,10 +125,67 @@ class SongChoice(unittest.TestCase):
                 self.catalog.reset_mock()
                 self.download.reset_mock()
                 self.download.side_effect = [failure, "audio"]
-                self.assertEqual(self.select(), SOUND)
-                self.lookup.assert_not_called()
-                self.catalog.assert_called_once_with(ARTIST, TITLE, "sc")
-                self.assertEqual([c.args[0]["service"] for c in self.download.call_args_list], ["yt", "sc"])
+                self.assertEqual(self.select(), UPLOAD)
+                self.catalog.assert_not_called()
+                self.assertEqual([c.args[0]["service"] for c in self.download.call_args_list], ["yt", "youtube"])
+
+    def test_metadata_link_checks_youtube_before_soundcloud(self):
+        item = dict(SOUND, service="spotify", key="test")
+        self.download.side_effect = [music_stream.AccessDenied("denied", reason="HTTP_403"), "audio"]
+        self.assertEqual(self.select(item), UPLOAD)
+        self.assertEqual([c.args[0]["service"] for c in self.download.call_args_list], ["yt", "youtube"])
+
+    def test_denial_of_one_upload_still_searches_for_other_youtube_editions(self):
+        same = dict(UPLOAD, key=MUSIC["key"])
+        item = dict(MUSIC, _versions=(MUSIC, same, SOUND))
+        self.rows["youtube"] = [same, UPLOAD]
+        self.download.side_effect = [music_stream.AccessDenied("private", reason="LOGIN_REQUIRED"), "audio"]
+        history = []
+        chosen = prepare.studio_source(Path("."), item, True, Mock(), [], history=history)[2]
+        self.assertEqual(chosen, UPLOAD)
+        self.assertEqual([c.args[0]["key"] for c in self.download.call_args_list], [MUSIC["key"], UPLOAD["key"]])
+        self.assertEqual([h["reason"] for h in history], ["LOGIN_REQUIRED", "SAME_RESTRICTED_UPLOAD", "OK"])
+
+    def test_known_versions_recover_in_order_and_record_reason(self):
+        item = dict(MUSIC, _versions=(SOUND, UPLOAD, MUSIC))
+        self.download.side_effect = [music_stream.StreamError("wait", reason="HTTP_429", retry_after=27),
+                                     "short", "audio"]
+        self.decode.side_effect = [prepare.media_transfer.TransferError("WRONG_RECORDING", "fragment"), "mix"]
+        history = []
+        chosen = prepare.studio_source(Path("."), item, True, Mock(), [], history=history)[2]
+        self.assertEqual(chosen, SOUND)
+        self.assertEqual([(h["service"],h["reason"]) for h in history],
+                         [("yt","HTTP_429"), ("youtube","WRONG_RECORDING"), ("sc","OK")])
+        self.assertEqual(history[0]["retry_after"], 27)
+        self.assertEqual(history[1]["stage"], "decode")
+
+    def test_missing_youtube_edition_differs_from_timeout(self):
+        for result, reason in (({}, "TIMEOUT"), ({"youtube": []}, "NO_MATCH")):
+            with patch("discovery._collect", return_value=(result, not result)):
+                history = []
+                self.download.side_effect = [music_stream.StreamError("time", reason="TIMEOUT"), "audio"]
+                selected = prepare.studio_source(Path("."), MUSIC, True, Mock(), [], history=history)[2]
+                self.assertEqual(selected, SOUND)
+                self.assertEqual([h["service"] for h in history], ["yt","youtube","sc"])
+                self.assertEqual(history[1]["reason"], reason)
+
+    def test_private_bounded_log_excludes_provider_messages(self):
+        import source_history
+        import json
+        attempts = []
+        source_history.add(attempts, "yt", "download", error=music_stream.StreamError(
+            "https://host/cookie", reason="HTTP_403", stage="delivery"))
+        source_history.add(attempts, "youtube", "download", error=UserError("secret"))
+        with tempfile.TemporaryDirectory() as folder, patch.object(source_history, "_LIMIT", 100):
+            path = Path(folder)/"source-switches.jsonl"
+            for key in ("1"*20, "2"*20):
+                source_history.record(Path(folder), key, attempts)
+                self.assertEqual(json.loads(path.read_text())["id"], key)
+                self.assertNotIn("cookie", path.read_text())
+                self.assertNotIn("secret", path.read_text())
+            self.assertTrue(path.with_suffix(".previous.jsonl").exists())
+            source_history.record(path, "3"*20, attempts)  # unwritable directory
+
 
     def test_failed_alternatives_preserve_the_original_reason(self):
         failure = music_stream.StreamError("temporary", reason="TIMEOUT")
@@ -163,7 +220,8 @@ class SongChoice(unittest.TestCase):
         self.assertEqual(self.download.call_count, 2)
         self.assertTrue(identify.compatible_audio(dict(UPLOAD, artist=ARTIST+" - Topic"), ARTIST, TITLE))
 
-    def test_auto_audio_provenance_and_no_replacement_when_available(self):
+    def test_auto_audio_provenance_when_music_is_unavailable(self):
+        self.rows["yt"] = []
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             dry = np.zeros((SR, 2), dtype="f")
@@ -177,15 +235,15 @@ class SongChoice(unittest.TestCase):
             self.assertEqual(song["youtube_id"], UPLOAD["key"])
             self.assertNotIn("music_id", song)
             self.assertFalse(song["video"])
-            self.catalog.assert_not_called()
+            self.catalog.assert_called_once_with(ARTIST, TITLE, "yt")
             self.lookup.assert_not_called()
             self.download.assert_called_once()
             self.assertFalse(self.download.call_args.kwargs.get("video"))
 
     def test_automatic_alternatives_use_real_credits_even_for_topic_channels(self):
         clip = videos._row("TESTVIDEO02", TITLE, ARTIST+" - Topic", 201)
-        self.download.side_effect = [UserError("unavailable"), "studio"]
         self.assertEqual(self.select(dict(clip, auto_audio=True)), MUSIC)
+        self.assertEqual(self.download.call_args.args[0], MUSIC)
         self.catalog.assert_called_once_with(ARTIST, TITLE, "yt")
         self.download.reset_mock()
         self.download.side_effect = UserError("unavailable")

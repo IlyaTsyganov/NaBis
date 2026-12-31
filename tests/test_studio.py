@@ -50,7 +50,8 @@ class Studio(unittest.TestCase):
     def test_fallback_is_not_an_unrelated_performance(self):
         bad = [dict(EDITION, artist="Новый", artists=["Новый"]),
                dict(EDITION, title=TITLE + " Remix"), dict(EDITION, duration=73)]
-        with patch("catalog.search", return_value=bad), patch("catalog.download") as get:
+        with (patch("catalog.search", return_value=bad), patch("catalog.download") as get,
+              patch("discovery.youtube_editions", return_value=[])):
             with self.assertRaises(audio.UserError):
                 prepare.studio_source(Path("."), CLIP, True, Mock(), [])
             get.assert_not_called()

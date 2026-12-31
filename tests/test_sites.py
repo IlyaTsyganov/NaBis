@@ -105,7 +105,8 @@ class Sites(unittest.TestCase):
             self.assertIn(row["service"], external.CLIPS)
             with self.assertRaises(UserError):
                 catalog.download(row, Path("."), "audio")
-            with patch("catalog.search", return_value=[]), patch("catalog.download") as get:
+            with (patch("catalog.search", return_value=[]), patch("catalog.download") as get,
+                  patch("discovery.youtube_editions", return_value=[])):
                 with self.assertRaises(UserError):
                     prepare.studio_source(Path("."), row, True, Mock(), [])
                 get.assert_not_called()

@@ -3,6 +3,7 @@
 import numpy as np
 
 import lyrics
+import track_timing
 from windows_timing import attacks
 
 
@@ -323,7 +324,20 @@ def _local_starts(out, votes, db, onsets, lang):
     return out
 
 
-def refine(lines, samples, language, model=None, *, progress=None):
+def recheck_track(lines, samples, language, *, evidence=None):
+    """Check cached, syllable-anchored and ru-golos marks without local edits."""
+    if len(lines) < 6 or sum(map(len, lines)) < 24 or len(samples) < 25*16000:
+        return lines
+    try:
+        lang = lyrics.language_for(" ".join(w[0] for row in lines for w in row), language)
+        model = lyrics.load_model(None, offline=True)
+        views = alignment_views(lines, samples, model, language=lang)
+    except (ValueError, RuntimeError, IndexError, OSError, ImportError, lyrics.UserError):
+        return lines
+    return track_timing.correct(lines, samples, _consensus(lines, views), evidence=evidence) or lines
+
+
+def refine(lines, samples, language, model=None, *, progress=None, evidence=None):
     """Reuse the preparation model. A saved-song preview must work offline."""
     if not lines or len(samples) < 16000:
         return lines
@@ -338,12 +352,17 @@ def refine(lines, samples, language, model=None, *, progress=None):
         views = alignment_views(lines, samples, model, language=lang)
     except (ValueError, RuntimeError, IndexError, OSError, ImportError, lyrics.UserError):
         return lines
+    votes = _consensus(lines, views)
+    corrected = track_timing.correct(lines, samples, votes, evidence=evidence, onsets=onsets)
+    if corrected:
+        # The local windows refer to the old clock. Reusing them would undo
+        # part of the move and could shorten sustained vowels.
+        return corrected
     samples = samples[:len(samples)//160 * 160].reshape(-1, 160)
     power = np.mean(samples**2, axis=1)
     if power.max() < 1e-6:
         return adjust_starts(lines, views, onsets)
     db = 10 * np.log10(1e-12 + power / power.max())
-    votes = _consensus(lines, views)
     shifted = _track_offset(lines, votes, db, onsets)
     out = adjust_starts(shifted or lines, views, onsets)
     return _local_starts(out, votes, db, onsets, lang)

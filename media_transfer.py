@@ -36,25 +36,20 @@ def yield_to_player(nbytes):
         time.sleep(min(.08, nbytes / (8 * 1024 * 1024)))
 
 
-def _key(provider):
-    return "yt" if provider == "youtube" else provider
-
-
 def fragment_count(provider):
     with _lock:
-        return 1 if playing() else _profiles.get(_key(provider), (2, 0))[0]
+        return 1 if playing() else _profiles.get(provider, (2, 0))[0]
 
 
 def check_service(provider):
     with _lock:
-        if time.monotonic() < _profiles.get(_key(provider), (2, 0))[1]:
+        if time.monotonic() < _profiles.get(provider, (2, 0))[1]:
             raise TransferError("HTTP_429", "Сервис временно ограничил число запросов. Попробуй позже.")
 
 
 def record(provider, *, elapsed=0, size=0, reason="", retry_after=0):
-    key = _key(provider)
     with _lock:
-        count, until = _profiles.get(key, (2, 0))
+        count, until = _profiles.get(provider, (2, 0))
         if reason in ("HTTP_429", "RATE_LIMIT") or retry_after:
             until = max(until, time.monotonic() + (retry_after or 30))
             count = 1
@@ -63,7 +58,7 @@ def record(provider, *, elapsed=0, size=0, reason="", retry_after=0):
         elif not reason and size >= 256 * 1024 and elapsed > 0 and not playing():
             rate = size / elapsed
             count = 1 if rate < 256 * 1024 else min(4, count + 1) if rate > 1024 * 1024 else 2
-        _profiles[key] = count, until
+        _profiles[provider] = count, until
 
 
 def resume_folder(root, item):

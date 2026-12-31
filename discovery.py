@@ -420,10 +420,15 @@ def _combine(rows):
     return out
 
 
-def youtube_editions(artist, title, lengths=()):
+def youtube_editions(artist, title, lengths=(), *, require_response=False):
     """Raw matching uploads, in provider order. Reuse completed searches."""
     query = catalog_query(artist + " " + title)
-    clips = _collect(query, ["youtube"], timeout=12)[0].get("youtube", ())
+    results, pending = _collect(query, ["youtube"], timeout=12)
+    if require_response and "youtube" not in results:
+        import media_transfer
+        raise media_transfer.TransferError("TIMEOUT" if pending else "NETWORK_ERROR",
+                                           "YouTube не ответил на запрос.")
+    clips = results.get("youtube", ())
     return [
         row for row in clips
         if row.get("service") == "youtube" and identify.compatible_audio(row, artist, title)

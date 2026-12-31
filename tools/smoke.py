@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as home:
                 if sidebar:
                     from shazamio import Shazam
                     assert callable(Shazam.recognize) and (root / "song_recognition.py").is_file()
-                for module in ("download_worker.py", "media_transfer.py"):
+                for module in ("download_worker.py", "media_transfer.py", "source_history.py", "track_timing.py"):
                     assert (root / module).is_file()
                 for path in ("/desktop.js", "/window.js", "/window.css", "/bass.js", "/limiter.js",
                              "/encore.js", "/motion/three.min.js", "/motion/stage.css",

@@ -482,7 +482,40 @@ def _recover_sparse(lines, words, samples, logits):
     return out
 
 
-def _latin_align(lines, samples, previous, *, recover=False):
+def _half_phone(matches):
+    intervals = [v-t for row in matches for (j, t, s), (k, v, r) in zip(row, row[1:])
+                 if k == j+1 and min(s, r) > .5 and .035 <= v-t <= .18]
+    return float(np.median(intervals))/2 if intervals else 0
+
+
+def track_onsets(lines, samples, slope, intercept, *, evidence=None):
+    """High-confidence starts for an already corroborated recording shift."""
+    words = [("".join(p for p, _ in readings.latin_parts(w)), a, b)
+             for row in lines for w, a, b in row]
+    if sum(bool(w[0]) for w in words) < .8 * len(words):
+        return []
+    logits = _predict(samples)
+    if logits is None:
+        return []
+    if evidence is not None:
+        evidence["scores"] = logits
+    moved = [(w, a*(1+slope)+intercept, b*(1+slope)+intercept) for w, a, b in words]
+    matches = _peaks(moved, logits, spelling=True)
+    features = _features(samples)
+    half = _half_phone(matches)
+    observations = []
+    for (_, a, _), row in zip(words, matches):
+        if len(row) < 2:
+            continue
+        (i, first, left), (j, second, right) = row[:2]
+        if i == 0 and j <= 2 and min(left, right) > .5 and second-first < .32:
+            start = _latin_onset(first, 0, features, half)
+            if start is not None and abs(start-a*(1+slope)-intercept) < .4:
+                observations.append((a, start-a))
+    return observations
+
+
+def _latin_align(lines, samples, previous, *, recover=False, evidence=None):
     """Align in the original spelling, without a language-specific time offset."""
     fallback = (previous["lines"], previous.get("syllables", {})) if previous else (lines, {})
     pieces = [readings.latin_parts(w[0]) for row in lines for w in row]
@@ -490,7 +523,11 @@ def _latin_align(lines, samples, previous, *, recover=False):
              for parts, (_, a, b) in zip(pieces, (w for row in lines for w in row))]
     if sum(bool(w[0]) for w in words) < max(3, len(words)*.8):
         return fallback
-    logits = _predict(samples, words)
+    logits = (evidence or {}).get("scores")
+    if logits is None:
+        logits = _predict(samples, words)
+    if evidence is not None:
+        evidence["scores"] = logits
     matches = _peaks(words, logits, spelling=True) if logits is not None else []
     if not matches or not _evidence(words, matches):
         if recover and not fallback[1]:
@@ -500,9 +537,7 @@ def _latin_align(lines, samples, previous, *, recover=False):
         return fallback
 
     features = _features(samples)
-    intervals = [v-t for row in matches for (j, t, s), (k, v, r) in zip(row, row[1:])
-                 if k == j+1 and min(s, r) > .5 and .035 <= v-t <= .18]
-    half_phone = float(np.median(intervals))/2 if intervals else 0
+    half_phone = _half_phone(matches)
     groups, units, starts, tails = [], [], [], []
     for i, ((text, a, b), parts, row) in enumerate(zip(words, pieces, matches)):
         begin, offset = len(units), 0
@@ -540,7 +575,7 @@ def _predict(samples, words=None, *, focus=()):
             return None
 
 
-def align(lines, samples, language="auto", *, previous=None, recover=False):
+def align(lines, samples, language="auto", *, previous=None, recover=False, evidence=None):
     """Return original word records and optional intervals indexed by flat word number."""
     fallback = (previous["lines"], previous.get("syllables", {})) if previous else (lines, {})
     if not lines or samples is None or len(samples) < RATE:
@@ -549,7 +584,7 @@ def align(lines, samples, language="auto", *, previous=None, recover=False):
     if np.max(np.abs(samples)) < .001:
         return fallback
     if lang not in EAST_ASIAN:
-        return _latin_align(lines, samples, previous, recover=recover)
+        return _latin_align(lines, samples, previous, recover=recover, evidence=evidence)
     pairs = readings.display_lines(lines, lang)
     if not pairs:
         return fallback
@@ -564,6 +599,8 @@ def align(lines, samples, language="auto", *, previous=None, recover=False):
                 units.append((_letters(name), a+(b-a)*j/len(parts), a+(b-a)*(j+1)/len(parts)))
             groups.append((begin, len(units)))
     logits = _predict(samples)
+    if evidence is not None:
+        evidence["scores"] = logits
     if logits is None and previous:
         return fallback
     marks = _peaks(units, logits) if logits is not None else [[] for _ in units]

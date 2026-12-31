@@ -193,6 +193,7 @@ class Job(unittest.TestCase):
         }
         with (
             patch("catalog.download", side_effect=ae.UserError("Unavailable")),
+            patch("discovery.youtube_editions", return_value=[]),
             patch(
                 "catalog.search", return_value=[{**item, "title": "Другой трек", "service": "sc"}]
             ),

@@ -16,8 +16,9 @@ import audio_engine as audio
 MAX_ENTRIES = 128
 MAX_BYTES = 32 * 1024 * 1024
 MAX_SHIFT = 8
+PARTS_VERSION = 3
 # A stored result contains no audio, song names, links or paths.
-_FIELDS = ("lines", "timing", "lyrics_source", "has_source_marks", "syllables", "sync_base")
+_FIELDS = ("lines", "timing", "lyrics_source", "has_source_marks", "syllables", "sync_base", "performance")
 
 
 @dataclass
@@ -131,6 +132,12 @@ def _shift(data, delta, duration):
         if syllable_timing.validate(lines, cuts) != cuts:
             return None
         data["syllables"] = cuts
+    if data.get("performance"):
+        import vocal_parts
+        perf = data["performance"]
+        perf["marks"] = {k: [move(t) for t in mark] for k, mark in perf["marks"].items()}
+        if not vocal_parts.valid(lines, perf, duration):
+            return None
     return data
 
 
@@ -169,6 +176,7 @@ class LyricCache:
         try:
             data = {k: song[k] for k in _FIELDS if k in song}
             data["notes"] = list(timing_notes)
+            data["parts_version"] = PARTS_VERSION
             payload = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
             if len(payload) > 512*1024 or _shift(json.loads(payload), 0, song["duration"]) is None:
                 return
