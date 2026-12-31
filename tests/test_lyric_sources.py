@@ -282,6 +282,22 @@ class Selection(unittest.TestCase):
                 self.assertEqual(text.count("small rooms"), 11)
                 self.assertNotIn("[", text)
 
+    def test_equally_supported_edits_prefer_more_complete_text_when_both_clocks_fail(self):
+        def version(source, length, offset, extra=""):
+            text = "\n".join(f"[00:{t + offset:05.2f}]room {t} light {t}"
+                             for t in range(2, 33, 3))
+            return Candidate(source, text + extra, length)
+
+        first = version("a", 36, 0)
+        second = version("b", 36, .12)
+        for extra, expected in ((" open window", True), (" room 2 light 2 room 5 light 5", False),
+                                (" unrelated content" * 24, False)):
+            third = version("c", 34, 0, extra)
+            fourth = version("d", 34, .12, extra)
+            for pool in ([first, second, third], [first, second, third, fourth]):
+                text, _ = sources.select(pool, 36, samples=self._vocal_fixture())
+                self.assertEqual(text.endswith(extra), expected and len(pool) == 4)
+
     def test_consensus_compares_unspaced_scripts_without_changing_display_text(self):
         compact = "星光散落在山谷里"
         first = Candidate("one", "\n".join([compact]*8), 36)

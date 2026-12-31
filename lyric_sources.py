@@ -224,6 +224,19 @@ def _agreement(a, b):
     return vote
 
 
+def _fuller_text(candidate, leading):
+    """Compare near-identical editions, without rewarding duplicated refrains."""
+    if (len(candidate.tokens) <= len(leading.tokens)
+            or len(candidate.phrases) <= len(leading.phrases)
+            or len(set(candidate.tokens)) <= len(set(leading.tokens))):
+        return False
+    # At least four fifths of both versions must match, counting repeats
+    # and distinct phrases separately. Extra unrelated verses are ambiguous.
+    common = candidate.phrases & leading.phrases
+    return (5 * sum(common.values()) >= 4 * (len(candidate.tokens) - 2)
+            and 5 * len(common) >= 4 * len(candidate.phrases))
+
+
 def _activity(samples):
     """20 ms frames of the isolated 16 kHz vocal. No audio leaves this machine."""
     if samples is None or len(samples) < 16000:
@@ -341,6 +354,15 @@ def select(candidates, duration, *, require_times=False, samples=None, details=N
                     and len(support[v.agreement_key]) >= 2):
                 v.score += 26  # Outweigh the 22-point word timing bonus.
         winner = max(versions, key=lambda v: v.score)
+    # A rounded track length or a different line layout should not settle
+    # a tie between equally corroborated texts when neither clock fits.
+    votes_for_text = len(support.get(winner.agreement_key, ()))
+    if winner.candidate in unreliable and votes_for_text >= 2:
+        fuller = [v for v in versions if v.candidate in unreliable
+                  and len(support[v.agreement_key]) == votes_for_text
+                  and _fuller_text(v, winner)]
+        if fuller:
+            winner = max(fuller, key=lambda v: (len(v.phrases), v.score))
     if details is not None:
         details["verified"] = winner.candidate.verified
     text = winner.candidate.text
